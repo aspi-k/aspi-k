@@ -33,8 +33,10 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::vte::ansi::CursorShape as AnsiCursorShape;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 
 /// Default scrollback, in lines. 10k is the usual "you will never miss it, and it
@@ -179,11 +181,39 @@ pub struct StyledCell {
     pub style: Style,
 }
 
+/// Cursor shape requested by the application (DECSCUSR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    Underline,
+    Bar,
+    HollowBlock,
+    Hidden,
+}
+
+/// What the application has asked to be told about the mouse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseReporting {
+    /// Not requested: the mouse belongs to the terminal (selection, scrolling).
+    #[default]
+    Off,
+    /// Report presses only.
+    Click,
+    /// Report presses and drags.
+    Drag,
+    /// Report every motion.
+    Motion,
+}
+
 /// Where the cursor sits, in cells from the top-left of the visible screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
     pub row: usize,
     pub col: usize,
+    pub shape: CursorShape,
+    /// False when the application hid the cursor (DECTCEM) or asked for `Hidden`.
+    pub visible: bool,
 }
 
 /// A full copy of the visible screen. Convenient for tests; the renderer uses
@@ -389,6 +419,8 @@ impl Terminal {
             cursor: Some(Cursor {
                 row: self.cursor().0,
                 col: self.cursor().1,
+                shape: self.cursor_shape(),
+                visible: self.cursor_visible(),
             }),
         }
     }
@@ -529,6 +561,69 @@ impl Terminal {
             Line(row as i32 - offset),
             Column(col.min(self.cols.saturating_sub(1))),
         )
+    }
+
+    /// Cursor shape requested by the application (DECSCUSR, `CSI Ps SP q`).
+    #[must_use]
+    pub fn cursor_shape(&self) -> CursorShape {
+        match self.term.renderable_content().cursor.shape {
+            AnsiCursorShape::Block => CursorShape::Block,
+            AnsiCursorShape::Underline => CursorShape::Underline,
+            AnsiCursorShape::Beam => CursorShape::Bar,
+            AnsiCursorShape::HollowBlock => CursorShape::HollowBlock,
+            AnsiCursorShape::Hidden => CursorShape::Hidden,
+        }
+    }
+
+    /// False when the application hid the cursor with DECTCEM (`CSI ?25l`).
+    #[must_use]
+    pub fn cursor_visible(&self) -> bool {
+        self.term.mode().contains(TermMode::SHOW_CURSOR)
+    }
+
+    /// Whether the application wants pastes wrapped in `CSI 200 ~` / `CSI 201 ~`
+    /// (bracketed paste mode, `CSI ?2004h`). Without this, pasting a multi-line
+    /// command into a shell executes each line as it arrives.
+    #[must_use]
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// Wrap `text` for the pty according to the terminal's bracketed-paste mode.
+    #[must_use]
+    pub fn prepare_paste(&self, text: &str) -> String {
+        if self.bracketed_paste() {
+            format!("\x1b[200~{text}\x1b[201~")
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// What the application asked to be told about the mouse.
+    #[must_use]
+    pub fn mouse_reporting(&self) -> MouseReporting {
+        let mode = self.term.mode();
+        if mode.contains(TermMode::MOUSE_MOTION) {
+            MouseReporting::Motion
+        } else if mode.contains(TermMode::MOUSE_DRAG) {
+            MouseReporting::Drag
+        } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+            MouseReporting::Click
+        } else {
+            MouseReporting::Off
+        }
+    }
+
+    /// True when the application expects SGR (1006) mouse encoding.
+    #[must_use]
+    pub fn sgr_mouse(&self) -> bool {
+        self.term.mode().contains(TermMode::SGR_MOUSE)
+    }
+
+    /// True while the alternate screen is active (`vim`, `htop`, `less`).
+    #[must_use]
+    pub fn alt_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
     /// Number of lines currently held in scrollback, above the visible screen.
@@ -774,7 +869,15 @@ mod tests {
         assert_eq!(snap.cells.len(), 30);
         assert_eq!(snap.row_text(0), "ab");
         assert_eq!(snap.row_text(1), "cd");
-        assert_eq!(snap.cursor, Some(Cursor { row: 1, col: 2 }));
+        assert_eq!(
+            snap.cursor,
+            Some(Cursor {
+                row: 1,
+                col: 2,
+                shape: CursorShape::Block,
+                visible: true,
+            })
+        );
     }
 
     #[test]
@@ -839,6 +942,58 @@ mod tests {
         t.selection_clear();
         assert_eq!(t.selection_bounds(), None);
         assert_eq!(t.selection_text(), None);
+    }
+
+    #[test]
+    fn bracketed_paste_wraps_only_when_requested() {
+        let mut t = term();
+        assert_eq!(t.prepare_paste("echo hi"), "echo hi");
+        t.feed(b"\x1b[?2004h");
+        assert!(t.bracketed_paste());
+        assert_eq!(t.prepare_paste("echo hi"), "\x1b[200~echo hi\x1b[201~");
+    }
+
+    #[test]
+    fn mouse_reporting_modes_are_reported() {
+        let mut t = term();
+        assert_eq!(t.mouse_reporting(), MouseReporting::Off);
+
+        t.feed(b"\x1b[?1000h");
+        assert_eq!(t.mouse_reporting(), MouseReporting::Click);
+
+        t.feed(b"\x1b[?1002h");
+        assert_eq!(t.mouse_reporting(), MouseReporting::Drag);
+
+        t.feed(b"\x1b[?1003h");
+        assert_eq!(t.mouse_reporting(), MouseReporting::Motion);
+
+        t.feed(b"\x1b[?1006h");
+        assert!(t.sgr_mouse());
+
+        t.feed(b"\x1b[?1000l\x1b[?1002l\x1b[?1003l");
+        assert_eq!(t.mouse_reporting(), MouseReporting::Off);
+    }
+
+    #[test]
+    fn cursor_shape_follows_decscusr() {
+        let mut t = term();
+        assert_eq!(t.cursor_shape(), CursorShape::Block);
+        // CSI 5 SP q -> blinking bar (the shape we care about is the bar).
+        t.feed(b"\x1b[5 q");
+        assert_eq!(t.cursor_shape(), CursorShape::Bar);
+        t.feed(b"\x1b[4 q");
+        assert_eq!(t.cursor_shape(), CursorShape::Underline);
+        t.feed(b"\x1b[2 q");
+        assert_eq!(t.cursor_shape(), CursorShape::Block);
+    }
+
+    #[test]
+    fn hiding_the_cursor_is_reported() {
+        let mut t = term();
+        t.feed(b"\x1b[?25l");
+        assert!(!t.cursor_visible());
+        t.feed(b"\x1b[?25h");
+        assert!(t.cursor_visible());
     }
 
     #[test]

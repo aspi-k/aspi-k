@@ -31,7 +31,7 @@
 
 use std::sync::Arc;
 
-use aspi_k_vt::{Palette, Rgb, Snapshot, Style as CellStyle};
+use aspi_k_vt::{CursorShape, Palette, Rgb, Snapshot, Style as CellStyle};
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId,
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ResizeEdge, Style,
@@ -394,6 +394,8 @@ pub struct TerminalView {
     layout: LayoutWatcher,
     cache: ShapedCache,
     stats: Arc<std::sync::Mutex<PaintStats>>,
+    /// Blink phase. The app toggles this on a timer.
+    show_cursor: bool,
 }
 
 impl std::fmt::Debug for TerminalView {
@@ -420,7 +422,15 @@ impl TerminalView {
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
             stats: Arc::new(std::sync::Mutex::new(PaintStats::default())),
+            show_cursor: true,
         }
+    }
+
+    /// Blink phase: `false` hides the cursor for this frame.
+    #[must_use]
+    pub fn show_cursor(mut self, show: bool) -> Self {
+        self.show_cursor = show;
+        self
     }
 
     /// Override the font family (M3 replaces this with real font config).
@@ -716,19 +726,72 @@ impl Element for TerminalView {
 
         // Cursor last, so it sits above the glyphs.
         if let Some(cursor) = self.snapshot.cursor
+            && cursor.visible
+            && cursor.shape != CursorShape::Hidden
+            && self.show_cursor
             && cursor.row < rows
             && cursor.col < cols
         {
-            window.paint_quad(fill(
-                Bounds {
-                    origin: point(
-                        bounds.origin.x + cell_w * cursor.col as f32,
-                        bounds.origin.y + line_h * cursor.row as f32,
-                    ),
-                    size: size(cell_w, line_h),
-                },
-                to_hsla(self.palette.cursor),
-            ));
+            let origin = point(
+                bounds.origin.x + cell_w * cursor.col as f32,
+                bounds.origin.y + line_h * cursor.row as f32,
+            );
+            let color = to_hsla(self.palette.cursor);
+            let thickness = px(2.0);
+
+            match cursor.shape {
+                CursorShape::Block | CursorShape::HollowBlock => {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin,
+                            size: size(cell_w, line_h),
+                        },
+                        color,
+                    ));
+                    // Re-draw the glyph in the background colour so the character
+                    // under the block cursor stays readable.
+                    if let Some(cell) = self.snapshot.cell(cursor.row, cursor.col)
+                        && cell.ch != ' '
+                    {
+                        let mut text = String::new();
+                        text.push(cell.ch);
+                        let run = TextRun {
+                            len: text.len(),
+                            font: self.font.clone(),
+                            color: to_hsla(self.palette.background),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(
+                            text.into(),
+                            self.font_size,
+                            &[run],
+                            Some(cell_w),
+                        );
+                        let _ = line.paint(origin, line_h, TextAlign::Left, None, window, cx);
+                    }
+                }
+                CursorShape::Bar => {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin,
+                            size: size(thickness, line_h),
+                        },
+                        color,
+                    ));
+                }
+                CursorShape::Underline => {
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(origin.x, origin.y + line_h - thickness),
+                            size: size(cell_w, thickness),
+                        },
+                        color,
+                    ));
+                }
+                CursorShape::Hidden => {}
+            }
         }
 
         if std::env::var_os("ASPI_STATS").is_some()
