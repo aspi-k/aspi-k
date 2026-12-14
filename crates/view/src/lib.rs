@@ -34,8 +34,8 @@ use std::sync::Arc;
 use aspi_k_vt::{Palette, Rgb, Snapshot, Style as CellStyle};
 use gpui::{
     App, Bounds, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, Style, TextAlign, TextRun, Window, fill, point, px,
-    relative, size,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, Pixels, ResizeEdge, Style,
+    TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 
 /// Font size in logical pixels. M3 makes this configurable.
@@ -47,6 +47,43 @@ const LINE_HEIGHT_RATIO: f32 = 1.32;
 
 /// Cells in the shaping probe used to measure one cell's advance.
 const PROBE_CELLS: usize = 32;
+
+/// Width of the invisible resize border, in logical pixels.
+pub const RESIZE_MARGIN: f32 = 8.0;
+
+/// Which window edge the pointer is within `margin` px of, if any.
+///
+/// GNOME does not implement `xdg-decoration` and GPUI never draws client-side
+/// decorations, so the compositor provides neither a titlebar nor a resize border.
+/// We supply both ourselves.
+#[must_use]
+pub fn edge_at(
+    position: gpui::Point<Pixels>,
+    size: gpui::Size<Pixels>,
+    margin: f32,
+) -> Option<ResizeEdge> {
+    let x = f32::from(position.x);
+    let y = f32::from(position.y);
+    let w = f32::from(size.width);
+    let h = f32::from(size.height);
+
+    let left = x < margin;
+    let right = x > w - margin;
+    let top = y < margin;
+    let bottom = y > h - margin;
+
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (true, _, _, true) => ResizeEdge::TopRight,
+        (_, true, true, _) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, _, _, _) => ResizeEdge::Top,
+        (_, true, _, _) => ResizeEdge::Bottom,
+        (_, _, true, _) => ResizeEdge::Left,
+        (_, _, _, true) => ResizeEdge::Right,
+        _ => return None,
+    })
+}
 
 // ---------------------------------------------------------------------------
 // Row geometry — pure, and unit-tested without a GPU
@@ -562,6 +599,31 @@ impl Element for TerminalView {
             }
         }
 
+        // Window chrome. `on_mouse_event` only takes effect when registered during
+        // paint and is cleared every frame, so this runs per frame rather than in
+        // `render`. It is a *window-level* hook on purpose: element hit-testing puts
+        // the grid above its parent, so a handler on a container never saw presses
+        // near the border — which is why resizing appeared not to work at all.
+        let grid_top = bounds.origin.y;
+        window.on_mouse_event(move |event: &MouseDownEvent, _phase, window, _cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            let size = window.bounds().size;
+            if let Some(edge) = edge_at(event.position, size, RESIZE_MARGIN) {
+                if std::env::var_os("ASPI_STATS").is_some() {
+                    eprintln!("aspi-k chrome: resize from {edge:?}");
+                }
+                window.start_window_resize(edge);
+            } else if f32::from(event.position.y) < f32::from(grid_top) {
+                // Anything above the grid is chrome: treat it as a titlebar.
+                if std::env::var_os("ASPI_STATS").is_some() {
+                    eprintln!("aspi-k chrome: move");
+                }
+                window.start_window_move();
+            }
+        });
+
         // Cursor last, so it sits above the glyphs.
         if let Some(cursor) = self.snapshot.cursor
             && cursor.row < rows
@@ -698,6 +760,33 @@ mod tests {
     fn out_of_range_row_is_empty_not_panicking() {
         let snap = snapshot_with(b"x");
         assert!(row_runs(&snap, 99).is_empty());
+    }
+
+    fn at(x: f32, y: f32) -> Option<ResizeEdge> {
+        edge_at(
+            point(px(x), px(y)),
+            size(px(900.0), px(560.0)),
+            RESIZE_MARGIN,
+        )
+    }
+
+    #[test]
+    fn window_edges_are_detected() {
+        assert_eq!(at(3.0, 3.0), Some(ResizeEdge::TopLeft));
+        assert_eq!(at(895.0, 3.0), Some(ResizeEdge::TopRight));
+        assert_eq!(at(3.0, 555.0), Some(ResizeEdge::BottomLeft));
+        assert_eq!(at(895.0, 555.0), Some(ResizeEdge::BottomRight));
+        assert_eq!(at(450.0, 2.0), Some(ResizeEdge::Top));
+        assert_eq!(at(450.0, 557.0), Some(ResizeEdge::Bottom));
+        assert_eq!(at(2.0, 280.0), Some(ResizeEdge::Left));
+        assert_eq!(at(897.0, 280.0), Some(ResizeEdge::Right));
+    }
+
+    #[test]
+    fn the_window_interior_is_not_a_resize_handle() {
+        assert_eq!(at(450.0, 280.0), None);
+        assert_eq!(at(20.0, 100.0), None);
+        assert_eq!(at(880.0, 280.0), None);
     }
 
     #[test]
