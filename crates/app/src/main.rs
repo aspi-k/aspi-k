@@ -2,28 +2,29 @@
 
 //! aspi-k — a GPU-accelerated terminal emulator built on GPUI.
 //!
-//! Milestone M1: a real GPUI window, a real shell on a real pty, the pty's bytes
-//! interpreted by `aspi-k-vt`, and the resulting grid painted by `aspi-k-view`.
-//! See `ROADMAP.md` and `ARCHITECTURE.md`.
+//! Milestone M2: a window with a tab strip. Each [`Tab`] owns one pty, one emulator
+//! and one snapshot; `TerminalApp` owns the tabs, which one is active, and the
+//! window chrome.
 //!
 //! # Threading and repaint model
 //!
 //! The pty reader runs on its own thread and pushes chunks into an `mpsc` channel.
-//! A single task on the app's background executor ticks every [`POLL_INTERVAL`],
-//! drains whatever arrived, and calls `cx.notify()` **at most once per tick** —
-//! never once per byte (invariant I2). With no output there is no work and no
-//! repaint, so an idle terminal costs nothing.
+//! One task on the app's background executor ticks every [`POLL_INTERVAL`], drains
+//! every tab, resizes and blinks the active one, and calls `cx.notify()` at most
+//! once per tick — never once per byte (invariant I2). Bounded per tick (I7), so a
+//! firehose producer cannot starve the renderer.
 //!
 //! # Diagnostics
 //!
 //! - `ASPI_STATS=1` — per-frame paint/shaping cost and grid geometry
 //! - `ASPI_FONTS=1` — fonts GPUI can actually see
+//! - `ASPI_RESIZE_TEST=1` — resize the window from code and log the reflow
 
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
@@ -38,35 +39,28 @@ use gpui_platform::application;
 
 /// Background, the same near-black most terminal themes settle on.
 const BG: u32 = 0x000b_0f14;
-/// Muted text for the status bar.
+/// Muted text for the tab strip.
 const DIM: u32 = 0x006b_7a8f;
+/// Active tab background.
+const TAB_ACTIVE: u32 = 0x0019_212c;
+/// Inactive tab background.
+const TAB_IDLE: u32 = 0x0010_1620;
 /// Monospace family. M3 replaces this with a user-configured font + fallback chain.
 const FONT: &str = "DejaVu Sans Mono";
 
-/// How often we drain the pty channel. One frame at 120 Hz is 8.3 ms; polling at
-/// 8 ms means at most one extra frame of latency, and we never `notify()` per byte
-/// (invariant I2 in `ARCHITECTURE.md` §6).
+/// How often we drain pty channels. One frame at 120 Hz is 8.3 ms.
 const POLL_INTERVAL: Duration = Duration::from_millis(8);
 
-/// Scrollback retained by the emulator, in lines.
+/// Scrollback retained by each emulator, in lines.
 const SCROLLBACK: usize = 10_000;
 
-/// Width of the client-side decoration shadow inset, in pixels. This is also the
-/// thickness of the window's resize border.
+/// Width of the client-side decoration shadow inset, in pixels.
 const SHADOW_INSET: f32 = 8.0;
 
 /// Thickness of the border band that shows a resize cursor and starts a resize.
-/// Wider than the shadow inset so the visible content edge is catchable.
 const RESIZE_BAND: f32 = SHADOW_INSET + 6.0;
 
-/// Upper bound on how much pty output one tick will consume.
-///
-/// `drain` must never loop until the channel is empty: a firehose producer
-/// (`yes`, `cat bigfile`, a build log) refills faster than we can consume, so an
-/// unbounded loop never returns — no resize, no snapshot rebuild, no paint, and the
-/// window looks frozen while the process burns CPU. Bounding the batch guarantees a
-/// frame between batches, which is also what turns back-pressure into the pty
-/// blocking the child instead of freezing the UI.
+/// Upper bound on how much pty output one tick consumes per tab (invariant I7).
 const MAX_CHUNKS_PER_TICK: usize = 64;
 const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 
@@ -78,38 +72,29 @@ fn stats_enabled() -> bool {
     std::env::var_os("ASPI_STATS").is_some()
 }
 
-struct TerminalApp {
-    /// `None` once the child exits; kept so the window survives the shell.
+// ---------------------------------------------------------------------------
+// Tab — one terminal
+// ---------------------------------------------------------------------------
+
+/// One terminal: a pty, an emulator, the snapshot the renderer reads, and the
+/// per-tab caches.
+struct Tab {
+    /// `None` once the child exits; kept so the tab survives the shell.
     pty: Option<Pty>,
     rx: Receiver<Vec<u8>>,
-    /// The emulator. Bytes from the pty go in here, never straight to the UI.
     term: Terminal,
-    /// Grid snapshot, rebuilt only when the terminal changes — never per frame
-    /// (`ARCHITECTURE.md` rule R5).
+    /// Grid snapshot, rebuilt only when the terminal changes (rule R5).
     snapshot: Arc<Snapshot>,
-    palette: Palette,
-    /// Grid size as actually laid out, published by the element (see C6).
     layout: LayoutWatcher,
-    /// Shaped rows, shared across frames. Elements are rebuilt every frame, so the
-    /// cache must live here or it would never hit.
     cache: ShapedCache,
     exit: Option<Exit>,
     shell: String,
-    /// Keyboard focus. Without a focused handle the window receives no key events.
-    focus: FocusHandle,
-    /// Cursor blink phase, toggled on a timer.
     cursor_on: bool,
-    last_blink: std::time::Instant,
-    /// Armed by a titlebar press, consumed by the first mouse move to start a window
-    /// drag. `start_window_move()` has to be called mid-grab, from a move event —
-    /// the same thing gpui-component's titlebar does.
-    should_move: bool,
-    /// Modifier-only keystrokes and other noise are ignored before they reach the pty.
-    typed: u64,
+    last_blink: Instant,
 }
 
-impl TerminalApp {
-    fn new(cx: &mut Context<Self>) -> Self {
+impl Tab {
+    fn spawn(palette: &Palette) -> Self {
         let shell = default_shell();
         let shell_name = shell.display().to_string();
         let config = PtyConfig::new(shell_name.clone());
@@ -131,69 +116,33 @@ impl TerminalApp {
         };
 
         let term = Terminal::new(COLS, ROWS, SCROLLBACK);
-        let palette = Palette::one_dark();
-        let snapshot = Arc::new(term.snapshot(&palette));
+        let snapshot = Arc::new(term.snapshot(palette));
 
-        let app = Self {
+        Self {
             pty,
             rx,
             term,
             snapshot,
-            palette,
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
             exit: None,
             shell: shell_name,
-            focus: cx.focus_handle(),
             cursor_on: true,
-            last_blink: std::time::Instant::now(),
-            should_move: false,
-            typed: 0,
-        };
-
-        Self::spawn_poll_task(cx);
-        app
+            last_blink: Instant::now(),
+        }
     }
 
-    /// One task drives everything: drain, resize, repaint.
-    fn spawn_poll_task(cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let mut ticks: u64 = 0;
-            loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
-                ticks += 1;
-
-                // One update per tick: drain, act on any geometry change, blink.
-                let outcome = this.update(cx, |app, cx| {
-                    let alive = app.drain(cx);
-                    app.sync_grid(cx);
-                    app.blink(cx);
-                    alive
-                });
-                match outcome {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        if stats_enabled() {
-                            eprintln!("aspi-k: session ended after {ticks} ticks");
-                        }
-                        break;
-                    }
-                    Err(_) => {
-                        if stats_enabled() {
-                            eprintln!("aspi-k: entity gone after {ticks} ticks");
-                        }
-                        break;
-                    }
-                }
-            }
-        })
-        .detach();
+    fn title(&self) -> String {
+        self.shell
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.shell)
+            .to_string()
     }
 
     /// Pull everything currently buffered out of the pty channel.
-    ///
-    /// Returns `false` once the session is over and the poll task can stop.
-    fn drain(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Returns `(alive, changed)`.
+    fn drain(&mut self, palette: &Palette) -> (bool, bool) {
         let mut got_data = false;
         let mut chunks = 0_usize;
         let mut bytes = 0_usize;
@@ -205,9 +154,6 @@ impl TerminalApp {
                     chunks += 1;
                     self.term.feed(&chunk);
                     got_data = true;
-
-                    // Bounded batch: leave the rest for the next tick so a frame can
-                    // be painted in between. See MAX_CHUNKS_PER_TICK.
                     if chunks >= MAX_CHUNKS_PER_TICK || bytes >= MAX_BYTES_PER_TICK {
                         break;
                     }
@@ -219,31 +165,30 @@ impl TerminalApp {
                     }
                     self.pty = None;
                     if got_data {
-                        self.refresh(cx);
+                        self.refresh(palette);
                     }
-                    return false;
+                    return (false, got_data);
                 }
             }
         }
 
         if got_data {
-            self.refresh(cx);
+            self.refresh(palette);
         }
-        true
+        (true, got_data)
     }
 
-    /// Apply a grid size published by the view element: resize the emulator *and*
-    /// the pty, so full-screen programs get the right `SIGWINCH`.
-    fn sync_grid(&mut self, cx: &mut Context<Self>) {
+    /// Apply a grid size published by the view element: resize the emulator and the
+    /// pty, so full-screen programs get the right `SIGWINCH`. Returns true if it did.
+    fn sync_grid(&mut self, palette: &Palette) -> bool {
         let Some((cols, rows)) = self.layout.take() else {
-            return;
+            return false;
         };
         let cols = cols.clamp(1, usize::from(u16::MAX)) as u16;
         let rows = rows.clamp(1, usize::from(u16::MAX)) as u16;
         if usize::from(cols) == self.term.cols() && usize::from(rows) == self.term.rows() {
-            return;
+            return false;
         }
-
         if stats_enabled() {
             eprintln!(
                 "aspi-k: resize {}x{} -> {cols}x{rows}",
@@ -251,42 +196,45 @@ impl TerminalApp {
                 self.term.rows()
             );
         }
-        if stats_enabled() {
-            eprintln!("aspi-k: applying resize to {cols}x{rows}");
-        }
         self.term.resize(cols, rows);
         if let Some(pty) = self.pty.as_ref()
             && let Err(err) = pty.resize(cols, rows)
         {
             eprintln!("aspi-k: pty resize failed: {err:#}");
         }
-        self.refresh(cx);
+        self.refresh(palette);
+        true
     }
 
-    /// Toggle the cursor blink phase every ~530 ms.
-    fn blink(&mut self, cx: &mut Context<Self>) {
-        if self.last_blink.elapsed() >= std::time::Duration::from_millis(530) {
-            self.last_blink = std::time::Instant::now();
+    fn blink(&mut self) -> bool {
+        if self.last_blink.elapsed() >= Duration::from_millis(530) {
+            self.last_blink = Instant::now();
             self.cursor_on = !self.cursor_on;
-            cx.notify();
+            return true;
         }
+        false
+    }
+
+    fn refresh(&mut self, palette: &Palette) {
+        self.snapshot = Arc::new(self.term.snapshot(palette));
+    }
+
+    fn cell_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<(usize, usize)> {
+        self.layout
+            .geometry()?
+            .cell_at(f32::from(position.x), f32::from(position.y))
     }
 
     /// Send a mouse event to the application if it asked for mouse reporting.
-    ///
-    /// Returns `true` when the event was consumed, so the caller skips selection
-    /// and scrolling — that is how a program like `htop` takes over the mouse.
     fn report_mouse(&mut self, row: usize, col: usize, button: u8, press: bool) -> bool {
         if self.term.mouse_reporting() == MouseReporting::Off {
             return false;
         }
         let sgr = self.term.sgr_mouse();
         let seq = if sgr {
-            // SGR (1006): CSI < Cb ; Cx ; Cy M/m, 1-based.
             let final_byte = if press { 'M' } else { 'm' };
             format!("\x1b[<{button};{};{}{final_byte}", col + 1, row + 1)
         } else {
-            // Legacy X10: CSI M Cb Cx Cy, each +32.
             let cb = if press { button } else { 3 } + 32;
             format!(
                 "\x1b[M{}{}{}",
@@ -304,15 +252,15 @@ impl TerminalApp {
         true
     }
 
-    /// The grid cell under a window-space point.
-    fn cell_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<(usize, usize)> {
-        self.layout
-            .geometry()?
-            .cell_at(f32::from(position.x), f32::from(position.y))
+    fn write(&mut self, bytes: &[u8]) {
+        if let Some(pty) = self.pty.as_mut()
+            && let Err(err) = pty.write(bytes)
+        {
+            eprintln!("aspi-k: write to pty failed: {err}");
+        }
     }
 
-    /// Copy the selection, if any, to the clipboard.
-    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+    fn copy_selection(&mut self, cx: &mut Context<TerminalApp>) {
         if let Some(text) = self.term.selection_text() {
             if stats_enabled() {
                 eprintln!("aspi-k copy: {} chars", text.chars().count());
@@ -320,11 +268,225 @@ impl TerminalApp {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
     }
+}
 
-    /// Rebuild the snapshot and ask for a frame.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.snapshot = Arc::new(self.term.snapshot(&self.palette));
+// ---------------------------------------------------------------------------
+// TerminalApp — the window, the tabs, the chrome
+// ---------------------------------------------------------------------------
+
+struct TerminalApp {
+    tabs: Vec<Tab>,
+    /// Index of the visible tab. Always a valid index while the window is open.
+    active: usize,
+    palette: Palette,
+    /// Keyboard focus. Without a focused handle the window receives no key events.
+    focus: FocusHandle,
+    /// Armed by a titlebar press, consumed by the first mouse move to start a window
+    /// drag (invariant I8).
+    should_move: bool,
+    typed: u64,
+}
+
+impl TerminalApp {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let palette = Palette::one_dark();
+        let tab = Tab::spawn(&palette);
+
+        let app = Self {
+            tabs: vec![tab],
+            active: 0,
+            palette,
+            focus: cx.focus_handle(),
+            should_move: false,
+            typed: 0,
+        };
+
+        Self::spawn_poll_task(cx);
+        app
+    }
+
+    fn active(&self) -> &Tab {
+        &self.tabs[self.active.min(self.tabs.len() - 1)]
+    }
+
+    fn active_mut(&mut self) -> &mut Tab {
+        let index = self.active.min(self.tabs.len() - 1);
+        &mut self.tabs[index]
+    }
+
+    /// One task drives everything for every tab: drain, resize, blink.
+    fn spawn_poll_task(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut ticks: u64 = 0;
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                ticks += 1;
+
+                let outcome = this.update(cx, |app, cx| {
+                    let palette = app.palette;
+                    let mut changed = false;
+                    let mut any_alive = false;
+                    for tab in &mut app.tabs {
+                        let (alive, dirty) = tab.drain(&palette);
+                        any_alive |= alive;
+                        changed |= dirty;
+                    }
+                    let active = app.active;
+                    if let Some(tab) = app.tabs.get_mut(active) {
+                        changed |= tab.sync_grid(&palette);
+                        changed |= tab.blink();
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                    any_alive
+                });
+
+                match outcome {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        if stats_enabled() {
+                            eprintln!("aspi-k: every session ended after {ticks} ticks");
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        if stats_enabled() {
+                            eprintln!("aspi-k: entity gone after {ticks} ticks");
+                        }
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Open a new tab next to the current one and focus it.
+    fn open_tab(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = Tab::spawn(&palette);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k tabs: open -> {} tabs, active {}",
+                self.tabs.len(),
+                self.active
+            );
+        }
         cx.notify();
+    }
+
+    /// Close the tab at `index`. Closing the last tab closes the window.
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            cx.quit();
+            return;
+        }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        } else if index < self.active {
+            self.active -= 1;
+        }
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k tabs: close -> {} tabs, active {}",
+                self.tabs.len(),
+                self.active
+            );
+        }
+        cx.notify();
+    }
+
+    fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.tabs.len() && index != self.active {
+            self.active = index;
+            if stats_enabled() {
+                eprintln!("aspi-k tabs: switch -> active {}", self.active);
+            }
+            cx.notify();
+        }
+    }
+
+    fn cycle_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if len < 2 {
+            return;
+        }
+        self.active = if forward {
+            (self.active + 1) % len
+        } else {
+            (self.active + len - 1) % len
+        };
+        if stats_enabled() {
+            eprintln!("aspi-k tabs: cycle -> active {}", self.active);
+        }
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+
+        // Tab management chords.
+        if modifiers.control && modifiers.shift {
+            match event.keystroke.key.as_str() {
+                "t" => {
+                    self.open_tab(cx);
+                    return;
+                }
+                "w" => {
+                    let active = self.active;
+                    self.close_tab(active, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if modifiers.control && event.keystroke.key == "tab" {
+            self.cycle_tab(!modifiers.shift, cx);
+            return;
+        }
+        if modifiers.alt
+            && let Some(digit) = event
+                .keystroke
+                .key
+                .chars()
+                .next()
+                .and_then(|c| c.to_digit(10))
+            && digit >= 1
+        {
+            self.switch_tab(digit as usize - 1, cx);
+            return;
+        }
+
+        // Terminal clipboard chords, before key encoding: Ctrl+C must stay SIGINT.
+        if modifiers.control && modifiers.shift {
+            match event.keystroke.key.as_str() {
+                "c" => {
+                    self.active_mut().copy_selection(cx);
+                    return;
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let prepared = self.active().term.prepare_paste(&text);
+                        self.active_mut().write(prepared.as_bytes());
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let Some(bytes) = Self::encode_key(&event.keystroke) else {
+            return;
+        };
+        self.typed += 1;
+        self.active_mut().write(&bytes);
     }
 
     /// Translate a keystroke into the bytes a terminal expects.
@@ -401,73 +563,80 @@ impl TerminalApp {
         Some(seq.into_bytes())
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        // Terminal clipboard chords: Ctrl+Shift+C/V (xterm convention). Handled here
-        // because encode_key maps Ctrl+letter to C0 control codes, and Ctrl+C must
-        // stay SIGINT.
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.control && modifiers.shift {
-            match event.keystroke.key.as_str() {
-                "c" => {
-                    self.copy_selection(cx);
-                    return;
-                }
-                "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        // Wrapped when the application enabled bracketed paste
-                        // (CSI ?2004h), so a multi-line paste is not executed line
-                        // by line.
-                        let prepared = self.term.prepare_paste(&text);
-                        if let Some(pty) = self.pty.as_mut() {
-                            let _ = pty.write(prepared.as_bytes());
-                        }
-                    }
-                    return;
-                }
-                _ => {}
-            }
-        }
+    fn render_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .map(|index| {
+                let is_active = index == self.active;
+                let title = self.tabs[index].title();
+                div()
+                    .id(SharedString::from(format!("tab-{index}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if is_active { TAB_ACTIVE } else { TAB_IDLE }))
+                    .text_color(rgb(if is_active { 0x00d6_dde8 } else { DIM }))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_this, _event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.switch_tab(index, cx);
+                    }))
+                    .child(SharedString::from(title))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tab-close-{index}")))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .rounded(px(3.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(index, cx);
+                            }))
+                            .child("×"),
+                    )
+            })
+            .collect();
 
-        let Some(bytes) = Self::encode_key(&event.keystroke) else {
-            return;
-        };
-        if let Some(pty) = self.pty.as_mut()
-            && let Err(err) = pty.write(&bytes)
-        {
-            eprintln!("aspi-k: write to pty failed: {err}");
-        }
-        self.typed += 1;
-        let _ = cx;
-    }
-
-    fn status(&self) -> String {
-        match (&self.exit, self.pty.as_ref()) {
-            (Some(exit), _) if exit.success() => format!("{} · exited 0", self.shell),
-            (Some(exit), _) => match &exit.signal {
-                Some(signal) => format!("{} · killed by {signal}", self.shell),
-                None => format!("{} · exited {}", self.shell, exit.code),
-            },
-            (None, Some(pty)) => match pty.pid() {
-                Some(pid) => format!("{} · pid {pid}", self.shell),
-                None => self.shell.clone(),
-            },
-            (None, None) => self.shell.clone(),
-        }
+        div().flex().items_center().gap_1().children(tabs).child(
+            div()
+                .id("window-new-tab")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(20.0))
+                .h(px(20.0))
+                .rounded(px(4.0))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(rgb(0x002a_3442)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_click(cx.listener(|this, _event, _window, cx| {
+                    this.open_tab(cx);
+                }))
+                .child("+"),
+        )
     }
 }
 
 impl Render for TerminalApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Client-side decorations, the way GPUI's own window_shadow example and
-        // Zed's workspace do it: reserve a shadow inset, and handle resize/move from a
-        // mouse handler on the backdrop, using the *window* bounds for edge geometry.
         let decorations = window.window_decorations();
-        if std::env::var_os("ASPI_STATS").is_some() {
-            eprintln!(
-                "aspi-k decorations: {decorations:?} resizable={}",
-                window.is_resizable()
-            );
-        }
         let shadow = px(SHADOW_INSET);
         let client = matches!(decorations, Decorations::Client { .. });
         if client {
@@ -475,7 +644,6 @@ impl Render for TerminalApp {
         } else {
             window.set_client_inset(px(0.0));
         }
-
         let window_size = window.window_bounds().get_bounds().size;
         let band = px(RESIZE_BAND);
 
@@ -489,172 +657,233 @@ impl Render for TerminalApp {
                     .flex()
                     .flex_col()
                     .size_full()
-            .bg(rgb(BG))
-            .when(client, |div| div.p(shadow).rounded(px(8.0)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
-                    let size = window.window_bounds().get_bounds().size;
-                    if let Some(edge) =
-                        aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
-                    {
-                        window.start_window_resize(edge);
-                    }
-                }),
-            )
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                this.on_key(event, cx);
-            }))
-            // No compositor decorations on GNOME, so we provide the resize border.
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(0x001c_2633))
-                    .font_family(FONT)
-                    .text_sm()
-                    .text_color(rgb(DIM))
-                    // Titlebar drag: arm on press, start the compositor grab on the
-                    // first move while held (see gpui-component's title_bar.rs).
+                    .bg(rgb(BG))
+                    .when(client, |div| div.p(shadow).rounded(px(8.0)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _event: &MouseDownEvent, _window, _cx| {
-                            this.should_move = true;
+                        cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
+                            let size = window.window_bounds().get_bounds().size;
+                            if let Some(edge) =
+                                aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
+                            {
+                                window.start_window_resize(edge);
+                            }
                         }),
                     )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
-                            this.should_move = false;
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(
-                        |this, event: &MouseMoveEvent, window, _cx| {
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                this.should_move = false;
-                                return;
-                            }
-                            if this.should_move {
-                                this.should_move = false;
-                                window.start_window_move();
-                            }
-                        },
-                    ))
-                    .child(SharedString::from(self.status()))
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                        this.on_key(event, cx);
+                    }))
                     .child(
+                        // Tab strip + window controls. This row is also the drag handle.
                         div()
-                            .id("window-close")
                             .flex()
+                            .flex_none()
                             .items_center()
-                            .justify_center()
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(4.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|s| s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff)))
-                            .on_click(cx.listener(|_this, _event, window, _cx| {
-                                window.remove_window();
-                            }))
-                            .child("×"),
-                    ),
-            )
-            .child(
-                // The grid fills the remaining space and paints itself.
-                div()
-                    .id("grid")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .overflow_hidden()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                            if let Some((row, col)) = this.cell_at(event.position) {
-                                if this.report_mouse(row, col, 0, true) {
-                                    return;
-                                }
-                                this.term.selection_start(row, col);
-                                this.refresh(cx);
-                            }
-                        }),
+                            .justify_between()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(rgb(0x001c_2633))
+                            .font_family(FONT)
+                            .text_sm()
+                            .text_color(rgb(DIM))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _event: &MouseDownEvent, _window, _cx| {
+                                    this.should_move = true;
+                                }),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                                    this.should_move = false;
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                |this, event: &MouseMoveEvent, window, _cx| {
+                                    if event.pressed_button != Some(MouseButton::Left) {
+                                        this.should_move = false;
+                                        return;
+                                    }
+                                    if this.should_move {
+                                        this.should_move = false;
+                                        window.start_window_move();
+                                    }
+                                },
+                            ))
+                            .child(self.render_strip(cx))
+                            .child(
+                                div()
+                                    .id("window-close")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded(px(4.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff)))
+                                    .on_click(cx.listener(|_this, _event, window, _cx| {
+                                        window.remove_window();
+                                    }))
+                                    .child("×"),
+                            ),
                     )
-                    .on_mouse_move(cx.listener(
-                        |this, event: &MouseMoveEvent, _window, cx| {
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                return;
-                            }
-                            if let Some((row, col)) = this.cell_at(event.position) {
-                                if this.term.mouse_reporting() != MouseReporting::Off {
-                                    // 32 = drag with button 1 held.
-                                    this.report_mouse(row, col, 32, true);
-                                    return;
-                                }
-                                this.term.selection_update(row, col);
-                                this.refresh(cx);
-                            }
-                        },
-                    ))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseUpEvent, _window, _cx| {
-                            if let Some((row, col)) = this.cell_at(event.position) {
-                                this.report_mouse(row, col, 0, false);
-                            }
-                        }),
-                    )
-                    .on_scroll(cx.listener(
-                        |this, event: &gpui::ScrollEvent, _window, cx| {
-                            let lines = match event.delta {
-                                gpui::ScrollDelta::Lines(point) => (point.y / 3.0).round() as i32,
-                                gpui::ScrollDelta::Pixels(point) => {
-                                    // Three lines per wheel notch is the usual feel.
-                                    (f32::from(point.y) / 18.0).round() as i32
-                                }
-                            };
-                            if this.term.mouse_reporting() != MouseReporting::Off {
-                                let button = if lines > 0 { 64 } else { 65 };
-                                if let Some((row, col)) = this.cell_at(event.position) {
-                                    this.report_mouse(row, col, button, true);
-                                }
-                                return;
-                            }
-                            if lines != 0 {
-                                this.term.scroll(lines);
-                                if stats_enabled() {
-                                    eprintln!(
-                                        "aspi-k scroll: {lines} lines -> offset {}",
-                                        this.term.display_offset()
-                                    );
-                                }
-                                this.refresh(cx);
-                            }
-                        },
-                    ))
-                    .child(
-                        TerminalView::new(self.snapshot.clone(), self.palette)
-                            .on_layout(self.layout.clone())
-                            .with_cache(self.cache.clone())
-                            .show_cursor(self.cursor_on),
-                    ),
-            ),
+                    .child({
+                        let active = self.active();
+                        div()
+                            .id("grid")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .overflow_hidden()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                                    let tab = this.active_mut();
+                                    if let Some((row, col)) = tab.cell_at(event.position) {
+                                        if tab.report_mouse(row, col, 0, true) {
+                                            return;
+                                        }
+                                        tab.term.selection_start(row, col);
+                                        let palette = this.palette;
+                                        this.active_mut().refresh(&palette);
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(
+                                |this, event: &MouseMoveEvent, _window, cx| {
+                                    if event.pressed_button != Some(MouseButton::Left) {
+                                        return;
+                                    }
+                                    let palette = this.palette;
+                                    let tab = this.active_mut();
+                                    if let Some((row, col)) = tab.cell_at(event.position) {
+                                        if tab.term.mouse_reporting() != MouseReporting::Off {
+                                            tab.report_mouse(row, col, 32, true);
+                                            return;
+                                        }
+                                        tab.term.selection_update(row, col);
+                                        tab.refresh(&palette);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseUpEvent, _window, _cx| {
+                                    let tab = this.active_mut();
+                                    if let Some((row, col)) = tab.cell_at(event.position) {
+                                        tab.report_mouse(row, col, 0, false);
+                                    }
+                                }),
+                            )
+                            .on_scroll(cx.listener(
+                                |this, event: &gpui::ScrollEvent, _window, cx| {
+                                    let lines = match event.delta {
+                                        gpui::ScrollDelta::Lines(point) => {
+                                            (point.y / 3.0).round() as i32
+                                        }
+                                        gpui::ScrollDelta::Pixels(point) => {
+                                            (f32::from(point.y) / 18.0).round() as i32
+                                        }
+                                    };
+                                    let tab = this.active_mut();
+                                    if tab.term.mouse_reporting() != MouseReporting::Off {
+                                        let button = if lines > 0 { 64 } else { 65 };
+                                        if let Some((row, col)) = tab.cell_at(event.position) {
+                                            tab.report_mouse(row, col, button, true);
+                                        }
+                                        return;
+                                    }
+                                    if lines != 0 {
+                                        tab.term.scroll(lines);
+                                        if stats_enabled() {
+                                            eprintln!(
+                                                "aspi-k scroll: {lines} lines -> offset {}",
+                                                tab.term.display_offset()
+                                            );
+                                        }
+                                        let palette = this.palette;
+                                        this.active_mut().refresh(&palette);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(
+                                TerminalView::new(active.snapshot.clone(), self.palette)
+                                    .on_layout(active.layout.clone())
+                                    .with_cache(active.cache.clone())
+                                    .show_cursor(active.cursor_on),
+                            )
+                    }),
             )
-            // Cursor + resize zones, drawn on top. `.cursor()` on an element updates as
-            // soon as its hitbox is hovered, which is why these exist instead of a
-            // `set_cursor_style` call during paint (that never showed a cursor).
-            .child(zone(ResizeEdge::Top, px(0.0), px(0.0), window_size.width, band, CursorStyle::ResizeUpDown))
-            .child(zone(ResizeEdge::Bottom, px(0.0), window_size.height - band, window_size.width, band, CursorStyle::ResizeUpDown))
-            .child(zone(ResizeEdge::Left, px(0.0), px(0.0), band, window_size.height, CursorStyle::ResizeLeftRight))
-            .child(zone(ResizeEdge::Right, window_size.width - band, px(0.0), band, window_size.height, CursorStyle::ResizeLeftRight))
-            .child(zone(ResizeEdge::TopLeft, px(0.0), px(0.0), band, band, CursorStyle::ResizeUpLeftDownRight))
-            .child(zone(ResizeEdge::TopRight, window_size.width - band, px(0.0), band, band, CursorStyle::ResizeUpRightDownLeft))
-            .child(zone(ResizeEdge::BottomLeft, px(0.0), window_size.height - band, band, band, CursorStyle::ResizeUpLeftDownRight))
-            .child(zone(ResizeEdge::BottomRight, window_size.width - band, window_size.height - band, band, band, CursorStyle::ResizeUpRightDownLeft))
+            .child(zone(
+                ResizeEdge::Top,
+                px(0.0),
+                px(0.0),
+                window_size.width,
+                band,
+                CursorStyle::ResizeUpDown,
+            ))
+            .child(zone(
+                ResizeEdge::Bottom,
+                px(0.0),
+                window_size.height - band,
+                window_size.width,
+                band,
+                CursorStyle::ResizeUpDown,
+            ))
+            .child(zone(
+                ResizeEdge::Left,
+                px(0.0),
+                px(0.0),
+                band,
+                window_size.height,
+                CursorStyle::ResizeLeftRight,
+            ))
+            .child(zone(
+                ResizeEdge::Right,
+                window_size.width - band,
+                px(0.0),
+                band,
+                window_size.height,
+                CursorStyle::ResizeLeftRight,
+            ))
+            .child(zone(
+                ResizeEdge::TopLeft,
+                px(0.0),
+                px(0.0),
+                band,
+                band,
+                CursorStyle::ResizeUpLeftDownRight,
+            ))
+            .child(zone(
+                ResizeEdge::TopRight,
+                window_size.width - band,
+                px(0.0),
+                band,
+                band,
+                CursorStyle::ResizeUpRightDownLeft,
+            ))
+            .child(zone(
+                ResizeEdge::BottomLeft,
+                px(0.0),
+                window_size.height - band,
+                band,
+                band,
+                CursorStyle::ResizeUpLeftDownRight,
+            ))
+            .child(zone(
+                ResizeEdge::BottomRight,
+                window_size.width - band,
+                window_size.height - band,
+                band,
+                band,
+                CursorStyle::ResizeUpRightDownLeft,
+            ))
     }
 }
 
@@ -681,9 +910,7 @@ fn zone(
 
 fn main() {
     application().run(|cx: &mut App| {
-        // `ASPI_FONTS=1` dumps what GPUI can actually see. A terminal that silently
-        // falls back to a proportional font is unreadable in a way that looks like a
-        // geometry bug, so make it inspectable.
+        // `ASPI_FONTS=1` dumps what GPUI can actually see.
         if std::env::var_os("ASPI_FONTS").is_some() {
             let mut names = cx.text_system().all_font_names();
             names.sort();
@@ -702,35 +929,25 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_background: WindowBackgroundAppearance::Opaque,
-                // Ask for client-side decorations. GNOME does not implement
-                // xdg-decoration, so the Server default leaves the window with no
-                // chrome at all: nothing to drag, nothing to resize.
+                // GNOME ignores xdg-decoration; the Server default gives no chrome.
                 window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
             },
             |_, cx| cx.new(TerminalApp::new),
         );
 
-        // Not `detach_and_log_err`: that routes through the `log` crate, and we
-        // install no logger, so a failure to open a window would be completely
-        // silent. A terminal that fails to start must say why on stderr.
         cx.spawn(async move |cx| match opening.await {
             Ok(handle) => {
-                // `ASPI_RESIZE_TEST=1` resizes the window from code and logs the
-                // bounds and grid before/after. That separates "the resize pipeline
-                // is broken" from "the compositor gives us no edge to drag", which
-                // are indistinguishable from the outside.
                 if std::env::var_os("ASPI_RESIZE_TEST").is_some() {
-                    let h = handle;
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(Duration::from_secs(2)).await;
-                        let _ = h.update(cx, |_, window, cx| {
+                        let _ = handle.update(cx, |_, window, cx| {
                             eprintln!("aspi-k resize-test: before {:?}", window.bounds().size);
-                            window.resize(gpui::size(px(760.0), px(430.0)));
+                            window.resize(size(px(760.0), px(430.0)));
                             cx.notify();
                         });
                         cx.background_executor().timer(Duration::from_secs(2)).await;
-                        let _ = h.update(cx, |_, window, _| {
+                        let _ = handle.update(cx, |_, window, _| {
                             eprintln!("aspi-k resize-test: after  {:?}", window.bounds().size);
                         });
                     })
