@@ -160,6 +160,8 @@ These have all bitten someone already. Do not "clean them up".
 | I3 | **Ignore zero-sized resizes.** | `TIOCSWINSZ 0x0` wedges full-screen apps like `vim` and `htop`. |
 | I4 | **`vt` holds no I/O and no threads.** | Snapshot tests and fuzzing become impossible. See R2. |
 | I5 | **Pasted text and typed text take the same path** through bracketed-paste handling. | Shell injection when an app has requested bracketed paste but we ignore it. |
+| I8 | **Window drag starts from a mouse *move*, not from the press.** | On Wayland the compositor wants to be mid-grab; `start_window_move()` called from `on_mouse_down` is ignored. Arm a flag on press, call it on the first move while the button is held (gpui-component's titlebar does this). |
+| I9 | **Resize cursors come from `.cursor()` on overlay divs, not `set_cursor_style`.** | `set_cursor_style` only applies to the hovered hitbox; the grid's hitbox is inset and does not cover the border, so the arrow never appears. Edge zones with `.cursor(ResizeLeftRight)` etc. do. |
 | I7 | **Never drain the pty channel until empty.** Bound the batch per tick. | A firehose producer (`yes`, `cat bigfile`, a build log) refills faster than you consume, so `drain()` never returns: no resize, no snapshot, no frame — the window freezes while the CPU burns. Bound it and the pty's own buffer provides back-pressure. |
 | I6 | **`gpui_platform` needs the `wayland` and `x11` features explicitly.** | They are opt-in, not default. Without them the binary builds, starts, and runs an empty event loop forever — no window, no error, no warning. If the window never appears, check this first. |
 
