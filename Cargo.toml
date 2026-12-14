@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/pty", "crates/vt"]
+members = ["crates/app", "crates/pty", "crates/view", "crates/vt"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/aspi-k/aspi-k"
 homepage = "https://aspi-k.com"
@@ -14,10 +14,19 @@ authors = ["Gaurav Singh <hello@aspi-k.com>"]
 [workspace.dependencies]
 anyhow = "1"
 portable-pty = "0.9"
+
+# UI. GPUI was extracted from the Zed monorepo into its own published crate in 2026;
+# we take it from crates.io and let Cargo.lock pin the exact build (rule R4).
+gpui = "0.3"
+gpui_platform = "0.3"
+
+# First-party crates. `version` is required alongside `path`, or cargo-deny flags
+# these as wildcard dependencies.
+aspi-k-pty = { path = "crates/pty", version = "0.0.0" }
+aspi-k-vt = { path = "crates/vt", version = "0.0.0" }
+aspi-k-view = { path = "crates/view", version = "0.0.0" }
 # Shared third-party versions live here so crates never drift.
-# GPUI is intentionally absent until M0: it must be pinned to a git rev, not a range.
-#   gpui = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
-#   avt  = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
+#   avt = { git = "...", rev = "<SHA>" }   # pinned rev once M1 starts
 
 [workspace.lints.rust]
 unsafe_code = "warn"

@@ -55,9 +55,10 @@ the caller tells it.
 `#![forbid(unsafe_code)]`. `view` may use `unsafe` only with a `// SAFETY:` comment
 explaining the invariant, and reviewer sign-off.
 
-**R4 — every dependency is pinned.** GPUI comes from a git **rev**, never a branch
-or a range. Rust itself is pinned in `rust-toolchain.toml`. `Cargo.lock` is
-committed and CI builds with `--locked`.
+**R4 — every dependency is pinned.** Registry crates are pinned exactly by the
+committed `Cargo.lock`; anything pulled from git is pinned to a **rev**, never a
+branch or a range. Rust itself is pinned in `rust-toolchain.toml`. CI builds with
+`--locked`, so an unpinned bump cannot land silently.
 
 **R5 — the paint path allocates nothing per frame.** Reuse buffers, cache shaped
 lines, repaint only dirty rows. Performance regressions here are treated as bugs,
@@ -69,9 +70,15 @@ not as "later".
 |---|---|---|
 | VT parser + grid | `avt` | Zed's fork of `alacritty_terminal`; matches our UI integration. Fallback: `wezterm-term` if we need reflow or graphics |
 | PTY | `portable-pty` | One API for Unix pty and Windows ConPTY; same as WezTerm |
-| UI | `gpui` + `gpui-component` | GPU paint, text system, dock/split widgets |
+| UI | `gpui` + `gpui_platform` (0.3, crates.io) | GPU paint, text system, window/event loop. `gpui_platform` supplies the per-OS `application()` entry point |
+| Widgets (maybe) | `gpui-component` | Tabs, dock/splits, inputs. Evaluated at M2 |
 | Cell widths | `unicode-width`, `unicode-segmentation` | wide CJK = 2 cells, combining marks = 0 |
 | Config | `serde`, `toml`, `notify` | hot reload |
+
+> **GPUI moved.** In 2026 GPUI was extracted from the Zed monorepo into its own crate
+> (`zed-industries/gpui`, published as `gpui` 0.3). It is no longer a `crates/gpui`
+> member of `zed-industries/zed`. Do not pin it to a Zed commit — that path no longer
+> exists.
 
 New dependencies must survive `cargo deny check licenses` (see `deny.toml` for the
 allowlist) and be justified in the PR description.
@@ -148,13 +155,14 @@ Architectural decisions only. Format: decision, alternative rejected, why.
 | # | Decision | Rejected | Why |
 |---|---|---|---|
 | D1 | Rust + GPUI | Electron/Tauri, egui, iced | Native perf, GPU paint, production-proven UI |
-| D2 | GPUI pinned to a git **rev** | `gpui = "0.2"` | Pre-1.0, weekly API churn; bump deliberately |
+| D2 | `gpui` from **crates.io 0.3**, exact version pinned by `Cargo.lock` | Git rev of `zed-industries/zed` | GPUI was extracted into its own published crate; a Zed commit no longer contains it. Registry + lockfile gives the same reproducibility with a far smaller fetch |
 | D3 | GPUI confined to `app`/`ui`/`view` | GPUI everywhere | Keeps the emulator headless-testable (§3 R1) |
 | D4 | `vt` is UI-free: bytes in, grid out | Rendering inside the emulator | Only way to fuzz and snapshot-test the hardest component |
 | D5 | `avt` for the parser initially | Hand-rolled, `wezterm-term` | Closest to our integration; `wezterm-term` is the fallback |
 | D6 | `portable-pty` | `nix::pty` + manual ConPTY | One API for Unix and Windows, battle-tested |
 | D7 | Shell out to system `ssh` first; `russh` later | `russh` from day one | Weeks saved; native only needed for SFTP UI and tunnels |
 | D8 | Rust pinned to `1.100.1`, `Cargo.lock` committed | Follow `stable`, don't commit the lockfile | Local/CI parity; this is a binary, not a library |
+| D10 | MSRV declared as `1.100` | A lower MSRV | The resolver downgrades crates to fit the declared MSRV; claiming 1.85 silently pulled stale versions. Lower it only deliberately |
 | D9 | Squash-merge only, PR-gated `main` | Direct pushes | Reviewable history; the same rules for everyone |
 
 ## 9. Amending this document
