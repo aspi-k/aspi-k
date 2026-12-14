@@ -857,6 +857,9 @@ impl TerminalApp {
 
     /// Perform a context-menu action for `pane`.
     fn run_menu_item(&mut self, pane: usize, item: usize, cx: &mut Context<Self>) {
+        if stats_enabled() {
+            eprintln!("aspi-k menu: item {item} on pane {pane}");
+        }
         self.active_tab_mut().focus(pane);
         let palette = self.palette;
         let config = self.config.clone();
@@ -1481,7 +1484,10 @@ impl Render for TerminalApp {
                     .when(client, |div| div.p(shadow).rounded(px(8.0)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
+                        cx.listener(|this, event: &MouseDownEvent, window, _cx| {
+                            if this.menu.take().is_some() {
+                                return; // first click outside only dismisses
+                            }
                             let size = window.window_bounds().get_bounds().size;
                             if let Some(edge) =
                                 aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
@@ -1555,21 +1561,30 @@ impl Render for TerminalApp {
                         self.render_tree(&tree, cx)
                     }),
             )
-            .when_some(self.menu, |shell, (_, selected, x, y)| {
+            .when_some(self.menu, |shell, (pane, selected, x, y)| {
                 let rows: Vec<_> = MENU_ITEMS
                     .iter()
                     .enumerate()
                     .map(|(index, label)| {
+                        // The row needs an id: without a hitbox GPUI never routes a
+                        // click to it, which is why the menu looked unclickable.
                         div()
+                            .id(SharedString::from(format!("menu-{index}")))
                             .px_3()
                             .py_1()
                             .rounded(px(4.0))
+                            .cursor(CursorStyle::PointingHand)
                             .bg(rgb(if index == selected {
                                 0x0031_3d4f
                             } else {
                                 TAB_IDLE
                             }))
                             .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
+                            .hover(|s| s.bg(rgb(0x0026_3345)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.menu = None;
+                                this.run_menu_item(pane, index, cx);
+                            }))
                             .child(SharedString::from(*label))
                     })
                     .collect();
