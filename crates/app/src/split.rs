@@ -7,6 +7,9 @@
 //! and of pty state so the tree operations are unit-testable.
 
 #![forbid(unsafe_code)]
+// Wired into the app in the next PR (rendering, focus, split/close keys); until
+// then only the tests construct it.
+#![allow(dead_code)]
 
 /// Which way a split divides its area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
