@@ -19,7 +19,7 @@ Tabs · splits · profiles · SSH · serial · themes — without shipping a bro
 >
 > **Pre-alpha. There is no installable build yet.** The terminal core renders, the
 > PTY works, and everything else is planned. Watch the repo, read
-> [`PLAN.md`](PLAN.md), or pick up a
+> [`ARCHITECTURE.md`](ARCHITECTURE.md), or pick up a
 > [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 >
 > Do not use this as your daily driver yet. Install
@@ -75,8 +75,8 @@ curl -fsSL https://aspi-k.com/install.sh | sh
 | **M4** — splits, palette, packaging, **v0.1.0** | ⬜ |
 | **M5** — SSH, SFTP, serial, quake mode | ⬜ |
 
-Full detail, including what is explicitly *out* of scope: [`PLAN.md`](PLAN.md) and
-[`ROADMAP.md`](ROADMAP.md).
+Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+and [`ROADMAP.md`](ROADMAP.md).
 
 ## Architecture, in six lines
 
@@ -86,15 +86,15 @@ app  →  ui (tabs/splits)  →  view (GPUI Element)  →  vt (grid, no GPUI)  �
 
 The `vt` crate is a headless, GPUI-free emulator: bytes in, grid out. That makes it
 fuzzable, snapshot-testable, and benchmarkable in CI without a GPU — and it means the
-hard part of this project is verifiable. See [`PLAN.md`](PLAN.md) §4 for the full
-diagram and §6 for the four genuinely hard problems.
+hard part of this project is verifiable. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for
+the full diagram, the binding rules, and the four genuinely hard problems.
 
 ## Contributing
 
 Very welcome, and the project is at the stage where contributions have maximum
 leverage.
 
-1. Read [`PLAN.md`](PLAN.md) — especially the decision log and the non-goals.
+1. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) — especially the binding rules.
 2. Open an issue before writing anything large.
 3. Sign the [CLA](CLA.md) — one click, required before merge.
 

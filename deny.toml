@@ -45,8 +45,8 @@ exceptions = []
 multiple-versions = "warn"
 wildcards = "deny"
 
-# Architecture rule (PLAN.md §4, decision D3): only `view`, `ui`, and the app binary
-# may depend on GPUI. Uncomment and adjust once those crates exist.
+# Architecture rule R1 (ARCHITECTURE.md §3, decision D3): only `view`, `ui`, and the
+# app binary may depend on GPUI. Uncomment and adjust once those crates exist.
 deny = []
 # deny = [
 #   { name = "gpui", wrappers = ["aspi-k-view", "aspi-k-ui", "aspi-k"] },

@@ -6,8 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [`PLAN.md`](../PLAN.md) §1 (non-goals) and §3 (scope tiers) first — a
-        feature can be good and still be deliberately out of scope.
+        Check [`ROADMAP.md`](../ROADMAP.md) first — a feature can be good and still
+        be deliberately out of scope.
   - type: textarea
     id: problem
     attributes:

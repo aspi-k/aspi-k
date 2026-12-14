@@ -1,0 +1,165 @@
+# Architecture
+
+How aspi-k is put together, and the rules that keep it that way. This document is
+**binding**: see §9 for how it changes. Read it before opening a non-trivial PR.
+
+- [`ROADMAP.md`](ROADMAP.md) — what is being built, in what order, and what is out of scope
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — setup, house rules, PR process
+- [`GOVERNANCE.md`](GOVERNANCE.md) — who decides
+
+---
+
+## 1. The pipeline
+
+```
+child process ──fd──► pty reader thread ──bytes──►  vt  ──► Terminal { grid, modes }
+                                                              │
+                                                    dirty row bitset
+                                                              │
+                                                  coalescing timer (~8 ms)
+                                                              ▼
+                                               view::TerminalView (GPUI Entity)
+                                                              │
+                                        prepaint: reshape dirty rows only
+                                        paint:    quads + cached shaped glyphs
+                                                              ▼
+                                                          GPU frame
+
+keystroke ──► keymap ──► escape sequence ──► pty writer ──► child
+```
+
+## 2. Crates
+
+| Crate | Responsibility | May depend on GPUI? |
+|---|---|---|
+| `aspi-k` (`app`) | binary: window, menus, CLI, tray, updater | yes |
+| `aspi-k-ui` | tabs, splits, titlebar, palette, settings UI | yes |
+| `aspi-k-view` | the terminal `Element`: layout, paint, cursor, selection, IME | yes |
+| `aspi-k-vt` | parser glue, grid, scrollback, selection model, terminal modes | **never** |
+| `aspi-k-pty` | spawn/write/resize/reap a child on a pty | **never** |
+| `aspi-k-config` | serde schema, hot reload, platform dirs | **never** |
+| `aspi-k-themes` | colour schemes + importers (Tabby/iTerm/Windows Terminal) | **never** |
+| `aspi-k-ssh` | (later) `russh`, known_hosts, agent, sftp, tunnels | **never** |
+
+## 3. Binding rules
+
+**R1 — `vt` and `pty` must never depend on GPUI**, directly or transitively. This is
+the whole reason the emulator is testable: no display needed for snapshot tests,
+fuzzing, or benchmarks. Enforced in review, and in `deny.toml` once the crates exist.
+
+**R2 — `vt` is a pure function of bytes.** `bytes in → grid state out`. No I/O, no
+threads, no clock, no globals. If it needs to know something about the outside world,
+the caller tells it.
+
+**R3 — no `unsafe` in `vt`, `pty`, `config`, `themes`.** These crates carry
+`#![forbid(unsafe_code)]`. `view` may use `unsafe` only with a `// SAFETY:` comment
+explaining the invariant, and reviewer sign-off.
+
+**R4 — every dependency is pinned.** GPUI comes from a git **rev**, never a branch
+or a range. Rust itself is pinned in `rust-toolchain.toml`. `Cargo.lock` is
+committed and CI builds with `--locked`.
+
+**R5 — the paint path allocates nothing per frame.** Reuse buffers, cache shaped
+lines, repaint only dirty rows. Performance regressions here are treated as bugs,
+not as "later".
+
+## 4. Dependencies, and why
+
+| Need | Crate | Why this one |
+|---|---|---|
+| VT parser + grid | `avt` | Zed's fork of `alacritty_terminal`; matches our UI integration. Fallback: `wezterm-term` if we need reflow or graphics |
+| PTY | `portable-pty` | One API for Unix pty and Windows ConPTY; same as WezTerm |
+| UI | `gpui` + `gpui-component` | GPU paint, text system, dock/split widgets |
+| Cell widths | `unicode-width`, `unicode-segmentation` | wide CJK = 2 cells, combining marks = 0 |
+| Config | `serde`, `toml`, `notify` | hot reload |
+
+New dependencies must survive `cargo deny check licenses` (see `deny.toml` for the
+allowlist) and be justified in the PR description.
+
+## 5. The hard problems
+
+### 5.1 Painting the grid fast
+
+GPUI exposes no raw vertex buffers, so the Alacritty-style instanced renderer is not
+directly available. The approach:
+
+1. Custom `Element`: `request_layout` → `prepaint` → `paint`.
+2. `prepaint` reshapes **only dirty rows**, into cached `ShapedLine`s snapped to cell
+   boundaries. Cache keyed by (row index, generation counter).
+3. `paint` merges runs of same-colour background cells into single quads, paints
+   glyphs from the cached shapes, then draws cursor and selection on top.
+4. PTY output is coalesced (see §6) so a `yes` flood produces frames, not callbacks.
+
+**Escape hatch:** if this cannot hold ~60 fps on a large `cat`, replace the glyph
+painting with our own atlas on a `wgpu`/`blade` surface inside the same `Element`.
+That decision is made by measurement at milestone M1, not by preference.
+
+### 5.2 Emulation correctness
+
+Use a library parser; spend effort on the modes people actually hit: alternate
+screen, `DECCKM`, bracketed paste, mouse reporting (1000/1002/1003/1006), focus
+events, SGR (including curly/dotted underline and colon-form params), OSC 7/8/52/133,
+and the kitty keyboard protocol.
+
+Gates: `vttest` and iTerm2's `esctest` run against a headless pty in CI, plus manual
+smoke tests in `vim`, `tmux`, `htop`, `less`, `fzf`. Reflow-on-resize is deliberately
+deferred — it is a known sinkhole.
+
+### 5.3 Input and IME
+
+The terminal view implements GPUI's `EntityInputHandler`. It is the only sane path to
+CJK IME, dead keys, and paste. Keybindings live in a user-editable file that maps
+chords to escape sequences.
+
+### 5.4 Cell metrics and fonts
+
+A terminal needs a rigid grid; GPUI's text system is built for rich text. Measure the
+advance width to derive cell size, fall back per-codepoint for emoji/CJK/powerline,
+treat wide chars as 2 cells and combining marks as 0. Ligatures are out of scope
+until there is a real shaping pass — they break naive cell painting.
+
+## 6. Invariants and traps
+
+These have all bitten someone already. Do not "clean them up".
+
+| # | Invariant | What breaks |
+|---|---|---|
+| I1 | **Drop the pty slave fd after spawning.** | The reader never sees EOF; the terminal hangs on exit. Covered by `reader_channel_closes_promptly_on_child_exit`. |
+| I2 | **Never `notify()` per byte of pty output.** | UI thread melts under `yes`/`cat bigfile`. Batch and coalesce at ~8 ms. |
+| I3 | **Ignore zero-sized resizes.** | `TIOCSWINSZ 0x0` wedges full-screen apps like `vim` and `htop`. |
+| I4 | **`vt` holds no I/O and no threads.** | Snapshot tests and fuzzing become impossible. See R2. |
+| I5 | **Pasted text and typed text take the same path** through bracketed-paste handling. | Shell injection when an app has requested bracketed paste but we ignore it. |
+
+## 7. Testing
+
+| Layer | Tool | Notes |
+|---|---|---|
+| `vt` parsing | `insta` snapshots | Feed a captured byte stream, snapshot the grid as text |
+| `vt` conformance | `vttest`, `esctest` | Headless, over a pty, in CI |
+| `vt` robustness | `cargo fuzz` | The parser is the only place untrusted bytes enter |
+| `pty` | unit tests | Spawn, write, resize, reap, EOF |
+| throughput | `criterion`, vtebench-style | `cat 100MB`, `yes`, `htop` scroll |
+| paint | manual + frame timing | A headless CI run cannot measure this |
+
+## 8. Decision log
+
+Architectural decisions only. Format: decision, alternative rejected, why.
+
+| # | Decision | Rejected | Why |
+|---|---|---|---|
+| D1 | Rust + GPUI | Electron/Tauri, egui, iced | Native perf, GPU paint, production-proven UI |
+| D2 | GPUI pinned to a git **rev** | `gpui = "0.2"` | Pre-1.0, weekly API churn; bump deliberately |
+| D3 | GPUI confined to `app`/`ui`/`view` | GPUI everywhere | Keeps the emulator headless-testable (§3 R1) |
+| D4 | `vt` is UI-free: bytes in, grid out | Rendering inside the emulator | Only way to fuzz and snapshot-test the hardest component |
+| D5 | `avt` for the parser initially | Hand-rolled, `wezterm-term` | Closest to our integration; `wezterm-term` is the fallback |
+| D6 | `portable-pty` | `nix::pty` + manual ConPTY | One API for Unix and Windows, battle-tested |
+| D7 | Shell out to system `ssh` first; `russh` later | `russh` from day one | Weeks saved; native only needed for SFTP UI and tunnels |
+| D8 | Rust pinned to `1.100.1`, `Cargo.lock` committed | Follow `stable`, don't commit the lockfile | Local/CI parity; this is a binary, not a library |
+| D9 | Squash-merge only, PR-gated `main` | Direct pushes | Reviewable history; the same rules for everyone |
+
+## 9. Amending this document
+
+Rules R1–R5 and the decision log change only through the process in
+[`GOVERNANCE.md`](GOVERNANCE.md) — in practice: an issue, then a PR that edits this
+file, merged by the owner. A PR that violates a rule without changing it is closed,
+however good the code.

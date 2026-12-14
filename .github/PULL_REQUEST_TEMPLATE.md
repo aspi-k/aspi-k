@@ -16,7 +16,7 @@ Closes #
 ## Checklist
 
 - [ ] New/changed files carry `// SPDX-License-Identifier: AGPL-3.0-or-later`
-- [ ] No GPUI dependency added to `vt` or `pty` (see `PLAN.md` §4)
+- [ ] No GPUI dependency added to `vt` or `pty` (rule R1, `ARCHITECTURE.md`)
 - [ ] Public behaviour is documented
 - [ ] Benchmarks included for anything touching the paint hot path
 - [ ] I have signed the [CLA](../CLA.md)

@@ -16,11 +16,11 @@ project is open to contribution but not open to governance capture.
 1. **Lazy consensus.** Most decisions are made in an issue with no explicit
    objection and no vote.
 2. **Disagreement escalates to the Owner**, whose decision is final and is recorded
-   in `PLAN.md` §2 (the decision log). Disagreement is not a veto.
+   in the decision log in `ARCHITECTURE.md`. Disagreement is not a veto.
 3. **Roadmap control.** The Owner sets direction. Large unsolicited features may be
    declined regardless of quality — see `CONTRIBUTING.md`.
-4. **Architecture rules** in `PLAN.md` §4 (notably: `vt` and `pty` must not depend
-   on GPUI) are binding on all PRs unless the decision log is amended.
+4. **Architecture rules** in `ARCHITECTURE.md` §3 (notably R1: `vt` and `pty` must
+   not depend on GPUI) are binding on all PRs unless that document is amended.
 
 ## Maintainer appointment and removal
 

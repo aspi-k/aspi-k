@@ -3,9 +3,9 @@
 Thanks for wanting to help. aspi-k is a native terminal emulator in Rust + GPUI, and
 it needs all the help it can get.
 
-**Read [`PLAN.md`](PLAN.md) first.** It contains the architecture rules, the decision
-log, and the scope tiers. PRs that violate `PLAN.md` §4 or §3 will be declined
-kindly.
+**Read [`ARCHITECTURE.md`](ARCHITECTURE.md) first.** It contains the binding rules
+(R1–R5) and the decision log; PRs that violate them are closed kindly. Scope —
+including what is explicitly *not* being built — is in [`ROADMAP.md`](ROADMAP.md).
 
 ## Before you write code
 

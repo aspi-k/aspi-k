@@ -14,7 +14,7 @@ name = "aspi-k"
 path = "src/main.rs"
 
 [dependencies]
-# gpui + portable-pty are added at M0 (see PLAN.md §11, Phase B/C).
+# gpui is added at M0; portable-pty already lives in `aspi-k-pty`.
 
 [lints]
 workspace = true

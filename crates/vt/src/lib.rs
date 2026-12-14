@@ -12,12 +12,12 @@
 //! Keeping this crate headless is what makes the hardest part of the project
 //! testable: snapshot tests feed real captured byte streams in and diff the grid,
 //! `cargo fuzz` exercises the parser, and benchmarks run in CI without a GPU.
-//! See `PLAN.md` §4.3.
+//! See `ARCHITECTURE.md` §3, rules R1 and R2.
 //!
 //! # Status
 //!
 //! Scaffolding only. The grid, parser glue, scrollback, selection, and mode
-//! handling land at milestone M1 (see `PLAN.md` §11, Phase D).
+//! handling land at milestone M1 (see `ROADMAP.md`).
 
 #![forbid(unsafe_code)]
 

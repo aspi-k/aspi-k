@@ -1,7 +1,6 @@
 # Roadmap
 
-The authoritative version lives in [`PLAN.md`](PLAN.md) §3 (scope tiers) and §7
-(milestones). This file is the short version.
+This file is the authoritative public roadmap.
 
 > Pre-alpha. Nothing is installable yet. Dates are deliberately absent — sequence,
 > not schedule.

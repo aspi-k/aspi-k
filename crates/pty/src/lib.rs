@@ -5,7 +5,7 @@
 //! This crate owns exactly one responsibility: a child process attached to a
 //! pseudo-terminal, and the four things you can do to it — write bytes, read bytes,
 //! resize the window, and reap it. It knows nothing about VT emulation and nothing
-//! about GPUI (see `PLAN.md` §4, decision D3/D6).
+//! about GPUI (see `ARCHITECTURE.md` §3 rule R1, and decisions D3 and D6).
 //!
 //! ```text
 //! Pty::spawn ──► take_reader() ──► reader thread ──► bytes to the emulator
@@ -372,7 +372,7 @@ fn pump(reader: &mut Box<dyn Read + Send>, tx: &Sender<Vec<u8>>) {
 
 /// Resolve a shell for `spawn` on this platform, honouring `$SHELL` first.
 ///
-/// Profile support (`PLAN.md` P0) replaces this with real shell discovery; this is
+/// Profile support (roadmap P0) replaces this with real shell discovery; this is
 /// deliberately dumb until then.
 #[must_use]
 pub fn default_shell() -> PathBuf {

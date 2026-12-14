@@ -12,7 +12,7 @@ via `git-cliff` and hand-curated before release.
 
 ### Added
 - Project scaffolding: workspace, `vt` and `app` crate skeletons.
-- `PLAN.md`: architecture, scope tiers, decision log, milestones.
+- `ARCHITECTURE.md`: crate layout, binding rules, hard problems, decision log.
 
 ### Changed
 
