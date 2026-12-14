@@ -19,6 +19,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 aspi-k-pty.workspace = true
 aspi-k-vt.workspace = true
+aspi-k-view.workspace = true
 
 [lints]
 workspace = true

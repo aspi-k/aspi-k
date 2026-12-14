@@ -25,6 +25,7 @@ gpui_platform = "0.3"
 # Added back as each one starts being consumed. An entry here that no crate uses
 # produces an `unused_workspace_dependencies` warning on every build.
 aspi-k-pty = { path = "crates/pty", version = "0.0.0" }
+aspi-k-view = { path = "crates/view", version = "0.0.0" }
 aspi-k-vt = { path = "crates/vt", version = "0.0.0" }
 # Shared third-party versions live here so crates never drift.
 alacritty_terminal = "0.26"

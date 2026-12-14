@@ -17,8 +17,11 @@
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
-use aspi_k_vt::Terminal;
+use aspi_k_view::TerminalView;
+use aspi_k_vt::{Palette, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, Render, SharedString, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, rgb, size,
@@ -27,8 +30,6 @@ use gpui_platform::application;
 
 /// Background, the same near-black most terminal themes settle on.
 const BG: u32 = 0x000b_0f14;
-/// Foreground.
-const FG: u32 = 0x00d6_dde8;
 /// Muted text for the status bar.
 const DIM: u32 = 0x006b_7a8f;
 /// Monospace family. M3 replaces this with a user-configured font + fallback chain.
@@ -53,6 +54,10 @@ struct TerminalApp {
     rx: Receiver<Vec<u8>>,
     /// The emulator. Bytes from the pty go in here, never straight to the UI.
     term: Terminal,
+    /// Grid snapshot, rebuilt only when the terminal changes — never per frame
+    /// (`ARCHITECTURE.md` rule R5).
+    snapshot: Arc<Snapshot>,
+    palette: Palette,
     exit: Option<Exit>,
     shell: String,
 }
@@ -92,10 +97,16 @@ impl TerminalApp {
         })
         .detach();
 
+        let term = Terminal::new(COLS, ROWS, SCROLLBACK);
+        let palette = Palette::one_dark();
+        let snapshot = Arc::new(term.snapshot(&palette));
+
         Self {
             pty,
             rx,
-            term: Terminal::new(COLS, ROWS, SCROLLBACK),
+            term,
+            snapshot,
+            palette,
             exit: None,
             shell: shell_name,
         }
@@ -130,6 +141,7 @@ impl TerminalApp {
         }
 
         if got_data {
+            self.snapshot = Arc::new(self.term.snapshot(&self.palette));
             cx.notify();
         }
         true
@@ -153,42 +165,31 @@ impl TerminalApp {
 
 impl Render for TerminalApp {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let lines: Vec<SharedString> = self
-            .term
-            .lines()
-            .into_iter()
-            .map(SharedString::from)
-            .collect();
-
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(BG))
-            .font_family(FONT)
-            .text_sm()
-            .text_color(rgb(FG))
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .px_3()
                     .py_1()
+                    .font_family(FONT)
+                    .text_sm()
+                    .text_color(rgb(DIM))
                     .border_b_1()
                     .border_color(rgb(0x001c_2633))
-                    .text_color(rgb(DIM))
                     .child(SharedString::from(self.status())),
             )
             .child(
+                // The grid. It fills the remaining space and paints itself.
                 div()
                     .flex()
-                    .flex_col()
                     .flex_1()
-                    .px_3()
-                    .py_2()
-                    .gap_0()
                     .overflow_hidden()
-                    .children(lines),
+                    .child(TerminalView::new(self.snapshot.clone(), self.palette)),
             )
     }
 }
