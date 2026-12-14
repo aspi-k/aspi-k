@@ -87,19 +87,43 @@ allowlist) and be justified in the PR description.
 
 ### 5.1 Painting the grid fast
 
-GPUI exposes no raw vertex buffers, so the Alacritty-style instanced renderer is not
-directly available. The approach:
+Measured facts (M1, this machine):
 
-1. Custom `Element`: `request_layout` → `prepaint` → `paint`.
-2. `prepaint` reshapes **only dirty rows**, into cached `ShapedLine`s snapped to cell
-   boundaries. Cache keyed by (row index, generation counter).
-3. `paint` merges runs of same-colour background cells into single quads, paints
-   glyphs from the cached shapes, then draws cursor and selection on top.
-4. PTY output is coalesced (see §6) so a `yes` flood produces frames, not callbacks.
+| | |
+|---|---|
+| Shaping one short run | ~60–130 µs |
+| Shaping a full 106-cell row | ~2 ms |
+| Cell advance | exactly `cols × cell_w`, delta 0.000 |
 
-**Escape hatch:** if this cannot hold ~60 fps on a large `cat`, replace the glyph
+Two attempts at the same problem, and why the second one won:
+
+**Per-row shaping** (one shaped line containing every run of the row) removes all
+intra-row positioning by construction — the shaper lays the row out contiguously.
+It is also *much* slower on scrolling output: a row's text changes every frame, so
+the cache hit rate collapses to ~1% and the frame goes to 22–27 ms.
+
+**Per-run shaping** keeps a useful cache (75% hit even on a firehose, ~100% on a
+static screen) but needs per-run positions. The rule that makes that safe:
+
+1. **Measure `cell_w` by shaping a 32-cell probe**, never by asking for a glyph's
+   advance. Two sources of truth for the same geometry always drift; that drift is
+   what made text spread out and then overlap.
+2. **Accumulate x from the shaped widths** (`x += shaped.width()`), never compute it
+   as `col × cell_w`. A run then cannot be drawn before its predecessor's right
+   edge, whatever the shaper decides.
+3. **Trim trailing blanks before shaping.** A row is mostly padding; painting 80
+   space glyphs per row is pure waste. This alone halved cells/frame from 2,862 to
+   1,485.
+4. Cache keyed by (text, per-run style, font size) — *not* by row index, which would
+   return stale glyphs as content scrolls.
+
+Result on the worst case we can construct (colour-heavy output scrolling every row,
+108 runs/frame): **~8–10 ms/frame**, over the 60 fps gate, with no custom atlas
+(decision D11).
+
+**Escape hatch, unchanged:** if this ever stops being fast enough, replace glyph
 painting with our own atlas on a `wgpu`/`blade` surface inside the same `Element`.
-That decision is made by measurement at milestone M1, not by preference.
+That decision is made by measurement, not preference.
 
 ### 5.2 Emulation correctness
 
