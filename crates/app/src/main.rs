@@ -36,7 +36,7 @@ use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
     ResizeEdge, SharedString, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, relative, rgb, size,
+    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -634,10 +634,11 @@ impl TerminalApp {
                         .flex_row()
                         .flex_1()
                         .overflow_hidden()
-                        .child(div().w(relative(r)).h_full().child(a))
+                        .child(div().flex_grow(r).flex_basis(px(0.0)).h_full().child(a))
                         .child(
                             div()
-                                .flex_1()
+                                .flex_grow(1.0 - r)
+                                .flex_basis(px(0.0))
                                 .h_full()
                                 .border_l_1()
                                 .border_color(rgb(0x002a_3442))
@@ -649,10 +650,11 @@ impl TerminalApp {
                         .flex_col()
                         .flex_1()
                         .overflow_hidden()
-                        .child(div().h(relative(r)).w_full().child(a))
+                        .child(div().flex_grow(r).flex_basis(px(0.0)).w_full().child(a))
                         .child(
                             div()
-                                .flex_1()
+                                .flex_grow(1.0 - r)
+                                .flex_basis(px(0.0))
                                 .w_full()
                                 .border_t_1()
                                 .border_color(rgb(0x002a_3442))
