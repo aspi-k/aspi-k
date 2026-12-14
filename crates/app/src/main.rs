@@ -632,6 +632,7 @@ impl TerminalApp {
                     split::Direction::Horizontal => div()
                         .flex()
                         .flex_row()
+                        .items_stretch()
                         .flex_1()
                         .overflow_hidden()
                         .child(div().flex_grow(r).flex_basis(px(0.0)).h_full().child(a))
@@ -648,6 +649,7 @@ impl TerminalApp {
                     split::Direction::Vertical => div()
                         .flex()
                         .flex_col()
+                        .items_stretch()
                         .flex_1()
                         .overflow_hidden()
                         .child(div().flex_grow(r).flex_basis(px(0.0)).w_full().child(a))
@@ -686,6 +688,7 @@ impl TerminalApp {
             .flex()
             .flex_col()
             .flex_1()
+            .size_full()
             .overflow_hidden()
             .when(focused, |d| d.border_1().border_color(rgb(0x0031_3d4f)))
             .on_mouse_down(
