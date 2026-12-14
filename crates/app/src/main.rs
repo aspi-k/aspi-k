@@ -1484,10 +1484,7 @@ impl Render for TerminalApp {
                     .when(client, |div| div.p(shadow).rounded(px(8.0)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, _cx| {
-                            if this.menu.take().is_some() {
-                                return; // first click outside only dismisses
-                            }
+                        cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
                             let size = window.window_bounds().get_bounds().size;
                             if let Some(edge) =
                                 aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
@@ -1604,6 +1601,13 @@ impl Render for TerminalApp {
                         .border_color(rgb(0x002a_3442))
                         .font_family(FONT)
                         .text_sm()
+                        // Dismiss only on clicks *outside* the menu. Doing this on
+                        // the backdrop's mouse-down (as before) fires before the
+                        // row's on_click, unmounts the menu and swallows the click.
+                        .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        }))
                         .children(rows),
                 )
             })
