@@ -41,7 +41,13 @@ jobs:
       - name: Install GPUI build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # The runner image ships third-party apt sources that intermittently 403
+          # (packages.microsoft.com), which makes `apt-get update` exit 100 and fail
+          # the build for reasons that have nothing to do with this project. Drop
+          # them and tolerate a failed update: the Ubuntu indexes we need are
+          # fetched independently.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* || true
+          sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y --no-install-recommends \
             clang cmake pkg-config build-essential \
             libfontconfig1-dev libfreetype-dev \
@@ -71,7 +77,13 @@ jobs:
       - name: Install GPUI build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
+          # The runner image ships third-party apt sources that intermittently 403
+          # (packages.microsoft.com), which makes `apt-get update` exit 100 and fail
+          # the build for reasons that have nothing to do with this project. Drop
+          # them and tolerate a failed update: the Ubuntu indexes we need are
+          # fetched independently.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* || true
+          sudo apt-get update -o Acquire::Retries=3 || true
           sudo apt-get install -y --no-install-recommends \
             clang cmake pkg-config build-essential \
             libfontconfig1-dev libfreetype-dev \
