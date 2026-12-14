@@ -216,6 +216,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "aspi-k-pty",
+ "aspi-k-view",
  "aspi-k-vt",
  "gpui",
  "gpui_platform",
@@ -233,6 +234,7 @@ dependencies = [
 name = "aspi-k-view"
 version = "0.0.0"
 dependencies = [
+ "aspi-k-vt",
  "gpui",
 ]
 

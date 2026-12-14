@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 gpui.workspace = true
+aspi-k-vt.workspace = true
 
 [lints]
 workspace = true
