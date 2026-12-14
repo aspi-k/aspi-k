@@ -29,8 +29,8 @@ use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
 use aspi_k_vt::{Palette, Snapshot, Terminal};
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, Render, SharedString, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Render,
+    ResizeEdge, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -362,12 +362,27 @@ impl Render for TerminalApp {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 this.on_key(event, cx);
             }))
+            // No compositor decorations on GNOME, so we provide the resize border.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
+                    if let Some(edge) = edge_at(event.position, window.bounds().size, 6.0) {
+                        window.start_window_resize(edge);
+                    }
+                }),
+            )
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .px_3()
                     .py_1()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this, _event: &MouseDownEvent, window, _cx| {
+                            window.start_window_move();
+                        }),
+                    )
                     .font_family(FONT)
                     .text_sm()
                     .text_color(rgb(DIM))
@@ -384,6 +399,41 @@ impl Render for TerminalApp {
                 ),
             )
     }
+}
+
+/// Which window edge the pointer is within `margin` px of, if any.
+///
+/// GNOME does not implement `xdg-decoration`, and GPUI never draws client-side
+/// decorations, so the compositor gives us no titlebar and no resize border. A
+/// terminal that cannot be moved or resized is unusable on the default Ubuntu/Fedora
+/// desktop, so we supply both ourselves: this picks the resize edge, and the status
+/// bar is the drag handle.
+fn edge_at(
+    position: gpui::Point<gpui::Pixels>,
+    size: gpui::Size<gpui::Pixels>,
+    margin: f32,
+) -> Option<ResizeEdge> {
+    let x = f32::from(position.x);
+    let y = f32::from(position.y);
+    let w = f32::from(size.width);
+    let h = f32::from(size.height);
+
+    let left = x < margin;
+    let right = x > w - margin;
+    let top = y < margin;
+    let bottom = y > h - margin;
+
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => ResizeEdge::TopLeft,
+        (true, _, _, true) => ResizeEdge::TopRight,
+        (_, true, true, _) => ResizeEdge::BottomLeft,
+        (_, true, _, true) => ResizeEdge::BottomRight,
+        (true, _, _, _) => ResizeEdge::Top,
+        (_, true, _, _) => ResizeEdge::Bottom,
+        (_, _, true, _) => ResizeEdge::Left,
+        (_, _, _, true) => ResizeEdge::Right,
+        _ => return None,
+    })
 }
 
 fn main() {
@@ -418,6 +468,27 @@ fn main() {
         // silent. A terminal that fails to start must say why on stderr.
         cx.spawn(async move |cx| match opening.await {
             Ok(handle) => {
+                // `ASPI_RESIZE_TEST=1` resizes the window from code and logs the
+                // bounds and grid before/after. That separates "the resize pipeline
+                // is broken" from "the compositor gives us no edge to drag", which
+                // are indistinguishable from the outside.
+                if std::env::var_os("ASPI_RESIZE_TEST").is_some() {
+                    let h = handle;
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        let _ = h.update(cx, |_, window, cx| {
+                            eprintln!("aspi-k resize-test: before {:?}", window.bounds().size);
+                            window.resize(gpui::size(px(760.0), px(430.0)));
+                            cx.notify();
+                        });
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        let _ = h.update(cx, |_, window, _| {
+                            eprintln!("aspi-k resize-test: after  {:?}", window.bounds().size);
+                        });
+                    })
+                    .detach();
+                }
+
                 let _ = handle.update(cx, |view, window, cx| {
                     window.activate_window();
                     let focus = view.focus.clone();
@@ -481,6 +552,32 @@ mod tests {
     #[test]
     fn alt_prefixes_escape() {
         assert_eq!(bytes("alt-b").as_deref(), Some(b"\x1bb".as_slice()));
+    }
+
+    fn at(x: f32, y: f32) -> Option<ResizeEdge> {
+        edge_at(
+            gpui::point(px(x), px(y)),
+            gpui::size(px(900.0), px(560.0)),
+            6.0,
+        )
+    }
+
+    #[test]
+    fn window_edges_are_detected() {
+        assert_eq!(at(3.0, 3.0), Some(ResizeEdge::TopLeft));
+        assert_eq!(at(897.0, 3.0), Some(ResizeEdge::TopRight));
+        assert_eq!(at(3.0, 557.0), Some(ResizeEdge::BottomLeft));
+        assert_eq!(at(897.0, 557.0), Some(ResizeEdge::BottomRight));
+        assert_eq!(at(450.0, 2.0), Some(ResizeEdge::Top));
+        assert_eq!(at(450.0, 558.0), Some(ResizeEdge::Bottom));
+        assert_eq!(at(2.0, 280.0), Some(ResizeEdge::Left));
+        assert_eq!(at(898.0, 280.0), Some(ResizeEdge::Right));
+    }
+
+    #[test]
+    fn the_middle_of_the_window_is_not_a_resize_handle() {
+        assert_eq!(at(450.0, 280.0), None);
+        assert_eq!(at(20.0, 100.0), None);
     }
 
     #[test]
