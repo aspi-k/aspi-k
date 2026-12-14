@@ -1,5 +1,5 @@
-name: Probe Push
-on: push
+name: Probe PR
+on: pull_request
 jobs:
   probe:
     runs-on: ubuntu-latest
