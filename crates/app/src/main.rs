@@ -363,7 +363,10 @@ impl Render for TerminalApp {
         // mouse handler on the backdrop, using the *window* bounds for edge geometry.
         let decorations = window.window_decorations();
         if std::env::var_os("ASPI_STATS").is_some() {
-            eprintln!("aspi-k decorations: {decorations:?} resizable={}", window.is_resizable());
+            eprintln!(
+                "aspi-k decorations: {decorations:?} resizable={}",
+                window.is_resizable()
+            );
         }
         let shadow = px(SHADOW_INSET);
         let client = matches!(decorations, Decorations::Client { .. });
