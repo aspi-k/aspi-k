@@ -257,6 +257,23 @@ impl TerminalApp {
         self.refresh(cx);
     }
 
+    /// The grid cell under a window-space point.
+    fn cell_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<(usize, usize)> {
+        self.layout
+            .geometry()?
+            .cell_at(f32::from(position.x), f32::from(position.y))
+    }
+
+    /// Copy the selection, if any, to the clipboard.
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.term.selection_text() {
+            if stats_enabled() {
+                eprintln!("aspi-k copy: {} chars", text.chars().count());
+            }
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+    }
+
     /// Rebuild the snapshot and ask for a frame.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.snapshot = Arc::new(self.term.snapshot(&self.palette));
@@ -338,6 +355,28 @@ impl TerminalApp {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        // Terminal clipboard chords: Ctrl+Shift+C/V (xterm convention). Handled here
+        // because encode_key maps Ctrl+letter to C0 control codes, and Ctrl+C must
+        // stay SIGINT.
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control && modifiers.shift {
+            match event.keystroke.key.as_str() {
+                "c" => {
+                    self.copy_selection(cx);
+                    return;
+                }
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                        && let Some(pty) = self.pty.as_mut()
+                    {
+                        let _ = pty.write(text.as_bytes());
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         let Some(bytes) = Self::encode_key(&event.keystroke) else {
             return;
         };
@@ -476,11 +515,58 @@ impl Render for TerminalApp {
             )
             .child(
                 // The grid fills the remaining space and paints itself.
-                div().flex().flex_col().flex_1().overflow_hidden().child(
-                    TerminalView::new(self.snapshot.clone(), self.palette)
-                        .on_layout(self.layout.clone())
-                        .with_cache(self.cache.clone()),
-                ),
+                div()
+                    .id("grid")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                            if let Some((row, col)) = this.cell_at(event.position) {
+                                this.term.selection_start(row, col);
+                                this.refresh(cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(
+                        |this, event: &MouseMoveEvent, _window, cx| {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+                            if let Some((row, col)) = this.cell_at(event.position) {
+                                this.term.selection_update(row, col);
+                                this.refresh(cx);
+                            }
+                        },
+                    ))
+                    .on_scroll(cx.listener(
+                        |this, event: &gpui::ScrollEvent, _window, cx| {
+                            let lines = match event.delta {
+                                gpui::ScrollDelta::Lines(point) => (point.y / 3.0).round() as i32,
+                                gpui::ScrollDelta::Pixels(point) => {
+                                    // Three lines per wheel notch is the usual feel.
+                                    (f32::from(point.y) / 18.0).round() as i32
+                                }
+                            };
+                            if lines != 0 {
+                                this.term.scroll(lines);
+                                if stats_enabled() {
+                                    eprintln!(
+                                        "aspi-k scroll: {lines} lines -> offset {}",
+                                        this.term.display_offset()
+                                    );
+                                }
+                                this.refresh(cx);
+                            }
+                        },
+                    ))
+                    .child(
+                        TerminalView::new(self.snapshot.clone(), self.palette)
+                            .on_layout(self.layout.clone())
+                            .with_cache(self.cache.clone()),
+                    ),
             ),
             )
             // Cursor + resize zones, drawn on top. `.cursor()` on an element updates as
