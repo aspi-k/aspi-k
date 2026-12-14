@@ -166,6 +166,8 @@ Architectural decisions only. Format: decision, alternative rejected, why.
 | D8 | Rust pinned to `1.100.1`, `Cargo.lock` committed | Follow `stable`, don't commit the lockfile | Local/CI parity; this is a binary, not a library |
 | D10 | MSRV declared as `1.100` | A lower MSRV | The resolver downgrades crates to fit the declared MSRV; claiming 1.85 silently pulled stale versions. Lower it only deliberately |
 | D9 | Squash-merge only, PR-gated `main` | Direct pushes | Reviewable history; the same rules for everyone |
+| D11 | **Stay on GPUI text shaping; no custom glyph atlas yet.** | Own atlas + `wgpu`/`blade` surface | Measured at M1: worst case (colour-heavy output scrolling every row, 108 style runs, 2862 cells/frame) is ~9–11 ms/frame ≈ 90 fps on this machine. Over the 60 fps gate, so the escape hatch in §5.1 is not needed yet. Revisit only if damage tracking does not buy the expected headroom. |
+| D12 | Shape cache keyed by (text, weight, style, decorations, colour) | No cache / cache by row index | Shaping costs ~130 µs per run. A colour-heavy frame has ~100 runs; on a static screen every one of them is redundant. Measured 72% hit rate on scrolling output, which is the *worst* case for reuse — an idle prompt is ~100%. |
 
 ## 9. Amending this document
 

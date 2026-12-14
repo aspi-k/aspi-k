@@ -126,6 +126,109 @@ impl PaintStats {
 /// Frames between `PaintStats` lines.
 pub const STATS_EVERY: u64 = 120;
 
+/// A shaped line, keyed by everything that can change its glyphs.
+///
+/// Shaping measured at ~52 µs per run, and a colour-heavy frame has ~100 runs, so
+/// without this the frame is dominated by re-shaping text that has not changed since
+/// the last frame — which, for a static screen, is *all* of it.
+#[derive(Debug)]
+struct RunKey {
+    text: String,
+    font_size_bits: u32,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
+    color_bits: u32,
+}
+
+impl RunKey {
+    fn new(text: &str, style: &CellStyle, font_size: Pixels) -> Self {
+        Self {
+            text: text.to_owned(),
+            font_size_bits: f32::from(font_size).to_bits(),
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            strikethrough: style.strikethrough,
+            color_bits: style.fg.to_u32(),
+        }
+    }
+}
+
+impl PartialEq for RunKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.font_size_bits == other.font_size_bits
+            && self.bold == other.bold
+            && self.italic == other.italic
+            && self.underline == other.underline
+            && self.strikethrough == other.strikethrough
+            && self.color_bits == other.color_bits
+            && self.text == other.text
+    }
+}
+
+impl Eq for RunKey {}
+
+impl std::hash::Hash for RunKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+        self.font_size_bits.hash(state);
+        self.bold.hash(state);
+        self.italic.hash(state);
+        self.underline.hash(state);
+        self.strikethrough.hash(state);
+        self.color_bits.hash(state);
+    }
+}
+
+/// Shared shaped-line cache. Lives outside the element because elements are
+/// rebuilt every frame, and a cache that dies with the frame is not a cache.
+#[derive(Debug, Clone, Default)]
+pub struct ShapedCache(Arc<std::sync::Mutex<ShapedLines>>);
+
+#[derive(Debug, Default)]
+struct ShapedLines {
+    map: std::collections::HashMap<RunKey, Arc<gpui::ShapedLine>>,
+    hits: u64,
+    misses: u64,
+}
+
+/// Beyond this, drop everything. Scrollback-heavy sessions would otherwise grow the
+/// cache without bound; a full clear is cheap compared to tracking LRU order.
+const CACHE_CAPACITY: usize = 4096;
+
+impl ShapedCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lookup(&self, key: &RunKey) -> Option<Arc<gpui::ShapedLine>> {
+        let mut guard = self.0.lock().ok()?;
+        let found = guard.map.get(key).cloned();
+        if found.is_some() {
+            guard.hits += 1;
+        } else {
+            guard.misses += 1;
+        }
+        found
+    }
+
+    fn store(&self, key: RunKey, line: Arc<gpui::ShapedLine>) {
+        if let Ok(mut guard) = self.0.lock() {
+            if guard.map.len() >= CACHE_CAPACITY {
+                guard.map.clear();
+            }
+            guard.map.insert(key, line);
+        }
+    }
+
+    fn hit_rate(&self) -> (u64, u64) {
+        self.0.lock().map(|g| (g.hits, g.misses)).unwrap_or((0, 0))
+    }
+}
+
 /// A terminal grid, ready to paint.
 ///
 /// Holds an [`Arc<Snapshot>`] so the expensive grid copy happens once per *change*,
@@ -138,6 +241,7 @@ pub struct TerminalView {
     font: Font,
     font_size: Pixels,
     layout: LayoutWatcher,
+    cache: ShapedCache,
     stats: Arc<std::sync::Mutex<PaintStats>>,
 }
 
@@ -154,6 +258,7 @@ impl TerminalView {
             },
             font_size: px(DEFAULT_FONT_SIZE),
             layout: LayoutWatcher::new(),
+            cache: ShapedCache::new(),
             stats: Arc::new(std::sync::Mutex::new(PaintStats::default())),
         }
     }
@@ -162,6 +267,13 @@ impl TerminalView {
     #[must_use]
     pub fn on_layout(mut self, watcher: LayoutWatcher) -> Self {
         self.layout = watcher;
+        self
+    }
+
+    /// Share a shaped-line cache across frames.
+    #[must_use]
+    pub fn with_cache(mut self, cache: ShapedCache) -> Self {
+        self.cache = cache;
         self
     }
 
@@ -362,15 +474,26 @@ impl Element for TerminalView {
                 };
                 // `force_width` snaps the run to whole cells, so following runs and
                 // the next row can never drift.
-                let shape_start = std::time::Instant::now();
-                let line = window.text_system().shape_line(
-                    text.into(),
-                    self.font_size,
-                    &[run],
-                    Some(run_w),
-                );
-                shape_ns += shape_start.elapsed().as_nanos() as u64;
-                let _ = line.paint(origin, line_h, TextAlign::Left, None, window, cx);
+                // Shaping is the single most expensive thing in the frame, and on a
+                // static screen it recomputes identical glyphs every frame. Look it up.
+                let key = RunKey::new(&text, &style, self.font_size);
+                let shaped = match self.cache.lookup(&key) {
+                    Some(hit) => hit,
+                    None => {
+                        let shape_start = std::time::Instant::now();
+                        let line = window.text_system().shape_line(
+                            text.into(),
+                            self.font_size,
+                            &[run],
+                            Some(run_w),
+                        );
+                        shape_ns += shape_start.elapsed().as_nanos() as u64;
+                        let arc = Arc::new(line);
+                        self.cache.store(key, arc.clone());
+                        arc
+                    }
+                };
+                let _ = shaped.paint(origin, line_h, TextAlign::Left, None, window, cx);
             }
         }
 
@@ -416,6 +539,13 @@ impl Element for TerminalView {
                 .unwrap_or(STATS_EVERY);
             if stats.frames >= interval {
                 stats.report();
+                let (hits, misses) = self.cache.hit_rate();
+                if hits + misses > 0 {
+                    eprintln!(
+                        "aspi-k cache: {hits} hits / {misses} misses ({:.0}% hit)",
+                        100.0 * hits as f64 / (hits + misses) as f64
+                    );
+                }
                 *stats = PaintStats::default();
             }
         }
