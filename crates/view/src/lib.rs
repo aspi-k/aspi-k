@@ -396,6 +396,8 @@ pub struct TerminalView {
     stats: Arc<std::sync::Mutex<PaintStats>>,
     /// Blink phase. The app toggles this on a timer.
     show_cursor: bool,
+    /// Search hits to highlight, in viewport coordinates.
+    highlights: Vec<((usize, usize), (usize, usize))>,
 }
 
 impl std::fmt::Debug for TerminalView {
@@ -423,7 +425,15 @@ impl TerminalView {
             cache: ShapedCache::new(),
             stats: Arc::new(std::sync::Mutex::new(PaintStats::default())),
             show_cursor: true,
+            highlights: Vec::new(),
         }
+    }
+
+    /// Highlight these spans (e.g. search hits).
+    #[must_use]
+    pub fn highlights(mut self, spans: Vec<((usize, usize), (usize, usize))>) -> Self {
+        self.highlights = spans;
+        self
     }
 
     /// Blink phase: `false` hides the cursor for this frame.
@@ -694,6 +704,23 @@ impl Element for TerminalView {
         let window_size = window.window_bounds().get_bounds().size;
         let cursor = cursor_for(edge_at(pointer, window_size, RESIZE_MARGIN));
         window.set_cursor_style(cursor, prepaint);
+
+        // Search hits: a muted yellow band, under the selection and the glyphs.
+        for ((row, start_col), (_, end_col)) in &self.highlights {
+            let span = (end_col + 1).saturating_sub(*start_col);
+            if *row < rows && span > 0 {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(
+                            bounds.origin.x + cell_w * *start_col as f32,
+                            bounds.origin.y + line_h * *row as f32,
+                        ),
+                        size: size(cell_w * span as f32, line_h),
+                    },
+                    to_hsla(Rgb::new(0x5c, 0x53, 0x13)),
+                ));
+            }
+        }
 
         // Selection: a flat quad per selected span, under the glyphs.
         if let Some(((start_row, start_col), (end_row, end_col))) = self.snapshot.selection {

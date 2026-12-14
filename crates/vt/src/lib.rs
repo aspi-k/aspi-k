@@ -220,6 +220,16 @@ pub struct StyledCell {
     pub style: Style,
 }
 
+/// One occurrence of a search query in the buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchMatch {
+    /// Grid line: negative in scrollback, `0..rows` on screen.
+    pub line: i32,
+    pub col: usize,
+    /// Length in cells.
+    pub len: usize,
+}
+
 /// Cursor shape requested by the application (DECSCUSR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CursorShape {
@@ -693,6 +703,85 @@ impl Terminal {
             .unwrap_or_default()
     }
 
+    /// Find every occurrence of `query` in the buffer, scrollback included.
+    ///
+    /// Case-insensitive substring match against each line's text with trailing
+    /// blanks trimmed. Matches do not span line breaks — that would need reflow-aware
+    /// search and is not what a terminal user expects from `Ctrl+F` on a command.
+    #[must_use]
+    pub fn search(&self, query: &str) -> Vec<SearchMatch> {
+        let needle = query.to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let grid = self.term.grid();
+        let history = grid.history_size() as i32;
+        let mut matches = Vec::new();
+
+        for line in -history..self.rows as i32 {
+            let row = &grid[Line(line)];
+            let text: String = (0..self.cols)
+                .map(|col| {
+                    let cell = &row[Column(col)];
+                    if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                        ' '
+                    } else {
+                        cell.c
+                    }
+                })
+                .collect();
+            let text = text.trim_end();
+            let lowered = text.to_lowercase();
+            let mut from = 0;
+            while let Some(pos) = lowered[from..].find(&needle) {
+                // Byte offsets in the lowercased string are not cell offsets; count
+                // characters from the start of the line instead.
+                let byte_index = from + pos;
+                let col = lowered[..byte_index].chars().count();
+                matches.push(SearchMatch {
+                    line,
+                    col,
+                    len: needle.chars().count(),
+                });
+                from = byte_index + needle.len();
+            }
+        }
+        matches
+    }
+
+    /// Scroll so that `line` (grid coordinates) is inside the viewport.
+    pub fn scroll_to_line(&mut self, line: i32) {
+        let history = self.term.grid().history_size() as i32;
+        // Show the match a third of the way down the screen.
+        let target_offset = (-line).clamp(0, history) + self.rows as i32 / 3;
+        let target = target_offset.clamp(0, history);
+        let current = self.display_offset() as i32;
+        let delta = target - current;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    /// Visible matches for a set of search results, in viewport coordinates:
+    /// `((row, start_col), (row, end_col))` inclusive.
+    #[must_use]
+    pub fn visible_matches(
+        &self,
+        matches: &[SearchMatch],
+    ) -> Vec<((usize, usize), (usize, usize))> {
+        let offset = self.display_offset() as i32;
+        matches
+            .iter()
+            .filter_map(|m| {
+                let row = m.line + offset;
+                if row < 0 || row >= self.rows as i32 {
+                    return None;
+                }
+                Some(((row as usize, m.col), (row as usize, m.col + m.len - 1)))
+            })
+            .collect()
+    }
+
     /// Number of lines currently held in scrollback, above the visible screen.
     #[must_use]
     pub fn history_size(&self) -> usize {
@@ -1089,6 +1178,56 @@ mod tests {
         t.feed(b"\x1b[6n");
         assert_eq!(t.take_replies().len(), 1);
         assert!(t.take_replies().is_empty());
+    }
+
+    #[test]
+    fn search_finds_text_on_screen_and_in_history() {
+        let mut t = Terminal::new(20, 3, 100);
+        for i in 0..8 {
+            t.feed(format!("line{i} needle\r\n").as_bytes());
+        }
+        let found = t.search("needle");
+        assert!(!found.is_empty(), "needle not found");
+        // The last needle is on screen, the earlier ones are in scrollback.
+        assert!(
+            found.iter().any(|m| m.line < 0),
+            "history match expected: {found:?}"
+        );
+        assert!(
+            found.iter().any(|m| m.line >= 0),
+            "screen match expected: {found:?}"
+        );
+    }
+
+    #[test]
+    fn search_is_case_insensitive_and_reports_columns() {
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed(b"abc Hello\r\n");
+        let found = t.search("hello");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].col, found[0].len), (4, 5));
+    }
+
+    #[test]
+    fn search_empty_query_is_empty() {
+        let t = Terminal::new(20, 3, 10);
+        assert!(t.search("").is_empty());
+    }
+
+    #[test]
+    fn scroll_to_line_brings_a_history_match_into_view() {
+        let mut t = Terminal::new(20, 3, 100);
+        for i in 0..20 {
+            t.feed(format!("row{i}\r\n").as_bytes());
+        }
+        let found = t.search("row5");
+        let target = found.last().expect("row5 should exist").line;
+        t.scroll_to_line(target);
+        let visible = t.visible_matches(&found);
+        assert!(
+            !visible.is_empty(),
+            "match should be visible after scroll_to_line"
+        );
     }
 
     #[test]

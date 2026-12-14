@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use aspi_k_config::Config;
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
-use aspi_k_vt::{MouseReporting, Palette, Snapshot, Terminal};
+use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, FocusHandle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ResizeEdge, SharedString, Window,
@@ -340,6 +340,13 @@ impl Tab {
     }
 }
 
+/// State of the incremental search box.
+struct SearchState {
+    query: String,
+    matches: Vec<SearchMatch>,
+    current: usize,
+}
+
 // ---------------------------------------------------------------------------
 // TerminalApp — the window, the tabs, the chrome
 // ---------------------------------------------------------------------------
@@ -362,6 +369,8 @@ struct TerminalApp {
     last_config_check: Instant,
     /// Index into `profile_names` while the picker overlay is open.
     picker: Option<usize>,
+    /// Open search box, if any.
+    search: Option<SearchState>,
 }
 
 impl TerminalApp {
@@ -393,6 +402,7 @@ impl TerminalApp {
             config_mtime,
             last_config_check: Instant::now(),
             picker: None,
+            search: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -557,6 +567,56 @@ impl TerminalApp {
             .children(rows)
     }
 
+    /// Run the query against the active tab and jump to the first hit.
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let query = match &self.search {
+            Some(state) => state.query.clone(),
+            None => return,
+        };
+        let tab = self.active_mut();
+        let matches = tab.term.search(&query);
+        if let Some(first) = matches.first() {
+            tab.term.scroll_to_line(first.line);
+        }
+        tab.refresh(&palette);
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k search: {:?} -> {} matches, first {:?}",
+                query,
+                matches.len(),
+                matches.first().map(|m| (m.line, m.col))
+            );
+        }
+        if let Some(state) = &mut self.search {
+            state.matches = matches;
+            state.current = 0;
+        }
+        cx.notify();
+    }
+
+    /// Jump to the next (or previous) hit.
+    fn step_search(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let Some(state) = &mut self.search else {
+            return;
+        };
+        if state.matches.is_empty() {
+            return;
+        }
+        let count = state.matches.len();
+        state.current = if forward {
+            (state.current + 1) % count
+        } else {
+            (state.current + count - 1) % count
+        };
+        let target = state.matches[state.current].line;
+        let tab = self.active_mut();
+        tab.term.scroll_to_line(target);
+        tab.refresh(&palette);
+        cx.notify();
+    }
+
     /// Open the profile picker, or a tab straight away when there is nothing to pick.
     fn open_picker(&mut self, cx: &mut Context<Self>) {
         if self.config.profiles.is_empty() {
@@ -697,6 +757,63 @@ impl TerminalApp {
 
         if modifiers.control && modifiers.shift && event.keystroke.key == "p" {
             self.open_picker(cx);
+            return;
+        }
+        if modifiers.control && modifiers.shift && event.keystroke.key == "f" {
+            self.search = Some(SearchState {
+                query: String::new(),
+                matches: Vec::new(),
+                current: 0,
+            });
+            cx.notify();
+            return;
+        }
+
+        // The search box owns the keyboard while it is open.
+        if self.search.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    let palette = self.palette;
+                    self.search = None;
+                    self.active_mut().refresh(&palette);
+                    cx.notify();
+                }
+                "enter" => self.step_search(!event.keystroke.modifiers.shift, cx),
+                "backspace" => {
+                    if let Some(state) = &mut self.search {
+                        state.query.pop();
+                    }
+                    self.run_search(cx);
+                }
+                _ => {
+                    if !modifiers.control
+                        && !modifiers.alt
+                        && let Some(ch) = event
+                            .keystroke
+                            .key_char
+                            .as_ref()
+                            .and_then(|c| {
+                                if c.chars().count() == 1 {
+                                    c.chars().next()
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| {
+                                let mut it = event.keystroke.key.chars();
+                                match (it.next(), it.next()) {
+                                    (Some(c), None) => Some(c),
+                                    _ => None,
+                                }
+                            })
+                    {
+                        if let Some(state) = &mut self.search {
+                            state.query.push(ch);
+                        }
+                        self.run_search(cx);
+                    }
+                }
+            }
             return;
         }
 
@@ -1098,13 +1215,46 @@ impl Render for TerminalApp {
                                     .with_cache(active.cache.clone())
                                     .show_cursor(active.cursor_on)
                                     .font_family(self.config.font.family.clone())
-                                    .font_size(px(self.config.font.size)),
+                                    .font_size(px(self.config.font.size))
+                                    .highlights(self.search.as_ref().map_or_else(Vec::new, |s| {
+                                        self.active().term.visible_matches(&s.matches)
+                                    })),
                             )
                     }),
             )
             .when_some(self.picker, |shell, selected| {
                 shell.child(self.render_picker(selected, cx))
             })
+            .when_some(
+                self.search
+                    .as_ref()
+                    .map(|s| (s.query.clone(), s.matches.len(), s.current)),
+                |shell, (query, total, current)| {
+                    let label = if query.is_empty() {
+                        "Find: ".to_string()
+                    } else if total == 0 {
+                        format!("Find: {query}  (no matches)")
+                    } else {
+                        format!("Find: {query}  ({}/{total})", current + 1)
+                    };
+                    shell.child(
+                        div()
+                            .absolute()
+                            .right(px(20.0))
+                            .top(px(56.0))
+                            .px_3()
+                            .py_1()
+                            .rounded(px(6.0))
+                            .bg(rgb(0x0013_1a24))
+                            .border_1()
+                            .border_color(rgb(0x002a_3442))
+                            .font_family(FONT)
+                            .text_sm()
+                            .text_color(rgb(0x00d6_dde8))
+                            .child(SharedString::from(label)),
+                    )
+                },
+            )
             .child(zone(
                 ResizeEdge::Top,
                 px(0.0),
