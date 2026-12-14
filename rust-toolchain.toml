@@ -1,0 +1,6 @@
+# Pinned by channel for now. After the first successful build, replace `stable` with
+# an exact version (e.g. "1.9x.0") and bump it deliberately, in its own commit.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

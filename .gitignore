@@ -1,0 +1,27 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# build / release artifacts
+/dist
+/build
+*.dmg
+*.AppImage
+*.deb
+
+# editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# platform
+.DS_Store
+Thumbs.db
+
+# local data
+*.log
+.env
+.env.local
+/screenshots/tmp

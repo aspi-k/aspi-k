@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/aspi-k/aspi-k/security/advisories/new
+    about: Report privately. Never in a public issue.
+  - name: Question / general discussion
+    url: https://github.com/aspi-k/aspi-k/discussions
+    about: Ask, share configs, show your setup.

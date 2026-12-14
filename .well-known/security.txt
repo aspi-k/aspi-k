@@ -1,0 +1,8 @@
+# RFC 9116 security.txt — deploy to https://aspi-k.com/.well-known/security.txt
+# `Expires` must be refreshed at least annually or the file is considered stale.
+
+Contact: mailto:security@aspi-k.com
+Expires: 2027-12-01T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://aspi-k.com/.well-known/security.txt
+Policy: https://github.com/aspi-k/aspi-k/blob/main/SECURITY.md

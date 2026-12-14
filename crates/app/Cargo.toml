@@ -1,0 +1,20 @@
+[package]
+name = "aspi-k"
+description = "A GPU-accelerated terminal emulator in Rust + GPUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "aspi-k"
+path = "src/main.rs"
+
+[dependencies]
+# gpui + portable-pty are added at M0 (see PLAN.md §11, Phase B/C).
+
+[lints]
+workspace = true

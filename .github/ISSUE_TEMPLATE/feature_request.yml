@@ -1,0 +1,42 @@
+name: Feature request
+description: Propose a feature or a change in behaviour.
+title: "feat: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [`PLAN.md`](../PLAN.md) §1 (non-goals) and §3 (scope tiers) first — a
+        feature can be good and still be deliberately out of scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you unable to do today? Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Including "do nothing" and "another terminal already does this".
+    validations:
+      required: false
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Which tier does this belong to?
+      options:
+        - P0 — MVP
+        - P1 — daily driver
+        - P2 — Tabby parity
+        - P3 — probably never
+        - Unsure
+    validations:
+      required: true

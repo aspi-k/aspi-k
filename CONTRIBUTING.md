@@ -1,0 +1,98 @@
+# Contributing to aspi-k
+
+Thanks for wanting to help. aspi-k is a native terminal emulator in Rust + GPUI, and
+it needs all the help it can get.
+
+**Read [`PLAN.md`](PLAN.md) first.** It contains the architecture rules, the decision
+log, and the scope tiers. PRs that violate `PLAN.md` §4 or §3 will be declined
+kindly.
+
+## Before you write code
+
+- **Open an issue first for anything larger than a ~30-line fix.** A PR that arrives
+  unannounced and rewrites a subsystem is likely to be closed, however good. This
+  protects your time.
+- **Pick from the board.** Issues labelled
+  [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue)
+  are scoped and de-risked. `area/vt`, `area/render`, `area/input` are the big three.
+- **Don't add dependencies casually.** Every new crate must survive
+  `cargo deny check licenses` and be justified in the PR description. The license
+  allowlist is deliberately narrow.
+
+## Setup
+
+```bash
+# Rust toolchain (see rust-toolchain.toml)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup component add rustfmt clippy
+
+# Dev tooling
+cargo install cargo-deny cargo-audit git-cliff
+
+# Build and run
+cargo run -p aspi-k
+```
+
+> **GPU requirement.** GPUI needs Metal on macOS and Vulkan (or a working XWayland)
+> on Linux. Headless CI runs `vt`-only tests; `view` tests need a display.
+
+## House rules
+
+1. **`vt` and `pty` must never depend on GPUI**, directly or transitively. This is
+   enforced in review and, where possible, in `deny.toml`. The whole point is that
+   the terminal core is headless-testable.
+2. **Every source file starts with** `// SPDX-License-Identifier: AGPL-3.0-or-later`.
+   `reuse lint` runs in CI.
+3. **No `unsafe` in `vt` or `pty`.** Both crates carry `#![forbid(unsafe_code)]`.
+   `view` may use `unsafe` only with a `// SAFETY:` comment and reviewer sign-off.
+4. **Formatting and lints are CI gates:** `cargo fmt --check` and
+   `cargo clippy --workspace --all-targets -- -D warnings`.
+5. **Tests are required** for behavioural changes: `insta` snapshot tests for VT
+   parsing, unit tests for grid/scrollback/selection, and a manual check in `vim`,
+   `tmux`, and `htop` for anything touching the emulator.
+6. **Performance claims need a benchmark.** `criterion` benches live in `benches/`.
+   Use the vtebench-style workloads.
+
+## Commit messages
+
+[Conventional Commits](https://www.conventionalcommits.org/) — the changelog is
+generated from them with `git-cliff`.
+
+```
+feat(vt): add OSC 133 prompt marks
+fix(view): repaint selection after scrollback trim
+perf(view): cache shaped lines per dirty row
+docs: correct CLA link
+```
+
+Scopes in use: `vt`, `pty`, `view`, `ui`, `app`, `config`, `themes`, `ssh`, `docs`,
+`ci`, `deps`.
+
+## Pull requests
+
+- Branch from `main`, one logical change per PR.
+- Fill in the PR template. Link the issue (`Closes #123`).
+- **Sign the CLA.** A bot will comment on your first PR with a one-line link to
+  [`CLA.md`](CLA.md). It takes one click and covers all your future PRs. PRs without
+  a signed CLA cannot be merged — no exceptions, including for maintainers.
+- Expect review comments; drive-by nitpicks are normal here.
+- **Squash merge only.** A maintainer merges; contributors do not merge their own
+  PRs.
+- Disclose substantial AI-generated code in the PR description. It's allowed, but
+  you are responsible for it and it must be understandable and tested.
+
+## Reporting bugs
+
+Use the issue templates. For a rendering or emulation bug, **attach the raw byte
+stream** if you can capture it (`script -q out.log` on Linux/macOS) — it turns a
+mystery into a snapshot test.
+
+Security issues: **do not open an issue.** See [`SECURITY.md`](SECURITY.md).
+
+## Licensing of contributions
+
+Contributions are accepted under the terms of [`CLA.md`](CLA.md), which grants the
+project owner the right to relicense — enabling dual licensing. Inbound code is
+outbound under AGPL-3.0-or-later. Do not paste code from projects you cannot license
+this way; note that Zed's `terminal`/`terminal_view` crates are GPL-3.0 and must not
+be copied into this repository (reading them for ideas is fine).

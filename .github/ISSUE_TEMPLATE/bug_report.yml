@@ -1,0 +1,54 @@
+name: Bug report
+description: Something renders wrong, crashes, or misbehaves.
+title: "bug: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For **security** issues, do not file here — see [SECURITY.md](../SECURITY.md).
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      placeholder: "v0.1.0 or git rev"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux — Wayland
+        - Linux — X11 / XWayland
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Expected vs actual.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: |
+        Steps, and if possible the raw byte stream (`script -q out.log`, then attach
+        `out.log`). A captured byte stream usually turns a mystery into a one-line fix.
+      placeholder: "1. run `...`\n2. press ...\n3. see ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "Output of `RUST_BACKTRACE=1 aspi-k 2>&1` if it crashed."
+      render: shell
+    validations:
+      required: false

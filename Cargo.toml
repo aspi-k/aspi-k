@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/app", "crates/vt"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/aspi-k/aspi-k"
+homepage = "https://aspi-k.com"
+authors = ["Gaurav Singh <hello@aspi-k.com>"]
+
+[workspace.dependencies]
+# Shared third-party versions live here so crates never drift.
+# GPUI is intentionally absent until Phase B: it must be pinned to a git rev.
+#   gpui = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
+#   portable-pty = "0.9"
+#   avt = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+missing_debug_implementations = "warn"
+non_ascii_idents = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+todo = "allow"
