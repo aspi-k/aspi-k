@@ -34,8 +34,8 @@ use std::sync::Arc;
 use aspi_k_vt::{Palette, Rgb, Snapshot, Style as CellStyle};
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    Pixels, ResizeEdge, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ResizeEdge, Style,
+    TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 
 /// Font size in logical pixels. M3 makes this configurable.
@@ -629,44 +629,9 @@ impl Element for TerminalView {
         // `set_cursor_style` is paint-only (it panics when called during event
         // dispatch), so it is driven from the pointer's current position each frame.
         let pointer = window.mouse_position();
-        let cursor = cursor_for(edge_at(pointer, window.bounds().size, RESIZE_MARGIN));
+        let window_size = window.window_bounds().get_bounds().size;
+        let cursor = cursor_for(edge_at(pointer, window_size, RESIZE_MARGIN));
         window.set_cursor_style(cursor, prepaint);
-
-        // Window chrome. `on_mouse_event` only takes effect when registered during
-        // paint and is cleared every frame, so this runs per frame rather than in
-        // `render`. It is a *window-level* hook on purpose: element hit-testing puts
-        // the grid above its parent, so a handler on a container never saw presses
-        // near the border — which is why resizing appeared not to work at all.
-        let grid_top = bounds.origin.y;
-        window.on_mouse_event(move |event: &MouseDownEvent, _phase, window, _cx| {
-            if event.button != MouseButton::Left {
-                return;
-            }
-            let size = window.bounds().size;
-            let edge = edge_at(event.position, size, RESIZE_MARGIN);
-            if std::env::var_os("ASPI_STATS").is_some() {
-                eprintln!(
-                    "aspi-k chrome: press at ({:.1},{:.1}) window ({:.1},{:.1}) scale {:.2} -> edge {edge:?}",
-                    f32::from(event.position.x),
-                    f32::from(event.position.y),
-                    f32::from(size.width),
-                    f32::from(size.height),
-                    window.scale_factor(),
-                );
-            }
-            if let Some(edge) = edge {
-                if std::env::var_os("ASPI_STATS").is_some() {
-                    eprintln!("aspi-k chrome: resize from {edge:?}");
-                }
-                window.start_window_resize(edge);
-            } else if f32::from(event.position.y) < f32::from(grid_top) {
-                // Anything above the grid is chrome: treat it as a titlebar.
-                if std::env::var_os("ASPI_STATS").is_some() {
-                    eprintln!("aspi-k chrome: move");
-                }
-                window.start_window_move();
-            }
-        });
 
         // Cursor last, so it sits above the glyphs.
         if let Some(cursor) = self.snapshot.cursor
