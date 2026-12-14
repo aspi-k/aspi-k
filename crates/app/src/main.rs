@@ -89,6 +89,9 @@ struct Tab {
     cache: ShapedCache,
     exit: Option<Exit>,
     shell: String,
+    /// Title shown in the tab strip: the application's OSC 0/2 title when set,
+    /// otherwise the shell's name.
+    display_title: String,
     cursor_on: bool,
     last_blink: Instant,
 }
@@ -118,6 +121,12 @@ impl Tab {
         let term = Terminal::new(COLS, ROWS, SCROLLBACK);
         let snapshot = Arc::new(term.snapshot(palette));
 
+        let display_title = shell_name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&shell_name)
+            .to_string();
+
         Self {
             pty,
             rx,
@@ -127,17 +136,33 @@ impl Tab {
             cache: ShapedCache::new(),
             exit: None,
             shell: shell_name,
+            display_title,
             cursor_on: true,
             last_blink: Instant::now(),
         }
     }
 
     fn title(&self) -> String {
-        self.shell
-            .rsplit('/')
-            .next()
-            .unwrap_or(&self.shell)
-            .to_string()
+        self.display_title.clone()
+    }
+
+    /// Re-read the title the application set (OSC 0/2). Returns true if it changed.
+    fn sync_title(&mut self) -> bool {
+        let next = self.term.title().unwrap_or_else(|| {
+            self.shell
+                .rsplit('/')
+                .next()
+                .unwrap_or(&self.shell)
+                .to_string()
+        });
+        if next == self.display_title {
+            return false;
+        }
+        if stats_enabled() {
+            eprintln!("aspi-k title: -> {next:?}");
+        }
+        self.display_title = next;
+        true
     }
 
     /// Pull everything currently buffered out of the pty channel.
@@ -167,7 +192,8 @@ impl Tab {
                     if got_data {
                         self.refresh(palette);
                     }
-                    return (false, got_data);
+                    let title_changed = self.sync_title();
+                    return (false, got_data || title_changed);
                 }
             }
         }
@@ -175,7 +201,17 @@ impl Tab {
         if got_data {
             self.refresh(palette);
         }
-        (true, got_data)
+
+        // The emulator answers some queries by queueing bytes for the child (cursor
+        // position, device attributes). Forward them; otherwise the asking program
+        // waits forever.
+        let replies = self.term.take_replies();
+        for reply in replies {
+            self.write(reply.as_bytes());
+        }
+
+        let title_changed = self.sync_title();
+        (true, got_data || title_changed)
     }
 
     /// Apply a grid size published by the view element: resize the emulator and the

@@ -28,7 +28,9 @@
 
 #![forbid(unsafe_code)]
 
-use alacritty_terminal::event::VoidListener;
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -42,6 +44,43 @@ use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 /// Default scrollback, in lines. 10k is the usual "you will never miss it, and it
 /// costs `10k * cols * sizeof(Cell)`" tradeoff — roughly 16 MB at 200 columns.
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
+
+/// Receives the emulator's out-of-band events.
+///
+/// `VoidListener` dropped all of them, which meant:
+/// - the window title (OSC 0/2) never reached us, and
+/// - `PtyWrite` replies were lost, so a program asking the terminal a question
+///   (`CSI 6 n` for the cursor position, `CSI c` for device attributes) waited
+///   forever for an answer that was never sent.
+#[derive(Clone, Debug, Default)]
+struct Listener {
+    title: Arc<Mutex<Option<String>>>,
+    replies: Arc<Mutex<Vec<String>>>,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        match event {
+            Event::Title(title) => {
+                if let Ok(mut guard) = self.title.lock() {
+                    *guard = Some(title);
+                }
+            }
+            Event::ResetTitle => {
+                if let Ok(mut guard) = self.title.lock() {
+                    *guard = None;
+                }
+            }
+            // The emulator wants bytes sent back to the child.
+            Event::PtyWrite(text) => {
+                if let Ok(mut guard) = self.replies.lock() {
+                    guard.push(text);
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// Grid dimensions, as the emulator sees them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +297,9 @@ impl Snapshot {
 /// [`Terminal::lines`]. All methods are `&mut self` or `&self` on plain fields — no
 /// interior mutability, no threads (rule R2).
 pub struct Terminal {
-    term: Term<VoidListener>,
+    term: Term<Listener>,
+    /// Shared with the listener, so replies can be drained without an event loop.
+    listener: Listener,
     processor: Processor,
     cols: usize,
     rows: usize,
@@ -288,10 +329,12 @@ impl Terminal {
             ..Config::default()
         };
         let size = Size { cols, rows };
-        let term = Term::new(config, &size, VoidListener);
+        let listener = Listener::default();
+        let term = Term::new(config, &size, listener.clone());
 
         Self {
             term,
+            listener,
             processor: Processor::new(),
             cols,
             rows,
@@ -624,6 +667,30 @@ impl Terminal {
     #[must_use]
     pub fn alt_screen(&self) -> bool {
         self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// The title the application last set with OSC 0/2, if any.
+    #[must_use]
+    pub fn title(&self) -> Option<String> {
+        self.listener
+            .title
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// Replies the emulator wants sent back to the child process.
+    ///
+    /// The terminal is asked questions over the same byte stream it writes to
+    /// (cursor position, device attributes). The emulator queues the answer as an
+    /// event; we hand it back here and the app writes it to the pty. Draining this
+    /// is what makes `CSI 6 n` terminate instead of hanging.
+    pub fn take_replies(&mut self) -> Vec<String> {
+        self.listener
+            .replies
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default()
     }
 
     /// Number of lines currently held in scrollback, above the visible screen.
@@ -994,6 +1061,34 @@ mod tests {
         assert!(!t.cursor_visible());
         t.feed(b"\x1b[?25h");
         assert!(t.cursor_visible());
+    }
+
+    #[test]
+    fn osc_title_reaches_the_listener() {
+        let mut t = term();
+        assert_eq!(t.title(), None);
+        t.feed(b"\x1b]2;vim README.md\x07");
+        assert_eq!(t.title().as_deref(), Some("vim README.md"));
+        t.feed(b"\x1b]0;bash\x07");
+        assert_eq!(t.title().as_deref(), Some("bash"));
+    }
+
+    #[test]
+    fn device_status_report_queues_a_reply() {
+        let mut t = term();
+        t.feed(b"\x1b[6n"); // DSR: where is the cursor?
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 1, "one reply expected, got {replies:?}");
+        assert!(replies[0].starts_with("\x1b["), "CPR: {:?}", replies[0]);
+        assert!(replies[0].ends_with('R'));
+    }
+
+    #[test]
+    fn replies_are_drained_not_repeated() {
+        let mut t = term();
+        t.feed(b"\x1b[6n");
+        assert_eq!(t.take_replies().len(), 1);
+        assert!(t.take_replies().is_empty());
     }
 
     #[test]
