@@ -454,6 +454,8 @@ struct TerminalApp {
     picker: Option<usize>,
     /// Open search box, if any.
     search: Option<SearchState>,
+    /// Font size multiplier from Ctrl+= / Ctrl+- / Ctrl+0.
+    zoom: f32,
 }
 
 impl TerminalApp {
@@ -486,6 +488,7 @@ impl TerminalApp {
             last_config_check: Instant::now(),
             picker: None,
             search: None,
+            zoom: 1.0,
         };
 
         Self::spawn_poll_task(cx);
@@ -764,7 +767,7 @@ impl TerminalApp {
                     .with_cache(cache)
                     .show_cursor(cursor_on)
                     .font_family(self.config.font.family.clone())
-                    .font_size(px(self.config.font.size))
+                    .font_size(px(self.config.font.size * self.zoom))
                     .highlights(highlights),
             )
     }
@@ -1017,6 +1020,26 @@ impl TerminalApp {
             return;
         }
 
+        if modifiers.control && !modifiers.shift {
+            match event.keystroke.key.as_str() {
+                "=" | "+" => {
+                    self.zoom = (self.zoom * 1.1).min(3.0);
+                    cx.notify();
+                    return;
+                }
+                "-" => {
+                    self.zoom = (self.zoom / 1.1).max(0.5);
+                    cx.notify();
+                    return;
+                }
+                "0" => {
+                    self.zoom = 1.0;
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if modifiers.control && modifiers.shift && event.keystroke.key == "p" {
             self.open_picker(cx);
             return;
