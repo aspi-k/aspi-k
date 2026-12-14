@@ -31,10 +31,10 @@ use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
 use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
-    App, Bounds, Context, CursorStyle, Decorations, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ResizeEdge, SharedString, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*,
-    px, rgb, size,
+    App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
+    ResizeEdge, SharedString, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -1210,6 +1210,21 @@ impl Render for TerminalApp {
                                 },
                             ))
                             .child(
+                                canvas(|_bounds, _window, _cx| {}, {
+                                    let focus = self.focus.clone();
+                                    let entity = cx.entity();
+                                    move |bounds, _state, window, cx| {
+                                        window.handle_input(
+                                            &focus,
+                                            ElementInputHandler::new(bounds, entity.clone()),
+                                            cx,
+                                        );
+                                    }
+                                })
+                                .absolute()
+                                .size_full(),
+                            )
+                            .child(
                                 TerminalView::new(active.snapshot.clone(), self.palette)
                                     .on_layout(active.layout.clone())
                                     .with_cache(active.cache.clone())
@@ -1407,6 +1422,102 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// IME support: the operating system's input method (IBus/Fcitx, macOS, Windows)
+/// sends a composition session — preedit text that is still being edited, then
+/// committed text. Without this trait implemented, a CJK input method has nothing
+/// to talk to and typing produces nothing at all.
+///
+/// A terminal has no editable buffer of its own to offer the IME: the program on
+/// the other side of the pty owns the line. So we report no text, no selection and
+/// no marked range, and treat the committed string as input to send to the pty.
+impl EntityInputHandler for TerminalApp {
+    fn text_for_range(
+        &mut self,
+        _range: std::ops::Range<usize>,
+        _adjusted: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        None
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    /// The IME committed `text`: send it to the program.
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        if stats_enabled() {
+            eprintln!("aspi-k ime: commit {text:?}");
+        }
+        let prepared = self.active().term.prepare_paste(text);
+        self.active_mut().write(prepared.as_bytes());
+    }
+
+    /// Composition update. The terminal cannot show preedit inside the child's
+    /// output, so it is ignored — the text arrives here again once committed.
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        _new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        _element_bounds: Bounds<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<gpui::Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<gpui::Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 #[cfg(test)]
