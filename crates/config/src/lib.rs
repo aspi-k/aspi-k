@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -24,7 +25,14 @@ pub struct Config {
     /// Lines of scrollback kept per terminal.
     pub scrollback: usize,
     /// Shell to spawn. `None` means `$SHELL`, then `/bin/bash`, then `/bin/sh`.
+    ///
+    /// Convenience for the common case; [`Config::profiles`] overrides it.
     pub shell: Option<String>,
+    /// Named launch profiles: a shell plus args, working directory and environment.
+    pub profiles: BTreeMap<String, Profile>,
+    /// Which profile new tabs use. `None` falls back to the `default` profile if it
+    /// exists, then to the top-level `shell`.
+    pub default_profile: Option<String>,
 }
 
 impl Default for Config {
@@ -34,7 +42,43 @@ impl Default for Config {
             theme: Theme::default(),
             scrollback: 10_000,
             shell: None,
+            profiles: BTreeMap::new(),
+            default_profile: None,
         }
+    }
+}
+
+/// What to launch for a tab.
+///
+/// Every field is optional: `shell` falls back to the platform default, `args` to
+/// empty, `cwd` to the inherited directory, `env` to additional variables on top of
+/// the inherited environment.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Profile {
+    pub shell: Option<String>,
+    pub args: Vec<String>,
+    /// Working directory. A leading `~` is expanded to `$HOME`.
+    pub cwd: Option<String>,
+    /// Extra environment variables; the parent environment is inherited.
+    pub env: BTreeMap<String, String>,
+}
+
+impl Profile {
+    /// Expand a leading `~` in `cwd` against `$HOME`.
+    #[must_use]
+    pub fn resolved_cwd(&self) -> Option<PathBuf> {
+        let cwd = self.cwd.as_deref()?;
+        if let Some(rest) = cwd.strip_prefix("~/") {
+            let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+            return Some(home.join(rest));
+        }
+        if cwd == "~" {
+            return Some(
+                std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from),
+            );
+        }
+        Some(PathBuf::from(cwd))
     }
 }
 
@@ -131,6 +175,30 @@ pub fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
+/// The profile new tabs should use, and its name.
+///
+/// Order: `default_profile`, then a profile called `default`, then a synthetic
+/// profile built from the legacy top-level `shell`, then an empty profile (platform
+/// default shell, no args).
+#[must_use]
+pub fn active_profile(config: &Config) -> (String, Profile) {
+    if let Some(name) = &config.default_profile
+        && let Some(profile) = config.profiles.get(name)
+    {
+        return (name.clone(), profile.clone());
+    }
+    if let Some(profile) = config.profiles.get("default") {
+        return ("default".to_string(), profile.clone());
+    }
+    (
+        "default".to_string(),
+        Profile {
+            shell: config.shell.clone(),
+            ..Profile::default()
+        },
+    )
+}
+
 /// Resolve the configured theme: base palette by name (falling back to one-dark),
 /// then hex overrides on top.
 ///
@@ -187,6 +255,75 @@ pub fn resolve_theme(config: &Config) -> Result<aspi_k_vt::Palette, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_parses_with_all_fields() {
+        let cfg = parse(
+            r#"
+            default_profile = "work"
+
+            [profiles.work]
+            shell = "/bin/zsh"
+            args = ["-l"]
+            cwd = "~/projects"
+            env = { EDITOR = "nvim" }
+            "#,
+        )
+        .unwrap();
+        let (name, profile) = active_profile(&cfg);
+        assert_eq!(name, "work");
+        assert_eq!(profile.shell.as_deref(), Some("/bin/zsh"));
+        assert_eq!(profile.args, vec!["-l"]);
+        assert_eq!(profile.env.get("EDITOR").map(String::as_str), Some("nvim"));
+    }
+
+    #[test]
+    fn default_profile_falls_back_to_a_profile_called_default() {
+        let cfg = parse("[profiles.default]\nshell = \"/bin/sh\"\n").unwrap();
+        let (name, profile) = active_profile(&cfg);
+        assert_eq!(name, "default");
+        assert_eq!(profile.shell.as_deref(), Some("/bin/sh"));
+    }
+
+    #[test]
+    fn legacy_top_level_shell_still_works() {
+        let cfg = parse("shell = \"/bin/dash\"\n").unwrap();
+        let (_, profile) = active_profile(&cfg);
+        assert_eq!(profile.shell.as_deref(), Some("/bin/dash"));
+    }
+
+    #[test]
+    fn unknown_profile_names_fall_back() {
+        let cfg = parse(
+            r#"
+            default_profile = "nope"
+            [profiles.default]
+            shell = "/bin/sh"
+            "#,
+        )
+        .unwrap();
+        let (name, _) = active_profile(&cfg);
+        assert_eq!(name, "default");
+    }
+
+    #[test]
+    fn tilde_expands_against_home() {
+        let profile = Profile {
+            cwd: Some("~/projects".to_string()),
+            ..Profile::default()
+        };
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        assert_eq!(
+            profile.resolved_cwd(),
+            Some(PathBuf::from(home).join("projects"))
+        );
+    }
+
+    #[test]
+    fn profile_typos_are_rejected() {
+        let err = parse("[profiles.x]\nshel = \"/bin/sh\"\n").unwrap_err();
+        assert!(err.contains("shel"), "{err}");
+    }
 
     #[test]
     fn missing_file_uses_defaults() {
