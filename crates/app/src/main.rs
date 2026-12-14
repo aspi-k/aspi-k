@@ -72,6 +72,31 @@ fn stats_enabled() -> bool {
     std::env::var_os("ASPI_STATS").is_some()
 }
 
+/// Longest tab title we will show, in characters. The parser caps an OSC string at
+/// 1024 bytes (vte's `MAX_OSC_RAW`); a tab strip cannot.
+const TITLE_MAX_CHARS: usize = 28;
+
+/// Make an application-supplied title safe to show in a tab.
+///
+/// The title comes from the child process (OSC 0/2), so it is untrusted: it can
+/// contain control characters, newlines, or be long enough to blow the tab strip
+/// apart. Newlines and other control characters collapse to a single space, runs of
+/// whitespace collapse, and the result is clamped to [`TITLE_MAX_CHARS`] with an
+/// ellipsis.
+fn display_title(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= TITLE_MAX_CHARS {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(TITLE_MAX_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Tab — one terminal
 // ---------------------------------------------------------------------------
@@ -121,11 +146,7 @@ impl Tab {
         let term = Terminal::new(COLS, ROWS, SCROLLBACK);
         let snapshot = Arc::new(term.snapshot(palette));
 
-        let display_title = shell_name
-            .rsplit('/')
-            .next()
-            .unwrap_or(&shell_name)
-            .to_string();
+        let display_title = display_title(shell_name.rsplit('/').next().unwrap_or(&shell_name));
 
         Self {
             pty,
@@ -148,13 +169,13 @@ impl Tab {
 
     /// Re-read the title the application set (OSC 0/2). Returns true if it changed.
     fn sync_title(&mut self) -> bool {
-        let next = self.term.title().unwrap_or_else(|| {
+        let next = display_title(&self.term.title().unwrap_or_else(|| {
             self.shell
                 .rsplit('/')
                 .next()
                 .unwrap_or(&self.shell)
                 .to_string()
-        });
+        }));
         if next == self.display_title {
             return false;
         }
@@ -612,6 +633,8 @@ impl TerminalApp {
                     .px_2()
                     .py_1()
                     .rounded(px(4.0))
+                    .max_w(px(240.0))
+                    .overflow_hidden()
                     .bg(rgb(if is_active { TAB_ACTIVE } else { TAB_IDLE }))
                     .text_color(rgb(if is_active { 0x00d6_dde8 } else { DIM }))
                     .cursor(CursorStyle::PointingHand)
@@ -1053,6 +1076,25 @@ mod tests {
     #[test]
     fn alt_prefixes_escape() {
         assert_eq!(bytes("alt-b").as_deref(), Some(b"\x1bb".as_slice()));
+    }
+
+    #[test]
+    fn titles_are_stripped_of_control_characters() {
+        assert_eq!(display_title("vi\x07m\nREADME"), "vi m README");
+        assert_eq!(display_title("  a   b  "), "a b");
+    }
+
+    #[test]
+    fn long_titles_are_clamped() {
+        let long = "x".repeat(200);
+        let shown = display_title(&long);
+        assert_eq!(shown.chars().count(), TITLE_MAX_CHARS);
+        assert!(shown.ends_with('…'));
+    }
+
+    #[test]
+    fn short_titles_are_untouched() {
+        assert_eq!(display_title("vim README.md"), "vim README.md");
     }
 
     #[test]
