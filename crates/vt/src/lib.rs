@@ -31,8 +31,9 @@
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Line, Point};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 
 /// Default scrollback, in lines. 10k is the usual "you will never miss it, and it
 /// costs `10k * cols * sizeof(Cell)`" tradeoff — roughly 16 MB at 200 columns.
@@ -56,6 +57,164 @@ impl Dimensions for Size {
 
     fn columns(&self) -> usize {
         self.cols
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Styled output
+// ---------------------------------------------------------------------------
+
+/// A concrete 8-bit-per-channel colour.
+///
+/// We define our own instead of re-exporting the emulator's, so that changing or
+/// dropping `alacritty_terminal` later does not ripple into the renderer
+/// (rule R1: `vt` owns the boundary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+impl Rgb {
+    #[must_use]
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Pack as `0x00RRGGBB`, which is what the renderer wants.
+    #[must_use]
+    pub const fn to_u32(self) -> u32 {
+        ((self.r as u32) << 16) | ((self.g as u32) << 8) | self.b as u32
+    }
+}
+
+/// The terminal's colour scheme: 16 ANSI slots plus the four specials.
+///
+/// This is what a theme file becomes. OSC 4/10/11/12 overrides coming from the
+/// application are applied on top, per cell, in [`Terminal::for_each_cell`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// ANSI 0-15: normal black..white, then bright black..white.
+    pub ansi: [Rgb; 16],
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    /// Background of a selection, painted behind the cell.
+    pub selection: Rgb,
+}
+
+impl Palette {
+    /// "One Dark"-ish. The default until M3 brings real themes.
+    #[must_use]
+    pub const fn one_dark() -> Self {
+        Self {
+            ansi: [
+                Rgb::new(0x3f, 0x44, 0x51),
+                Rgb::new(0xe0, 0x6c, 0x75),
+                Rgb::new(0x98, 0xc3, 0x79),
+                Rgb::new(0xe5, 0xc0, 0x7b),
+                Rgb::new(0x61, 0xaf, 0xef),
+                Rgb::new(0xc6, 0x78, 0xdd),
+                Rgb::new(0x56, 0xb6, 0xc2),
+                Rgb::new(0xab, 0xb2, 0xbf),
+                Rgb::new(0x4f, 0x56, 0x66),
+                Rgb::new(0xe0, 0x6c, 0x75),
+                Rgb::new(0x98, 0xc3, 0x79),
+                Rgb::new(0xe5, 0xc0, 0x7b),
+                Rgb::new(0x61, 0xaf, 0xef),
+                Rgb::new(0xc6, 0x78, 0xdd),
+                Rgb::new(0x56, 0xb6, 0xc2),
+                Rgb::new(0xff, 0xff, 0xff),
+            ],
+            foreground: Rgb::new(0xab, 0xb2, 0xbf),
+            background: Rgb::new(0x28, 0x2c, 0x34),
+            cursor: Rgb::new(0x52, 0x8b, 0xff),
+            selection: Rgb::new(0x3e, 0x44, 0x51),
+        }
+    }
+}
+
+/// Resolved appearance of one cell.
+///
+/// `fg`/`bg` are already concrete: inverse has been applied, named colours
+/// resolved through the palette, and 256-colour indices expanded. The renderer
+/// needs no further decisions (except `dim`, which scales the foreground).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub dim: bool,
+    /// Application asked for the glyph to be invisible (`SGR 8`).
+    pub hidden: bool,
+}
+
+impl Style {
+    /// The style of an untouched cell.
+    #[must_use]
+    pub const fn plain(palette: &Palette) -> Self {
+        Self {
+            fg: palette.foreground,
+            bg: palette.background,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            dim: false,
+            hidden: false,
+        }
+    }
+}
+
+/// One cell of the visible screen, already resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StyledCell {
+    pub ch: char,
+    pub style: Style,
+}
+
+/// Where the cursor sits, in cells from the top-left of the visible screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cursor {
+    pub row: usize,
+    pub col: usize,
+}
+
+/// A full copy of the visible screen. Convenient for tests; the renderer uses
+/// [`Terminal::for_each_cell`] instead, to avoid allocating per frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub cols: usize,
+    pub rows: usize,
+    /// Row-major, `rows * cols` cells.
+    pub cells: Vec<StyledCell>,
+    pub cursor: Option<Cursor>,
+}
+
+impl Snapshot {
+    /// The cell at `(row, col)`, if in bounds.
+    #[must_use]
+    pub fn cell(&self, row: usize, col: usize) -> Option<&StyledCell> {
+        if row >= self.rows || col >= self.cols {
+            return None;
+        }
+        self.cells.get(row * self.cols + col)
+    }
+
+    /// Row `row` as a string, trailing blanks trimmed. For snapshot tests.
+    #[must_use]
+    pub fn row_text(&self, row: usize) -> String {
+        let mut s = String::with_capacity(self.cols);
+        for col in 0..self.cols {
+            s.push(self.cell(row, col).map_or(' ', |c| c.ch));
+        }
+        let trimmed = s.trim_end_matches(' ').len();
+        s.truncate(trimmed);
+        s
     }
 }
 
@@ -177,10 +336,136 @@ impl Terminal {
         self.lines().join("\n")
     }
 
+    /// Walk the visible screen cell by cell, with colours already resolved.
+    ///
+    /// This is the renderer's entry point: it does not allocate, so it can be called
+    /// every frame (`ARCHITECTURE.md` rule R5). Use [`Terminal::snapshot`] in tests.
+    ///
+    /// A cell covered by the right half of a wide glyph is reported as a space with
+    /// its own style; the renderer draws the wide glyph in the left cell.
+    pub fn for_each_cell(&self, palette: &Palette, mut f: impl FnMut(usize, usize, StyledCell)) {
+        let mut row = 0_usize;
+        let mut col = 0_usize;
+        let mut current_line: Option<Line> = None;
+
+        for indexed in self.term.renderable_content().display_iter {
+            let point: Point = indexed.point;
+            if Some(point.line) != current_line {
+                if current_line.is_some() {
+                    row += 1;
+                    col = 0;
+                }
+                current_line = Some(point.line);
+            }
+
+            f(row, col, self.styled(indexed.cell, palette));
+            col += 1;
+        }
+    }
+
+    /// A full copy of the visible screen. Allocates; intended for tests and for
+    /// occasional work (selection, search), not for the paint path.
+    #[must_use]
+    pub fn snapshot(&self, palette: &Palette) -> Snapshot {
+        let mut cells = Vec::with_capacity(self.rows * self.cols);
+        self.for_each_cell(palette, |_row, _col, cell| cells.push(cell));
+        cells.resize(
+            self.rows * self.cols,
+            StyledCell {
+                ch: ' ',
+                style: Style::plain(palette),
+            },
+        );
+
+        Snapshot {
+            cols: self.cols,
+            rows: self.rows,
+            cells,
+            cursor: Some(Cursor {
+                row: self.cursor().0,
+                col: self.cursor().1,
+            }),
+        }
+    }
+
+    /// Resolve one emulator cell against the palette.
+    fn styled(&self, cell: &alacritty_terminal::term::cell::Cell, palette: &Palette) -> StyledCell {
+        let flags = cell.flags;
+        let mut fg = self.resolve(cell.fg, palette);
+        let mut bg = self.resolve(cell.bg, palette);
+        if flags.contains(Flags::INVERSE) {
+            std::mem::swap(&mut fg, &mut bg);
+        }
+
+        let ch = if flags.contains(Flags::HIDDEN) || flags.contains(Flags::WIDE_CHAR_SPACER) {
+            ' '
+        } else {
+            cell.c
+        };
+
+        StyledCell {
+            ch,
+            style: Style {
+                fg,
+                bg,
+                bold: flags.contains(Flags::BOLD),
+                italic: flags.contains(Flags::ITALIC),
+                underline: flags.contains(Flags::UNDERLINE),
+                strikethrough: flags.contains(Flags::STRIKEOUT),
+                dim: flags.contains(Flags::DIM),
+                hidden: flags.contains(Flags::HIDDEN),
+            },
+        }
+    }
+
+    /// Resolve an emulator colour, honouring OSC 4/10/11/12 overrides the
+    /// application has set on this terminal.
+    fn resolve(&self, color: Color, palette: &Palette) -> Rgb {
+        match color {
+            Color::Spec(rgb) => Rgb::new(rgb.r, rgb.g, rgb.b),
+            Color::Indexed(index) => indexed_color(index, palette),
+            Color::Named(named) => self.named_color(named, palette),
+        }
+    }
+
+    fn named_color(&self, named: NamedColor, palette: &Palette) -> Rgb {
+        if let Some(over) = self.term.colors()[named] {
+            return Rgb::new(over.r, over.g, over.b);
+        }
+        match named as usize {
+            i @ 0..=15 => palette.ansi[i],
+            // Dim* slots map to the base ANSI colour; `Style::dim` carries the rest.
+            i @ 259..=266 => palette.ansi[i - 259],
+            _ => match named {
+                NamedColor::Background => palette.background,
+                NamedColor::Cursor => palette.cursor,
+                _ => palette.foreground,
+            },
+        }
+    }
+
     /// Number of lines currently held in scrollback, above the visible screen.
     #[must_use]
     pub fn history_size(&self) -> usize {
         self.term.grid().history_size()
+    }
+}
+
+/// Expand an xterm 256-colour index: 0-15 are the palette, 16-231 a 6×6×6 cube,
+/// 232-255 a 24-step greyscale ramp.
+fn indexed_color(index: u8, palette: &Palette) -> Rgb {
+    match index {
+        0..=15 => palette.ansi[usize::from(index)],
+        16..=231 => {
+            let i = u16::from(index) - 16;
+            let step = |v: u16| if v == 0 { 0 } else { 55 + v * 40 } as u8;
+            Rgb::new(step(i / 36), step((i % 36) / 6), step(i % 6))
+        }
+        232..=255 => {
+            let level = 8 + (u16::from(index) - 232) * 10;
+            let g = level as u8;
+            Rgb::new(g, g, g)
+        }
     }
 }
 
@@ -298,6 +583,120 @@ mod tests {
             t.history_size() > before,
             "shrinking must move lines to history, not drop them"
         );
+    }
+
+    #[test]
+    fn default_cell_uses_palette_foreground_and_background() {
+        let t = term();
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        let cell = snap.cell(0, 0).unwrap();
+        assert_eq!(cell.style.fg, p.foreground);
+        assert_eq!(cell.style.bg, p.background);
+        assert!(!cell.style.bold);
+    }
+
+    #[test]
+    fn sgr_bold_and_italic_become_flags() {
+        let mut t = term();
+        t.feed(b"\x1b[1;3mX\x1b[0mY");
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        assert!(snap.cell(0, 0).unwrap().style.bold);
+        assert!(snap.cell(0, 0).unwrap().style.italic);
+        assert!(!snap.cell(0, 1).unwrap().style.bold, "reset must clear it");
+    }
+
+    #[test]
+    fn sgr_underline_and_strikethrough() {
+        let mut t = term();
+        t.feed(b"\x1b[4mU\x1b[0m\x1b[9mS");
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        assert!(snap.cell(0, 0).unwrap().style.underline);
+        assert!(snap.cell(0, 1).unwrap().style.strikethrough);
+    }
+
+    #[test]
+    fn inverse_swaps_foreground_and_background() {
+        let mut t = term();
+        t.feed(b"\x1b[7mI");
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        let cell = snap.cell(0, 0).unwrap();
+        assert_eq!(cell.style.fg, p.background);
+        assert_eq!(cell.style.bg, p.foreground);
+    }
+
+    #[test]
+    fn basic_ansi_colour_comes_from_the_palette() {
+        let mut t = term();
+        t.feed(b"\x1b[31mR");
+        let p = Palette::one_dark();
+        assert_eq!(t.snapshot(&p).cell(0, 0).unwrap().style.fg, p.ansi[1]);
+    }
+
+    #[test]
+    fn bright_ansi_colour_maps_to_the_upper_eight() {
+        let mut t = term();
+        t.feed(b"\x1b[91mB");
+        let p = Palette::one_dark();
+        assert_eq!(t.snapshot(&p).cell(0, 0).unwrap().style.fg, p.ansi[9]);
+    }
+
+    #[test]
+    fn indexed_256_colours_expand_correctly() {
+        let p = Palette::one_dark();
+        assert_eq!(
+            indexed_color(196, &p),
+            Rgb::new(0xff, 0x00, 0x00),
+            "cube red"
+        );
+        assert_eq!(
+            indexed_color(46, &p),
+            Rgb::new(0x00, 0xff, 0x00),
+            "cube green"
+        );
+        assert_eq!(indexed_color(232, &p), Rgb::new(8, 8, 8), "first grey");
+        assert_eq!(indexed_color(255, &p), Rgb::new(238, 238, 238), "last grey");
+        assert_eq!(indexed_color(1, &p), p.ansi[1], "first 16 defer to palette");
+    }
+
+    #[test]
+    fn truecolor_sgr_is_preserved() {
+        let mut t = term();
+        t.feed(b"\x1b[38;2;1;2;3mT");
+        let p = Palette::one_dark();
+        assert_eq!(
+            t.snapshot(&p).cell(0, 0).unwrap().style.fg,
+            Rgb::new(1, 2, 3)
+        );
+    }
+
+    #[test]
+    fn rgb_packs_to_u32_for_the_renderer() {
+        assert_eq!(Rgb::new(0x12, 0x34, 0x56).to_u32(), 0x0012_3456);
+    }
+
+    #[test]
+    fn snapshot_has_the_right_shape_and_cursor() {
+        let mut t = Terminal::new(10, 3, 100);
+        t.feed(b"ab\r\ncd");
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!((snap.cols, snap.rows), (10, 3));
+        assert_eq!(snap.cells.len(), 30);
+        assert_eq!(snap.row_text(0), "ab");
+        assert_eq!(snap.row_text(1), "cd");
+        assert_eq!(snap.cursor, Some(Cursor { row: 1, col: 2 }));
+    }
+
+    #[test]
+    fn wide_glyph_spacer_is_blank_but_keeps_style() {
+        let mut t = Terminal::new(10, 2, 10);
+        t.feed("你".as_bytes());
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!(snap.cell(0, 0).unwrap().ch, '你');
+        assert_eq!(snap.cell(0, 1).unwrap().ch, ' ', "right half is a blank");
     }
 
     #[test]
