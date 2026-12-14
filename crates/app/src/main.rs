@@ -721,10 +721,20 @@ impl TerminalApp {
                     .on_click(cx.listener(move |this, _event, _window, cx| {
                         this.switch_tab(index, cx);
                     }))
-                    .child(SharedString::from(title))
+                    // The title is the only part allowed to shrink. Without
+                    // `flex_1` + `min_w(0)` it keeps its intrinsic width, pushes the
+                    // close button past the tab's clipped edge, and the × vanishes.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(SharedString::from(title)),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-close-{index}")))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
