@@ -36,7 +36,7 @@ use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
     ResizeEdge, SharedString, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 
@@ -103,7 +103,7 @@ fn display_title(raw: &str) -> String {
 
 /// One terminal: a pty, an emulator, the snapshot the renderer reads, and the
 /// per-tab caches.
-struct Tab {
+struct Pane {
     /// `None` once the child exits; kept so the tab survives the shell.
     pty: Option<Pty>,
     rx: Receiver<Vec<u8>>,
@@ -121,7 +121,7 @@ struct Tab {
     last_blink: Instant,
 }
 
-impl Tab {
+impl Pane {
     fn spawn(palette: &Palette, config: &Config, profile_name: Option<&str>) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
         let shell = profile
@@ -349,6 +349,87 @@ struct SearchState {
     current: usize,
 }
 
+/// A tab: a tree of panes, one of which has focus.
+struct Tab {
+    panes: std::collections::BTreeMap<usize, Pane>,
+    tree: split::SplitTree,
+    focused: usize,
+}
+
+impl Tab {
+    fn new(palette: &Palette, config: &Config) -> Self {
+        Self::new_with_profile(palette, config, None)
+    }
+
+    fn new_with_profile(palette: &Palette, config: &Config, profile: Option<&str>) -> Self {
+        let mut panes = std::collections::BTreeMap::new();
+        panes.insert(0, Pane::spawn(palette, config, profile));
+        Self {
+            panes,
+            tree: split::SplitTree::new(),
+            focused: 0,
+        }
+    }
+
+    fn pane(&self, id: usize) -> &Pane {
+        self.panes
+            .get(&id)
+            .expect("pane id from tree is always live")
+    }
+
+    fn pane_mut(&mut self, id: usize) -> &mut Pane {
+        self.panes
+            .get_mut(&id)
+            .expect("pane id from tree is always live")
+    }
+
+    fn focused(&self) -> &Pane {
+        self.pane(self.focused)
+    }
+
+    fn focused_mut(&mut self) -> &mut Pane {
+        let id = self.focused;
+        self.pane_mut(id)
+    }
+
+    fn title(&self) -> String {
+        self.focused().title()
+    }
+
+    /// Split the focused pane. Returns the new pane id.
+    fn split(
+        &mut self,
+        palette: &Palette,
+        config: &Config,
+        direction: split::Direction,
+    ) -> Option<usize> {
+        let new_id = self.tree.split(self.focused, direction)?;
+        self.panes
+            .insert(new_id, Pane::spawn(palette, config, None));
+        self.focused = new_id;
+        Some(new_id)
+    }
+
+    fn focus(&mut self, id: usize) {
+        if self.panes.contains_key(&id) {
+            self.focused = id;
+        }
+    }
+
+    /// Close the focused pane. Returns false when it was the last one.
+    fn close_focused(&mut self) -> bool {
+        if self.tree.len() <= 1 {
+            return false;
+        }
+        let closing = self.focused;
+        let next = self.tree.neighbour(closing, true).unwrap_or(0);
+        self.tree.remove(closing);
+        self.panes.remove(&closing);
+        self.focused = next;
+        true
+    }
+}
+
 // ---------------------------------------------------------------------------
 // TerminalApp — the window, the tabs, the chrome
 // ---------------------------------------------------------------------------
@@ -390,7 +471,7 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let tab = Tab::spawn(&palette, &config, None);
+        let tab = Tab::new(&palette, &config);
 
         let app = Self {
             tabs: vec![tab],
@@ -411,13 +492,21 @@ impl TerminalApp {
         app
     }
 
-    fn active(&self) -> &Tab {
+    fn active_tab(&self) -> &Tab {
         &self.tabs[self.active.min(self.tabs.len() - 1)]
     }
 
-    fn active_mut(&mut self) -> &mut Tab {
+    fn active_tab_mut(&mut self) -> &mut Tab {
         let index = self.active.min(self.tabs.len() - 1);
         &mut self.tabs[index]
+    }
+
+    fn active(&self) -> &Pane {
+        self.active_tab().focused()
+    }
+
+    fn active_mut(&mut self) -> &mut Pane {
+        self.active_tab_mut().focused_mut()
     }
 
     /// One task drives everything for every tab: drain, resize, blink.
@@ -433,14 +522,19 @@ impl TerminalApp {
                     let mut changed = false;
                     let mut any_alive = false;
                     for tab in &mut app.tabs {
-                        let (alive, dirty) = tab.drain(&palette);
-                        any_alive |= alive;
-                        changed |= dirty;
+                        for pane in tab.panes.values_mut() {
+                            let (alive, dirty) = pane.drain(&palette);
+                            any_alive |= alive;
+                            changed |= dirty;
+                        }
                     }
                     let active = app.active;
                     if let Some(tab) = app.tabs.get_mut(active) {
-                        changed |= tab.sync_grid(&palette);
-                        changed |= tab.blink();
+                        let focused = tab.focused;
+                        if let Some(pane) = tab.panes.get_mut(&focused) {
+                            changed |= pane.sync_grid(&palette);
+                            changed |= pane.blink();
+                        }
                     }
                     changed |= app.reload_config_if_changed(cx);
                     if changed {
@@ -494,7 +588,9 @@ impl TerminalApp {
                 self.config = config;
                 let palette = self.palette;
                 for tab in &mut self.tabs {
-                    tab.refresh(&palette);
+                    for pane in tab.panes.values_mut() {
+                        pane.refresh(&palette);
+                    }
                 }
                 if stats_enabled() {
                     eprintln!("aspi-k: config reloaded");
@@ -507,6 +603,170 @@ impl TerminalApp {
                 false
             }
         }
+    }
+
+    /// Render a pane tree node. Leaves are terminals; splits are rows or columns
+    /// whose first child takes `ratio` of the space.
+    fn render_tree(&mut self, node: &split::Node, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match node {
+            split::Node::Leaf(id) => self.render_pane(*id, cx).into_any_element(),
+            split::Node::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let a = self.render_tree(first, cx);
+                let b = self.render_tree(second, cx);
+                let r = *ratio;
+                match direction {
+                    split::Direction::Horizontal => div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(div().w(relative(r)).h_full().child(a))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .border_l_1()
+                                .border_color(rgb(0x002a_3442))
+                                .child(b),
+                        )
+                        .into_any_element(),
+                    split::Direction::Vertical => div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(div().h(relative(r)).w_full().child(a))
+                        .child(
+                            div()
+                                .flex_1()
+                                .w_full()
+                                .border_t_1()
+                                .border_color(rgb(0x002a_3442))
+                                .child(b),
+                        )
+                        .into_any_element(),
+                }
+            }
+        }
+    }
+
+    /// One pane: the terminal view plus its mouse and scroll handling. A press
+    /// focuses the pane, then behaves exactly as before on the focused pane.
+    fn render_pane(&mut self, id: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = self.active_tab();
+        let pane = tab.pane(id);
+        let focused = tab.focused == id;
+        let snapshot = pane.snapshot.clone();
+        let layout = pane.layout.clone();
+        let cache = pane.cache.clone();
+        let cursor_on = pane.cursor_on;
+        let highlights = self
+            .search
+            .as_ref()
+            .map_or_else(Vec::new, |s| pane.term.visible_matches(&s.matches));
+
+        div()
+            .id(SharedString::from(format!("pane-{id}")))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_hidden()
+            .when(focused, |d| d.border_1().border_color(rgb(0x0031_3d4f)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    this.active_tab_mut().focus(id);
+                    let palette = this.palette;
+                    let tab = this.active_mut();
+                    if let Some((row, col)) = tab.cell_at(event.position)
+                        && !tab.report_mouse(row, col, 0, true)
+                    {
+                        tab.term.selection_start(row, col);
+                        tab.refresh(&palette);
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    let palette = this.palette;
+                    let tab = this.active_mut();
+                    if let Some((row, col)) = tab.cell_at(event.position) {
+                        if tab.term.mouse_reporting() != MouseReporting::Off {
+                            tab.report_mouse(row, col, 32, true);
+                            return;
+                        }
+                        tab.term.selection_update(row, col);
+                        tab.refresh(&palette);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseUpEvent, _window, _cx| {
+                    let tab = this.active_mut();
+                    if let Some((row, col)) = tab.cell_at(event.position) {
+                        tab.report_mouse(row, col, 0, false);
+                    }
+                }),
+            )
+            .on_scroll(
+                cx.listener(move |this, event: &gpui::ScrollEvent, _window, cx| {
+                    let lines = match event.delta {
+                        gpui::ScrollDelta::Lines(point) => (point.y / 3.0).round() as i32,
+                        gpui::ScrollDelta::Pixels(point) => {
+                            (f32::from(point.y) / 18.0).round() as i32
+                        }
+                    };
+                    let palette = this.palette;
+                    let tab = this.active_mut();
+                    if tab.term.mouse_reporting() != MouseReporting::Off {
+                        let button = if lines > 0 { 64 } else { 65 };
+                        if let Some((row, col)) = tab.cell_at(event.position) {
+                            tab.report_mouse(row, col, button, true);
+                        }
+                        return;
+                    }
+                    if lines != 0 {
+                        tab.term.scroll(lines);
+                        tab.refresh(&palette);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                canvas(|_bounds, _window, _cx| {}, {
+                    let focus = self.focus.clone();
+                    let entity = cx.entity();
+                    move |bounds, _state, window, cx| {
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, entity.clone()),
+                            cx,
+                        );
+                    }
+                })
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                TerminalView::new(snapshot, self.palette)
+                    .on_layout(layout)
+                    .with_cache(cache)
+                    .show_cursor(cursor_on)
+                    .font_family(self.config.font.family.clone())
+                    .font_size(px(self.config.font.size))
+                    .highlights(highlights),
+            )
     }
 
     /// The profile picker overlay: a centred list of profiles with one highlighted.
@@ -656,7 +916,7 @@ impl TerminalApp {
 
     /// Open a new tab next to the current one and focus it.
     fn open_tab_with_profile(&mut self, profile: Option<&str>, cx: &mut Context<Self>) {
-        let tab = Tab::spawn(&self.palette, &self.config, profile);
+        let tab = Tab::new_with_profile(&self.palette, &self.config, profile);
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         if stats_enabled() {
@@ -671,7 +931,7 @@ impl TerminalApp {
 
     /// Open a new tab next to the current one and focus it.
     fn open_tab(&mut self, cx: &mut Context<Self>) {
-        let tab = Tab::spawn(&self.palette, &self.config, None);
+        let tab = Tab::new(&self.palette, &self.config);
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         if stats_enabled() {
@@ -827,8 +1087,67 @@ impl TerminalApp {
                     return;
                 }
                 "w" => {
-                    let active = self.active;
-                    self.close_tab(active, cx);
+                    // Close the focused pane; only close the tab when it is the last
+                    // pane in it.
+                    let palette = self.palette;
+                    let closed = self.active_tab_mut().close_focused();
+                    if closed {
+                        let _ = palette;
+                        if stats_enabled() {
+                            eprintln!("aspi-k split: closed pane");
+                        }
+                        cx.notify();
+                    } else {
+                        let active = self.active;
+                        self.close_tab(active, cx);
+                    }
+                    return;
+                }
+                "d" => {
+                    let palette = self.palette;
+                    let config = self.config.clone();
+                    if self
+                        .active_tab_mut()
+                        .split(&palette, &config, split::Direction::Horizontal)
+                        .is_some()
+                        && stats_enabled()
+                    {
+                        eprintln!(
+                            "aspi-k split: horizontal -> {} panes",
+                            self.active_tab().tree.len()
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                "e" => {
+                    let palette = self.palette;
+                    let config = self.config.clone();
+                    if self
+                        .active_tab_mut()
+                        .split(&palette, &config, split::Direction::Vertical)
+                        .is_some()
+                        && stats_enabled()
+                    {
+                        eprintln!(
+                            "aspi-k split: vertical -> {} panes",
+                            self.active_tab().tree.len()
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                "left" | "right" | "up" | "down" => {
+                    let forward = matches!(event.keystroke.key.as_str(), "right" | "down");
+                    let tab = self.active_tab_mut();
+                    let focused = tab.focused;
+                    if let Some(next) = tab.tree.neighbour(focused, forward) {
+                        tab.focus(next);
+                        if stats_enabled() {
+                            eprintln!("aspi-k split: focus pane {next}");
+                        }
+                        cx.notify();
+                    }
                     return;
                 }
                 _ => {}
@@ -1130,113 +1449,8 @@ impl Render for TerminalApp {
                             ),
                     )
                     .child({
-                        let active = self.active();
-                        div()
-                            .id("grid")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .overflow_hidden()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
-                                    let tab = this.active_mut();
-                                    if let Some((row, col)) = tab.cell_at(event.position) {
-                                        if tab.report_mouse(row, col, 0, true) {
-                                            return;
-                                        }
-                                        tab.term.selection_start(row, col);
-                                        let palette = this.palette;
-                                        this.active_mut().refresh(&palette);
-                                        cx.notify();
-                                    }
-                                }),
-                            )
-                            .on_mouse_move(cx.listener(
-                                |this, event: &MouseMoveEvent, _window, cx| {
-                                    if event.pressed_button != Some(MouseButton::Left) {
-                                        return;
-                                    }
-                                    let palette = this.palette;
-                                    let tab = this.active_mut();
-                                    if let Some((row, col)) = tab.cell_at(event.position) {
-                                        if tab.term.mouse_reporting() != MouseReporting::Off {
-                                            tab.report_mouse(row, col, 32, true);
-                                            return;
-                                        }
-                                        tab.term.selection_update(row, col);
-                                        tab.refresh(&palette);
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &MouseUpEvent, _window, _cx| {
-                                    let tab = this.active_mut();
-                                    if let Some((row, col)) = tab.cell_at(event.position) {
-                                        tab.report_mouse(row, col, 0, false);
-                                    }
-                                }),
-                            )
-                            .on_scroll(cx.listener(
-                                |this, event: &gpui::ScrollEvent, _window, cx| {
-                                    let lines = match event.delta {
-                                        gpui::ScrollDelta::Lines(point) => {
-                                            (point.y / 3.0).round() as i32
-                                        }
-                                        gpui::ScrollDelta::Pixels(point) => {
-                                            (f32::from(point.y) / 18.0).round() as i32
-                                        }
-                                    };
-                                    let tab = this.active_mut();
-                                    if tab.term.mouse_reporting() != MouseReporting::Off {
-                                        let button = if lines > 0 { 64 } else { 65 };
-                                        if let Some((row, col)) = tab.cell_at(event.position) {
-                                            tab.report_mouse(row, col, button, true);
-                                        }
-                                        return;
-                                    }
-                                    if lines != 0 {
-                                        tab.term.scroll(lines);
-                                        if stats_enabled() {
-                                            eprintln!(
-                                                "aspi-k scroll: {lines} lines -> offset {}",
-                                                tab.term.display_offset()
-                                            );
-                                        }
-                                        let palette = this.palette;
-                                        this.active_mut().refresh(&palette);
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .child(
-                                canvas(|_bounds, _window, _cx| {}, {
-                                    let focus = self.focus.clone();
-                                    let entity = cx.entity();
-                                    move |bounds, _state, window, cx| {
-                                        window.handle_input(
-                                            &focus,
-                                            ElementInputHandler::new(bounds, entity.clone()),
-                                            cx,
-                                        );
-                                    }
-                                })
-                                .absolute()
-                                .size_full(),
-                            )
-                            .child(
-                                TerminalView::new(active.snapshot.clone(), self.palette)
-                                    .on_layout(active.layout.clone())
-                                    .with_cache(active.cache.clone())
-                                    .show_cursor(active.cursor_on)
-                                    .font_family(self.config.font.family.clone())
-                                    .font_size(px(self.config.font.size))
-                                    .highlights(self.search.as_ref().map_or_else(Vec::new, |s| {
-                                        self.active().term.visible_matches(&s.matches)
-                                    })),
-                            )
+                        let tree = self.active_tab().tree.root().clone();
+                        self.render_tree(&tree, cx)
                     }),
             )
             .when_some(self.picker, |shell, selected| {
