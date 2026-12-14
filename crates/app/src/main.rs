@@ -819,6 +819,15 @@ impl TerminalApp {
         cx.notify();
     }
 
+    /// Write the current settings back to `config.toml` and remember the new
+    /// mtime so hot reload does not fire for our own write.
+    fn persist_config(&mut self) {
+        match aspi_k_config::save(&self.config_path, &self.config) {
+            Ok(()) => self.config_mtime = aspi_k_config::modified(&self.config_path),
+            Err(err) => eprintln!("aspi-k: could not save settings: {err}"),
+        }
+    }
+
     fn step_theme(&mut self, delta: isize, cx: &mut Context<Self>) {
         let names: Vec<String> = aspi_k_themes::builtin()
             .iter()
@@ -833,11 +842,13 @@ impl TerminalApp {
             .unwrap_or(0) as isize;
         let next = (current + delta).rem_euclid(names.len() as isize) as usize;
         self.config.theme.name = names[next].clone();
+        self.persist_config();
         self.apply_live(cx);
     }
 
     fn step_font(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.config.font.size = (self.config.font.size + delta).clamp(6.0, 72.0);
+        self.persist_config();
         self.apply_live(cx);
     }
 
@@ -1740,37 +1751,47 @@ impl Render for TerminalApp {
                             .child(self.render_strip(cx))
                             .child(
                                 div()
-                                    .id("window-settings")
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .mr(px(4.0))
-                                    .rounded(px(4.0))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(|s| s.bg(rgb(0x0031_3d4f)).text_color(rgb(0x00ff_ffff)))
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        this.settings_open = !this.settings_open;
-                                        cx.notify();
-                                    }))
-                                    .child("⚙"),
-                            )
-                            .child(
-                                div()
-                                    .id("window-close")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .w(px(22.0))
-                                    .h(px(22.0))
-                                    .rounded(px(4.0))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(|s| s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff)))
-                                    .on_click(cx.listener(|_this, _event, window, _cx| {
-                                        window.remove_window();
-                                    }))
-                                    .child("×"),
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("window-settings")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .mr(px(4.0))
+                                            .rounded(px(4.0))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .hover(|s| {
+                                                s.bg(rgb(0x0031_3d4f)).text_color(rgb(0x00ff_ffff))
+                                            })
+                                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                                this.settings_open = !this.settings_open;
+                                                cx.notify();
+                                            }))
+                                            .child("⚙"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("window-close")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded(px(4.0))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .hover(|s| {
+                                                s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff))
+                                            })
+                                            .on_click(cx.listener(|_this, _event, window, _cx| {
+                                                window.remove_window();
+                                            }))
+                                            .child("×"),
+                                    ),
                             ),
                     )
                     .child({

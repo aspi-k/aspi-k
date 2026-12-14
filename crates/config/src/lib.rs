@@ -14,10 +14,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Top-level configuration.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub font: Font,
@@ -53,7 +53,7 @@ impl Default for Config {
 /// Every field is optional: `shell` falls back to the platform default, `args` to
 /// empty, `cwd` to the inherited directory, `env` to additional variables on top of
 /// the inherited environment.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
     pub shell: Option<String>,
@@ -83,7 +83,7 @@ impl Profile {
 }
 
 /// `[font]` section.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Font {
     pub family: String,
@@ -101,7 +101,7 @@ impl Default for Font {
 }
 
 /// `[theme]` section: a built-in name plus optional colour overrides.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     pub name: String,
@@ -118,7 +118,7 @@ impl Default for Theme {
 }
 
 /// `[theme.overrides]`: hex colours laid over the named theme.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeOverrides {
     pub foreground: Option<String>,
@@ -156,6 +156,28 @@ pub fn load(path: &Path) -> Result<Config, String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(err) => Err(format!("could not read {}: {err}", path.display())),
     }
+}
+
+/// Write `config` to `path` as TOML, creating parent directories if needed.
+///
+/// # Errors
+///
+/// Returns a message suitable for showing to the user.
+pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    // Go through `toml::Value` so scalar keys are emitted before tables
+    // regardless of the field order in the structs.
+    let value = toml::Value::try_from(config)
+        .map_err(|err| format!("could not serialise config: {err}"))?;
+    let mut text = toml::to_string_pretty(&value)
+        .map_err(|err| format!("could not serialise config: {err}"))?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|err| format!("could not write {}: {err}", path.display()))
 }
 
 /// Parse config text.
@@ -451,5 +473,34 @@ mod tests {
         let cfg = parse("[theme]\nname = \"nope\"\n").unwrap();
         let palette = resolve_theme(&cfg).unwrap();
         assert_eq!(palette, aspi_k_vt::Palette::one_dark());
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn save_round_trips_through_parse() {
+        let mut config = Config::default();
+        config.theme.name = "dracula".into();
+        config.font.size = 16.0;
+        config.scrollback = 5000;
+        config.profiles.insert(
+            "work".into(),
+            Profile {
+                shell: Some("/bin/zsh".into()),
+                args: vec!["-l".into()],
+                cwd: Some("/tmp".into()),
+                env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
+            },
+        );
+        let dir = std::env::temp_dir().join(format!("aspi-k-config-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        save(&path, &config).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let parsed = parse(&text).expect("parse round-trip");
+        assert_eq!(parsed, config);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
