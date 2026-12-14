@@ -2,9 +2,11 @@ name: CLA
 on:
   pull_request:
     types: [opened, synchronize, reopened]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
 jobs:
   cla:
     name: CLA
     runs-on: ubuntu-latest
     steps:
-      - run: echo "probe: pull_request can start"
+      - run: echo "probe ok: event=${{ github.event_name }}"
