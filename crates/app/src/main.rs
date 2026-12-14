@@ -1419,6 +1419,7 @@ impl TerminalApp {
                             .flex_1()
                             .min_w(px(0.0))
                             .overflow_hidden()
+                            .whitespace_nowrap()
                             .child(SharedString::from(title)),
                     )
                     .child(
