@@ -456,7 +456,12 @@ struct TerminalApp {
     search: Option<SearchState>,
     /// Font size multiplier from Ctrl+= / Ctrl+- / Ctrl+0.
     zoom: f32,
+    /// Open pane context menu: (pane id, selected item, screen x, screen y).
+    menu: Option<(usize, usize, f32, f32)>,
 }
+
+/// Items in the pane context menu, in order.
+const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
@@ -489,6 +494,7 @@ impl TerminalApp {
             picker: None,
             search: None,
             zoom: 1.0,
+            menu: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -681,6 +687,23 @@ impl TerminalApp {
             .overflow_hidden()
             .when(focused, |d| d.border_1().border_color(rgb(0x0031_3d4f)))
             .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                    this.active_tab_mut().focus(id);
+                    let claimed = this.active().term.mouse_reporting() != MouseReporting::Off;
+                    if event.modifiers.shift || !claimed {
+                        this.menu = Some((
+                            id,
+                            0,
+                            f32::from(event.position.x),
+                            f32::from(event.position.y),
+                        ));
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     this.active_tab_mut().focus(id);
@@ -830,6 +853,33 @@ impl TerminalApp {
                     .child("Open a tab with profile"),
             )
             .children(rows)
+    }
+
+    /// Perform a context-menu action for `pane`.
+    fn run_menu_item(&mut self, pane: usize, item: usize, cx: &mut Context<Self>) {
+        self.active_tab_mut().focus(pane);
+        let palette = self.palette;
+        let config = self.config.clone();
+        match item {
+            0 => {
+                self.active_tab_mut()
+                    .split(&palette, &config, split::Direction::Horizontal);
+            }
+            1 => {
+                self.active_tab_mut()
+                    .split(&palette, &config, split::Direction::Vertical);
+            }
+            2 => {
+                if !self.active_tab_mut().close_focused() {
+                    let active = self.active;
+                    self.close_tab(active, cx);
+                    return;
+                }
+            }
+            3 => self.open_tab(cx),
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// Run the query against the active tab and jump to the first hit.
@@ -1000,6 +1050,35 @@ impl TerminalApp {
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
+
+        // The pane context menu owns the keyboard while open.
+        if let Some((pane, selected, _, _)) = self.menu {
+            match event.keystroke.key.as_str() {
+                "up" => {
+                    self.menu = Some((
+                        pane,
+                        (selected + MENU_ITEMS.len() - 1) % MENU_ITEMS.len(),
+                        0.0,
+                        0.0,
+                    ));
+                    cx.notify();
+                }
+                "down" => {
+                    self.menu = Some((pane, (selected + 1) % MENU_ITEMS.len(), 0.0, 0.0));
+                    cx.notify();
+                }
+                "escape" => {
+                    self.menu = None;
+                    cx.notify();
+                }
+                "enter" => {
+                    self.menu = None;
+                    self.run_menu_item(pane, selected, cx);
+                }
+                _ => {}
+            }
+            return;
+        }
 
         // While the picker is open it owns the keyboard.
         if let Some(selected) = self.picker {
@@ -1476,6 +1555,43 @@ impl Render for TerminalApp {
                         self.render_tree(&tree, cx)
                     }),
             )
+            .when_some(self.menu, |shell, (_, selected, x, y)| {
+                let rows: Vec<_> = MENU_ITEMS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(if index == selected {
+                                0x0031_3d4f
+                            } else {
+                                TAB_IDLE
+                            }))
+                            .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
+                            .child(SharedString::from(*label))
+                    })
+                    .collect();
+                shell.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .min_w(px(160.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(0x0013_1a24))
+                        .border_1()
+                        .border_color(rgb(0x002a_3442))
+                        .font_family(FONT)
+                        .text_sm()
+                        .children(rows),
+                )
+            })
             .when_some(self.picker, |shell, selected| {
                 shell.child(self.render_picker(selected, cx))
             })
