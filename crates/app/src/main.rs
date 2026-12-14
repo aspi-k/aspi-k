@@ -1300,19 +1300,9 @@ impl TerminalApp {
             }
         }
 
-        // Printable text arrives twice if we send it here as well: once as a key
-        // event (this path) and once through the IME / input handler. The input
-        // handler owns text; this path owns control keys.
-        if !modifiers.control
-            && !modifiers.alt
-            && event
-                .keystroke
-                .key_char
-                .as_ref()
-                .is_some_and(|c| c.chars().count() == 1 && !c.chars().next().unwrap().is_control())
-        {
-            return;
-        }
+        // Printable text is sent here, from the key event: going through the IME
+        // handler instead makes every character arrive one keystroke late, because
+        // the commit only lands when the *next* key updates the composition.
         let Some(bytes) = Self::encode_key(&event.keystroke) else {
             return;
         };
@@ -1865,6 +1855,15 @@ impl EntityInputHandler for TerminalApp {
         _cx: &mut Context<Self>,
     ) {
         if text.is_empty() {
+            return;
+        }
+        // A bare ASCII character also arrives through this handler (GPUI routes
+        // key text to the input handler), but `on_key` has already sent it.
+        let mut chars = text.chars();
+        if let (Some(c), None) = (chars.next(), chars.next())
+            && c.is_ascii()
+            && !c.is_control()
+        {
             return;
         }
         if stats_enabled() {
