@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/vt"]
+members = ["crates/app", "crates/pty", "crates/vt"]
 
 [workspace.package]
 version = "0.0.0"
@@ -12,11 +12,12 @@ homepage = "https://aspi-k.com"
 authors = ["Gaurav Singh <hello@aspi-k.com>"]
 
 [workspace.dependencies]
+anyhow = "1"
+portable-pty = "0.9"
 # Shared third-party versions live here so crates never drift.
-# GPUI is intentionally absent until Phase B: it must be pinned to a git rev.
+# GPUI is intentionally absent until M0: it must be pinned to a git rev, not a range.
 #   gpui = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
-#   portable-pty = "0.9"
-#   avt = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
+#   avt  = { git = "https://github.com/zed-industries/zed", rev = "<SHA>" }
 
 [workspace.lints.rust]
 unsafe_code = "warn"
