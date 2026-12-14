@@ -56,6 +56,24 @@ impl SplitTree {
         }
     }
 
+    /// Build a tree from a saved root node; `next_id` continues past the
+    /// largest leaf id so later splits do not collide with restored panes.
+    #[must_use]
+    pub fn from_root(root: Node) -> Self {
+        fn max_leaf(node: &Node, max: &mut usize) {
+            match node {
+                Node::Leaf(id) => *max = (*max).max(*id + 1),
+                Node::Split { first, second, .. } => {
+                    max_leaf(first, max);
+                    max_leaf(second, max);
+                }
+            }
+        }
+        let mut next_id = 0;
+        max_leaf(&root, &mut next_id);
+        Self { root, next_id }
+    }
+
     /// The root node.
     #[must_use]
     pub fn root(&self) -> &Node {

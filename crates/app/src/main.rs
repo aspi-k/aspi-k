@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+mod session;
 mod split;
 
 use std::sync::Arc;
@@ -119,10 +120,23 @@ struct Pane {
     display_title: String,
     cursor_on: bool,
     last_blink: Instant,
+    /// Profile this pane was spawned with, for session restore.
+    profile: Option<String>,
+    /// Working directory requested at spawn (profile cwd or restored cwd).
+    spawn_cwd: Option<std::path::PathBuf>,
 }
 
 impl Pane {
     fn spawn(palette: &Palette, config: &Config, profile_name: Option<&str>) -> Self {
+        Self::spawn_at(palette, config, profile_name, None)
+    }
+
+    fn spawn_at(
+        palette: &Palette,
+        config: &Config,
+        profile_name: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
         let shell = profile
             .shell
@@ -135,8 +149,13 @@ impl Pane {
         for arg in &profile.args {
             pty_config = pty_config.with_arg(arg.clone());
         }
-        if let Some(cwd) = profile.resolved_cwd() {
-            pty_config = pty_config.with_cwd(cwd);
+        // A restored cwd wins over the profile's, but only if it still exists.
+        let spawn_cwd = cwd
+            .filter(|path| path.is_dir())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| profile.resolved_cwd());
+        if let Some(cwd) = &spawn_cwd {
+            pty_config = pty_config.with_cwd(cwd.clone());
         }
         for (key, value) in &profile.env {
             pty_config = pty_config.with_env(key.clone(), value.clone());
@@ -175,7 +194,22 @@ impl Pane {
             display_title,
             cursor_on: true,
             last_blink: Instant::now(),
+            profile: profile_name.map(str::to_string),
+            spawn_cwd,
         }
+    }
+
+    /// Where the shell is now: `/proc/<pid>/cwd` on Linux, else the spawn cwd.
+    fn current_cwd(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.pty.as_ref().and_then(Pty::pid)
+            && let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd"))
+        {
+            return cwd.to_str().map(str::to_string);
+        }
+        self.spawn_cwd
+            .as_ref()
+            .and_then(|path| path.to_str().map(str::to_string))
     }
 
     fn title(&self) -> String {
@@ -388,6 +422,89 @@ impl Tab {
         }
     }
 
+    /// Rebuild a tab from a saved session node; pane ids are assigned in order.
+    fn from_session(palette: &Palette, config: &Config, node: &session::SessionNode) -> Self {
+        let mut panes = std::collections::BTreeMap::new();
+        let mut next_id = 0;
+        let root = Self::build_session_node(node, palette, config, &mut panes, &mut next_id);
+        let tree = split::SplitTree::from_root(root);
+        let focused = tree.leaves().first().copied().unwrap_or(0);
+        Self {
+            panes,
+            tree,
+            focused,
+        }
+    }
+
+    fn build_session_node(
+        node: &session::SessionNode,
+        palette: &Palette,
+        config: &Config,
+        panes: &mut std::collections::BTreeMap<usize, Pane>,
+        next_id: &mut usize,
+    ) -> split::Node {
+        match node {
+            session::SessionNode::Leaf { profile, cwd } => {
+                let id = *next_id;
+                *next_id += 1;
+                let pane = Pane::spawn_at(
+                    palette,
+                    config,
+                    profile.as_deref(),
+                    cwd.as_deref().map(std::path::Path::new),
+                );
+                panes.insert(id, pane);
+                split::Node::Leaf(id)
+            }
+            session::SessionNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => split::Node::Split {
+                direction: *direction,
+                ratio: *ratio,
+                first: Box::new(Self::build_session_node(
+                    first, palette, config, panes, next_id,
+                )),
+                second: Box::new(Self::build_session_node(
+                    second, palette, config, panes, next_id,
+                )),
+            },
+        }
+    }
+
+    /// This tab as a session node, with each pane's live cwd.
+    fn session_node(&self) -> session::SessionNode {
+        Self::node_to_session(self.tree.root(), &self.panes)
+    }
+
+    fn node_to_session(
+        node: &split::Node,
+        panes: &std::collections::BTreeMap<usize, Pane>,
+    ) -> session::SessionNode {
+        match node {
+            split::Node::Leaf(id) => {
+                let pane = &panes[id];
+                session::SessionNode::Leaf {
+                    profile: pane.profile.clone(),
+                    cwd: pane.current_cwd(),
+                }
+            }
+            split::Node::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => session::SessionNode::Split {
+                direction: *direction,
+                ratio: *ratio,
+                first: Box::new(Self::node_to_session(first, panes)),
+                second: Box::new(Self::node_to_session(second, panes)),
+            },
+        }
+    }
+
     fn pane(&self, id: usize) -> &Pane {
         self.panes
             .get(&id)
@@ -477,10 +594,15 @@ struct TerminalApp {
     menu: Option<(usize, usize, f32, f32)>,
     settings_open: bool,
     commands: Option<PaletteState>,
+    /// Last session text written, so the poll task only writes on change.
+    last_session: Option<String>,
 }
 
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
+
+/// Save the session roughly every this many poll ticks (a couple of seconds).
+const SESSION_EVERY: u64 = 40;
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
@@ -497,10 +619,21 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let tab = Tab::new(&palette, &config);
+        let restored = session::load(&session::default_path());
+        let tabs: Vec<Tab> = if restored.is_empty() {
+            vec![Tab::new(&palette, &config)]
+        } else {
+            restored
+                .iter()
+                .map(|node| Tab::from_session(&palette, &config, node))
+                .collect()
+        };
+        if stats_enabled() {
+            eprintln!("aspi-k session: restored {} tab(s)", tabs.len());
+        }
 
         let app = Self {
-            tabs: vec![tab],
+            tabs,
             active: 0,
             palette,
             focus: cx.focus_handle(),
@@ -516,10 +649,30 @@ impl TerminalApp {
             menu: None,
             settings_open: false,
             commands: None,
+            last_session: None,
         };
 
         Self::spawn_poll_task(cx);
         app
+    }
+
+    /// The current window layout as session text.
+    fn session_text(&self) -> String {
+        let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
+        session::encode(&nodes)
+    }
+
+    /// Persist the session immediately (window close, poll task).
+    fn save_session(&mut self) {
+        let text = self.session_text();
+        if self.last_session.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
+        match session::save(&session::default_path(), &nodes) {
+            Ok(()) => self.last_session = Some(text),
+            Err(err) => eprintln!("aspi-k: could not save session: {err}"),
+        }
     }
 
     fn active_tab(&self) -> &Tab {
@@ -567,6 +720,9 @@ impl TerminalApp {
                         }
                     }
                     changed |= app.reload_config_if_changed(cx);
+                    if ticks.is_multiple_of(SESSION_EVERY) {
+                        app.save_session();
+                    }
                     if changed {
                         cx.notify();
                     }
@@ -1372,6 +1528,8 @@ impl TerminalApp {
         }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
+            // Last tab closed deliberately: start fresh next time.
+            let _ = session::save(&session::default_path(), &[]);
             cx.quit();
             return;
         }
@@ -2015,7 +2173,9 @@ impl Render for TerminalApp {
                                             .hover(|s| {
                                                 s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff))
                                             })
-                                            .on_click(cx.listener(|_this, _event, window, _cx| {
+                                            .on_click(cx.listener(|this, _event, window, cx| {
+                                                this.save_session();
+                                                let _ = cx;
                                                 window.remove_window();
                                             }))
                                             .child("×"),

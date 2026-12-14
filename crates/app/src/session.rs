@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Saved window session: the tabs, their split layout, and each pane's profile
+//! and working directory.
+//!
+//! Plain text, one tab per line, so it is easy to inspect and cannot break the
+//! app if hand-edited:
+//!
+//! ```text
+//! tab (leaf "profile" "cwd")
+//! tab (split h 0.5 (leaf - "/tmp") (leaf - "/"))
+//! ```
+//!
+//! Quoted strings use `\"` and `\\` escapes; `-` means "none".
+
+use std::path::{Path, PathBuf};
+
+use crate::split::Direction;
+
+/// Where the session is written between runs.
+#[must_use]
+pub fn default_path() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("session")
+}
+
+/// One pane of a saved layout.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionNode {
+    Leaf {
+        profile: Option<String>,
+        cwd: Option<String>,
+    },
+    Split {
+        direction: Direction,
+        ratio: f32,
+        first: Box<SessionNode>,
+        second: Box<SessionNode>,
+    },
+}
+
+/// Serialise tabs to the session text format.
+#[must_use]
+pub fn encode(tabs: &[SessionNode]) -> String {
+    let mut out = String::new();
+    for node in tabs {
+        out.push_str("tab ");
+        encode_node(node, &mut out);
+        out.push('\n');
+    }
+    out
+}
+
+fn encode_node(node: &SessionNode, out: &mut String) {
+    match node {
+        SessionNode::Leaf { profile, cwd } => {
+            out.push_str("(leaf ");
+            encode_opt(profile.as_deref(), out);
+            out.push(' ');
+            encode_opt(cwd.as_deref(), out);
+            out.push(')');
+        }
+        SessionNode::Split {
+            direction,
+            ratio,
+            first,
+            second,
+        } => {
+            out.push_str("(split ");
+            out.push(match direction {
+                Direction::Horizontal => 'h',
+                Direction::Vertical => 'v',
+            });
+            out.push(' ');
+            out.push_str(&format!("{ratio:.2}"));
+            out.push(' ');
+            encode_node(first, out);
+            out.push(' ');
+            encode_node(second, out);
+            out.push(')');
+        }
+    }
+}
+
+fn encode_opt(value: Option<&str>, out: &mut String) {
+    match value {
+        None => out.push('-'),
+        Some(text) => {
+            out.push('"');
+            for ch in text.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    _ => out.push(ch),
+                }
+            }
+            out.push('"');
+        }
+    }
+}
+
+/// Parse session text. Malformed lines are skipped rather than failing the load.
+#[must_use]
+pub fn decode(text: &str) -> Vec<SessionNode> {
+    let mut tabs = Vec::new();
+    for line in text.lines() {
+        let tokens = tokenize(line);
+        let mut iter = tokens.iter().peekable();
+        if iter.next().map(String::as_str) != Some("tab") {
+            continue;
+        }
+        if let Some(node) = parse_node(&mut iter) {
+            tabs.push(node);
+        }
+    }
+    tabs
+}
+
+fn tokenize(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            c if c.is_whitespace() => i += 1,
+            '(' | ')' => {
+                tokens.push(chars[i].to_string());
+                i += 1;
+            }
+            '"' => {
+                i += 1;
+                let mut value = String::new();
+                while i < chars.len() && chars[i] != '"' {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                        value.push(chars[i]);
+                    } else {
+                        value.push(chars[i]);
+                    }
+                    i += 1;
+                }
+                i += 1; // closing quote
+                tokens.push(value);
+            }
+            _ => {
+                let start = i;
+                while i < chars.len()
+                    && !chars[i].is_whitespace()
+                    && chars[i] != '('
+                    && chars[i] != ')'
+                {
+                    i += 1;
+                }
+                tokens.push(chars[start..i].iter().collect());
+            }
+        }
+    }
+    tokens
+}
+
+fn parse_node<'a>(tokens: &mut impl Iterator<Item = &'a String>) -> Option<SessionNode> {
+    if tokens.next()?.as_str() != "(" {
+        return None;
+    }
+    match tokens.next()?.as_str() {
+        "leaf" => {
+            let profile = parse_opt(tokens.next()?);
+            let cwd = parse_opt(tokens.next()?);
+            if tokens.next()?.as_str() != ")" {
+                return None;
+            }
+            Some(SessionNode::Leaf { profile, cwd })
+        }
+        "split" => {
+            let direction = match tokens.next()?.as_str() {
+                "h" => Direction::Horizontal,
+                "v" => Direction::Vertical,
+                _ => return None,
+            };
+            let ratio: f32 = tokens.next()?.parse().ok()?;
+            let first = parse_node(tokens)?;
+            let second = parse_node(tokens)?;
+            if tokens.next()?.as_str() != ")" {
+                return None;
+            }
+            Some(SessionNode::Split {
+                direction,
+                ratio: ratio.clamp(0.05, 0.95),
+                first: Box::new(first),
+                second: Box::new(second),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn parse_opt(token: &str) -> Option<String> {
+    if token == "-" {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+/// Read the session file, if any. Errors (including a missing file) are empty.
+#[must_use]
+pub fn load(path: &Path) -> Vec<SessionNode> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => decode(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Write the session file.
+///
+/// # Errors
+///
+/// Returns a message suitable for showing to the user.
+pub fn save(path: &Path, tabs: &[SessionNode]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, encode(tabs))
+        .map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf(profile: Option<&str>, cwd: Option<&str>) -> SessionNode {
+        SessionNode::Leaf {
+            profile: profile.map(str::to_string),
+            cwd: cwd.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn round_trips_tabs_and_splits() {
+        let tabs = vec![
+            leaf(None, Some("/home/user")),
+            SessionNode::Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                first: Box::new(leaf(Some("work"), Some("/tmp"))),
+                second: Box::new(SessionNode::Split {
+                    direction: Direction::Vertical,
+                    ratio: 0.25,
+                    first: Box::new(leaf(None, None)),
+                    second: Box::new(leaf(None, Some("/"))),
+                }),
+            },
+        ];
+        let text = encode(&tabs);
+        assert_eq!(decode(&text), tabs);
+    }
+
+    #[test]
+    fn quotes_and_backslashes_survive() {
+        let tabs = vec![leaf(Some("a \"b\""), Some("/tmp/odd\\dir"))];
+        assert_eq!(decode(&encode(&tabs)), tabs);
+    }
+
+    #[test]
+    fn malformed_lines_are_skipped() {
+        let text = "tab (leaf - \"/tmp\")\ntab (leaf\nnot a tab\n";
+        let tabs = decode(text);
+        assert_eq!(tabs.len(), 1);
+        assert_eq!(tabs[0], leaf(None, Some("/tmp")));
+    }
+}
