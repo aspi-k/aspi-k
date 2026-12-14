@@ -29,7 +29,8 @@ use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
 use aspi_k_vt::{Palette, Snapshot, Terminal};
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, Render, SharedString, Window, WindowBounds,
+    App, Bounds, Context, Decorations, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
+    Render, SharedString, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
@@ -48,6 +49,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(8);
 
 /// Scrollback retained by the emulator, in lines.
 const SCROLLBACK: usize = 10_000;
+
+/// Width of the client-side decoration shadow inset, in pixels. This is also the
+/// thickness of the window's resize border.
+const SHADOW_INSET: f32 = 8.0;
 
 /// Upper bound on how much pty output one tick will consume.
 ///
@@ -352,12 +357,43 @@ impl TerminalApp {
 }
 
 impl Render for TerminalApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Client-side decorations, the way GPUI's own window_shadow example and
+        // Zed's workspace do it: reserve a shadow inset, and handle resize/move from a
+        // mouse handler on the backdrop, using the *window* bounds for edge geometry.
+        let decorations = window.window_decorations();
+        if std::env::var_os("ASPI_STATS").is_some() {
+            eprintln!(
+                "aspi-k decorations: {decorations:?} resizable={}",
+                window.is_resizable()
+            );
+        }
+        let shadow = px(SHADOW_INSET);
+        let client = matches!(decorations, Decorations::Client { .. });
+        if client {
+            window.set_client_inset(shadow);
+        } else {
+            window.set_client_inset(px(0.0));
+        }
+
         div()
+            .id("window-backdrop")
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(BG))
+            .when(client, |div| div.p(shadow).rounded(px(8.0)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
+                    let size = window.window_bounds().get_bounds().size;
+                    if let Some(edge) =
+                        aspi_k_view::edge_at(event.position, size, SHADOW_INSET)
+                    {
+                        window.start_window_resize(edge);
+                    }
+                }),
+            )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 this.on_key(event, cx);
@@ -409,6 +445,11 @@ fn main() {
         let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: WindowBackgroundAppearance::Opaque,
+                // Ask for client-side decorations. GNOME does not implement
+                // xdg-decoration, so the Server default leaves the window with no
+                // chrome at all: nothing to drag, nothing to resize.
+                window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
             },
             |_, cx| cx.new(TerminalApp::new),
