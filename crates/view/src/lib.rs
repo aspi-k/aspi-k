@@ -227,6 +227,35 @@ impl ShapedCache {
 // Layout publication & stats
 // ---------------------------------------------------------------------------
 
+/// Where the grid is on screen, for turning a pointer position into a cell.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GridGeometry {
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl GridGeometry {
+    /// The `(row, col)` under a window-space point, clamped to the grid.
+    #[must_use]
+    pub fn cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.cols == 0 || self.rows == 0 || self.cell_w <= 0.0 || self.cell_h <= 0.0 {
+            return None;
+        }
+        let col = ((x - self.origin_x) / self.cell_w).floor();
+        let row = ((y - self.origin_y) / self.cell_h).floor();
+        if col < 0.0 || row < 0.0 {
+            return None;
+        }
+        let col = (col as usize).min(self.cols - 1);
+        let row = (row as usize).min(self.rows - 1);
+        Some((row, col))
+    }
+}
+
 /// Publishes the grid size the element actually got laid out at.
 ///
 /// The entity that owns the emulator cannot know an element's pixel bounds until
@@ -242,6 +271,8 @@ struct WatcherState {
     /// Last value published, so an unchanged layout is not republished forever
     /// (the owner clears `pending` on every read).
     last: Option<(usize, usize)>,
+    /// Latest geometry, read by the owner for mouse hit-testing.
+    geometry: Option<GridGeometry>,
 }
 
 impl LayoutWatcher {
@@ -256,8 +287,28 @@ impl LayoutWatcher {
         self.0.lock().ok().and_then(|mut g| g.pending.take())
     }
 
-    fn publish(&self, grid: (usize, usize), cell: (f32, f32), bounds: (f32, f32)) {
+    /// Latest grid geometry, for pointer hit-testing.
+    #[must_use]
+    pub fn geometry(&self) -> Option<GridGeometry> {
+        self.0.lock().ok().and_then(|g| g.geometry)
+    }
+
+    fn publish(
+        &self,
+        grid: (usize, usize),
+        cell: (f32, f32),
+        bounds: (f32, f32),
+        origin: (f32, f32),
+    ) {
         if let Ok(mut guard) = self.0.lock() {
+            guard.geometry = Some(GridGeometry {
+                origin_x: origin.0,
+                origin_y: origin.1,
+                cell_w: cell.0,
+                cell_h: cell.1,
+                cols: grid.0,
+                rows: grid.1,
+            });
             if guard.last == Some(grid) {
                 return; // unchanged layout: nothing for the owner to do
             }
@@ -500,6 +551,7 @@ impl Element for TerminalView {
             (cols, rows),
             (f32::from(cell_w), f32::from(line_h)),
             (f32::from(bounds.size.width), f32::from(bounds.size.height)),
+            (f32::from(bounds.origin.x), f32::from(bounds.origin.y)),
         );
         hitbox
     }
@@ -632,6 +684,35 @@ impl Element for TerminalView {
         let window_size = window.window_bounds().get_bounds().size;
         let cursor = cursor_for(edge_at(pointer, window_size, RESIZE_MARGIN));
         window.set_cursor_style(cursor, prepaint);
+
+        // Selection: a flat quad per selected span, under the glyphs.
+        if let Some(((start_row, start_col), (end_row, end_col))) = self.snapshot.selection {
+            for row in start_row..=end_row.min(rows.saturating_sub(1)) {
+                let (from, to) = if start_row == end_row {
+                    (start_col, end_col)
+                } else if row == start_row {
+                    (start_col, cols.saturating_sub(1))
+                } else if row == end_row {
+                    (0, end_col)
+                } else {
+                    (0, cols.saturating_sub(1))
+                };
+                let span = (to + 1).saturating_sub(from).min(cols.saturating_sub(from));
+                if span == 0 {
+                    continue;
+                }
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(
+                            bounds.origin.x + cell_w * from as f32,
+                            bounds.origin.y + line_h * row as f32,
+                        ),
+                        size: size(cell_w * span as f32, line_h),
+                    },
+                    to_hsla(self.palette.selection),
+                ));
+            }
+        }
 
         // Cursor last, so it sits above the glyphs.
         if let Some(cursor) = self.snapshot.cursor

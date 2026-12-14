@@ -30,7 +30,9 @@
 
 use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Line, Point};
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
@@ -190,6 +192,8 @@ pub struct Cursor {
 pub struct Snapshot {
     pub cols: usize,
     pub rows: usize,
+    /// Selected range in viewport coordinates, `(start, end)` inclusive.
+    pub selection: Option<((usize, usize), (usize, usize))>,
     /// Row-major, `rows * cols` cells.
     pub cells: Vec<StyledCell>,
     pub cursor: Option<Cursor>,
@@ -380,6 +384,7 @@ impl Terminal {
         Snapshot {
             cols: self.cols,
             rows: self.rows,
+            selection: self.selection_bounds(),
             cells,
             cursor: Some(Cursor {
                 row: self.cursor().0,
@@ -442,6 +447,88 @@ impl Terminal {
                 _ => palette.foreground,
             },
         }
+    }
+
+    /// Scroll the viewport by `lines` (positive = towards older output).
+    ///
+    /// The emulator clamps to the available scrollback and to the bottom, so callers
+    /// can pass raw wheel deltas.
+    pub fn scroll(&mut self, lines: i32) {
+        self.term.scroll_display(Scroll::Delta(lines));
+    }
+
+    /// Scroll one page up (`true`) or down (`false`).
+    pub fn scroll_page(&mut self, up: bool) {
+        self.term
+            .scroll_display(if up { Scroll::PageUp } else { Scroll::PageDown });
+    }
+
+    /// Jump to the bottom of the scrollback.
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    /// How far the viewport is scrolled into the scrollback, in lines.
+    #[must_use]
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// Begin a selection at a viewport cell.
+    pub fn selection_start(&mut self, row: usize, col: usize) {
+        let point = self.viewport_point(row, col);
+        self.term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
+    }
+
+    /// Extend the current selection to a viewport cell.
+    pub fn selection_update(&mut self, row: usize, col: usize) {
+        let point = self.viewport_point(row, col);
+        if let Some(selection) = self.term.selection.as_mut() {
+            selection.update(point, Side::Right);
+        }
+    }
+
+    /// Drop the selection.
+    pub fn selection_clear(&mut self) {
+        self.term.selection = None;
+    }
+
+    /// The selected text, if anything is selected.
+    #[must_use]
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.selection_to_string()
+    }
+
+    /// Selection bounds in **viewport** coordinates: `(start, end)` inclusive,
+    /// `(row, col)` each.
+    ///
+    /// The renderer needs viewport coordinates, while the emulator stores selection in
+    /// grid coordinates that can be negative when the viewport is scrolled back.
+    #[must_use]
+    pub fn selection_bounds(&self) -> Option<((usize, usize), (usize, usize))> {
+        let range = self.term.selection.as_ref()?.to_range(&self.term)?;
+        let offset = self.term.grid().display_offset() as i32;
+
+        let to_viewport =
+            |point: Point| -> (i32, usize) { (point.line.0 + offset, point.column.0) };
+        let (start_line, start_col) = to_viewport(range.start);
+        let (end_line, end_col) = to_viewport(range.end);
+
+        // Clamp to the visible screen: a selection can extend into scrollback.
+        let rows = self.rows as i32;
+        let start_line = start_line.clamp(0, rows - 1) as usize;
+        let end_line = end_line.clamp(0, rows - 1) as usize;
+
+        Some(((start_line, start_col), (end_line, end_col)))
+    }
+
+    /// Convert a viewport cell to an emulator point (grid coordinates).
+    fn viewport_point(&self, row: usize, col: usize) -> Point {
+        let offset = self.term.grid().display_offset() as i32;
+        Point::new(
+            Line(row as i32 - offset),
+            Column(col.min(self.cols.saturating_sub(1))),
+        )
     }
 
     /// Number of lines currently held in scrollback, above the visible screen.
@@ -697,6 +784,61 @@ mod tests {
         let snap = t.snapshot(&Palette::one_dark());
         assert_eq!(snap.cell(0, 0).unwrap().ch, '你');
         assert_eq!(snap.cell(0, 1).unwrap().ch, ' ', "right half is a blank");
+    }
+
+    #[test]
+    fn scroll_moves_the_viewport_into_history() {
+        let mut t = Terminal::new(10, 3, 100);
+        for i in 0..10 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        assert_eq!(t.display_offset(), 0);
+        t.scroll(2);
+        assert_eq!(t.display_offset(), 2);
+        let visible = t.lines();
+        assert!(
+            visible.iter().any(|l| l.starts_with("line")),
+            "scrolled view shows history: {visible:?}"
+        );
+        t.scroll_to_bottom();
+        assert_eq!(t.display_offset(), 0);
+    }
+
+    #[test]
+    fn scroll_is_clamped_at_the_bottom() {
+        let mut t = Terminal::new(10, 3, 100);
+        t.feed(b"x");
+        t.scroll(-50);
+        assert_eq!(t.display_offset(), 0, "cannot scroll past the live screen");
+    }
+
+    #[test]
+    fn selection_round_trips_text() {
+        let mut t = term();
+        t.feed(b"hello world");
+        t.selection_start(0, 0);
+        t.selection_update(0, 4);
+        assert_eq!(t.selection_text().as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn selection_bounds_are_in_viewport_coordinates() {
+        let mut t = Terminal::new(10, 3, 100);
+        t.feed(b"abc\r\ndef");
+        t.selection_start(1, 0);
+        t.selection_update(1, 2);
+        assert_eq!(t.selection_bounds(), Some(((1, 0), (1, 2))));
+    }
+
+    #[test]
+    fn clearing_removes_the_selection() {
+        let mut t = term();
+        t.feed(b"abc");
+        t.selection_start(0, 0);
+        t.selection_update(0, 2);
+        t.selection_clear();
+        assert_eq!(t.selection_bounds(), None);
+        assert_eq!(t.selection_text(), None);
     }
 
     #[test]
