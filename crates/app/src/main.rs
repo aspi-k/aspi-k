@@ -22,6 +22,8 @@
 
 #![forbid(unsafe_code)]
 
+mod split;
+
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
