@@ -1,0 +1,28 @@
+# Keep the dependency tree current. This matters more than usual here: `gpui` is
+# pre-1.0 and moves fast, so we want to *see* the bumps, not be ambushed by them.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    groups:
+      # One PR for the long tail, so the queue stays reviewable.
+      patch-and-minor:
+        update-types: ["minor", "patch"]
+    ignore:
+      # GPUI bumps are a deliberate, manual decision (ARCHITECTURE.md D2):
+      # they get their own PR with a note on what broke.
+      - dependency-name: gpui
+      - dependency-name: gpui_platform
+      - dependency-name: gpui_platform_*
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "ci"
