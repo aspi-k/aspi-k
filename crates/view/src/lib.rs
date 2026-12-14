@@ -136,11 +136,13 @@ impl Element for TerminalView {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         // Fill the parent.
-        let mut style = Style::default();
-        style.size = size(
-            gpui::Length::Definite(relative(1.0).into()),
-            gpui::Length::Definite(relative(1.0).into()),
-        );
+        let style = Style {
+            size: size(
+                gpui::Length::Definite(relative(1.0)),
+                gpui::Length::Definite(relative(1.0)),
+            ),
+            ..Style::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
 
@@ -240,19 +242,21 @@ impl Element for TerminalView {
         }
 
         // Cursor: a filled quad in the cursor colour, drawn last so it sits on top.
-        if let Some(cursor) = self.snapshot.cursor {
-            if cursor.row < rows && cursor.col < cols {
-                window.paint_quad(fill(
-                    Bounds {
-                        origin: point(
-                            bounds.origin.x + cell_w * cursor.col as f32,
-                            bounds.origin.y + line_h * cursor.row as f32,
-                        ),
-                        size: size(cell_w, line_h),
-                    },
-                    to_hsla(self.palette.cursor),
-                ));
-            }
+        if let Some(cursor) = self.snapshot.cursor
+            && cursor.row < rows
+            && cursor.col < cols
+        {
+            let origin = point(
+                bounds.origin.x + cell_w * cursor.col as f32,
+                bounds.origin.y + line_h * cursor.row as f32,
+            );
+            window.paint_quad(fill(
+                Bounds {
+                    origin,
+                    size: size(cell_w, line_h),
+                },
+                to_hsla(self.palette.cursor),
+            ));
         }
     }
 }
@@ -297,11 +301,9 @@ mod tests {
     fn palette_colours_reach_gpui_intact() {
         let h = to_hsla(Rgb::new(0x28, 0x2c, 0x34));
         let rgba: gpui::Rgba = h.into();
-        let packed = rgba.to_u32();
-        assert_eq!(
-            packed >> 8,
-            0x0028_2c34,
-            "background survived Rgb -> Hsla -> Rgba"
-        );
+        // Rgba stores channels as f32 in 0.0..=1.0.
+        assert!((rgba.r - 0x28 as f32 / 255.0).abs() < 0.01, "red channel");
+        assert!((rgba.g - 0x2c as f32 / 255.0).abs() < 0.01, "green channel");
+        assert!((rgba.b - 0x34 as f32 / 255.0).abs() < 0.01, "blue channel");
     }
 }
