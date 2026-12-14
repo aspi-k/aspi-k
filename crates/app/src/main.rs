@@ -20,7 +20,7 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
-use aspi_k_view::TerminalView;
+use aspi_k_view::{LayoutWatcher, TerminalView};
 use aspi_k_vt::{Palette, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, Render, SharedString, Window, WindowBounds, WindowOptions, div,
@@ -58,6 +58,8 @@ struct TerminalApp {
     /// (`ARCHITECTURE.md` rule R5).
     snapshot: Arc<Snapshot>,
     palette: Palette,
+    /// Grid size as actually laid out, published by the element (C6).
+    layout: LayoutWatcher,
     exit: Option<Exit>,
     shell: String,
 }
@@ -107,6 +109,7 @@ impl TerminalApp {
             term,
             snapshot,
             palette,
+            layout: LayoutWatcher::new(),
             exit: None,
             shell: shell_name,
         }
@@ -185,11 +188,10 @@ impl Render for TerminalApp {
             )
             .child(
                 // The grid. It fills the remaining space and paints itself.
-                div()
-                    .flex()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(TerminalView::new(self.snapshot.clone(), self.palette)),
+                div().flex().flex_1().overflow_hidden().child(
+                    TerminalView::new(self.snapshot.clone(), self.palette)
+                        .on_layout(self.layout.clone()),
+                ),
             )
     }
 }

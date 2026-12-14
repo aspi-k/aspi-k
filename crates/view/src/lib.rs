@@ -43,6 +43,70 @@ pub const DEFAULT_FONT_SIZE: f32 = 14.0;
 /// sit between 1.2 and 1.45; below ~1.2 descenders collide with the next row.
 const LINE_HEIGHT_RATIO: f32 = 1.32;
 
+/// Publishes the grid size the element actually got laid out at.
+///
+/// The entity that owns the emulator cannot know the pixel bounds of an element
+/// until layout runs, and layout runs *after* `render()`. So the element writes the
+/// resulting grid size here, and the owner picks it up on its next tick (a few
+/// milliseconds later) and resizes the emulator and the pty.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutWatcher(Arc<std::sync::Mutex<Option<(usize, usize)>>>);
+
+impl LayoutWatcher {
+    /// New watcher with no size recorded yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take the latest grid size, clearing it. `None` when nothing changed.
+    #[must_use]
+    pub fn take(&self) -> Option<(usize, usize)> {
+        self.0.lock().ok().and_then(|mut g| g.take())
+    }
+
+    fn publish(&self, size: (usize, usize)) {
+        if let Ok(mut guard) = self.0.lock()
+            && *guard != Some(size)
+        {
+            *guard = Some(size);
+        }
+    }
+}
+
+/// Paint-path counters, printed every [`STATS_EVERY`] frames when `ASPI_STATS=1`.
+///
+/// This exists because the M1 go/no-go decision is a measurement, not an opinion.
+#[derive(Debug, Default)]
+pub struct PaintStats {
+    pub frames: u64,
+    pub runs: u64,
+    pub cells: u64,
+    /// Nanoseconds spent shaping runs.
+    pub shape_ns: u64,
+    /// Nanoseconds spent in `paint()` overall.
+    pub paint_ns: u64,
+}
+
+impl PaintStats {
+    fn report(&self) {
+        if self.frames == 0 {
+            return;
+        }
+        let f = self.frames as f64;
+        eprintln!(
+            "aspi-k stats: {:.2} ms/paint | {:.2} ms shaping | {:.0} runs/frame | {:.0} cells/frame",
+            self.paint_ns as f64 / f / 1e6,
+            self.shape_ns as f64 / f / 1e6,
+            self.runs as f64 / f,
+            self.cells as f64 / f,
+        );
+    }
+}
+
+/// Frames between `PaintStats` lines.
+pub const STATS_EVERY: u64 = 120;
+
 /// A terminal grid, ready to paint.
 ///
 /// Holds an [`Arc<Snapshot>`] so the expensive grid copy happens once per *change*,
@@ -54,6 +118,8 @@ pub struct TerminalView {
     palette: Palette,
     font: Font,
     font_size: Pixels,
+    layout: LayoutWatcher,
+    stats: Arc<std::sync::Mutex<PaintStats>>,
 }
 
 impl TerminalView {
@@ -68,7 +134,16 @@ impl TerminalView {
                 ..Font::default()
             },
             font_size: px(DEFAULT_FONT_SIZE),
+            layout: LayoutWatcher::new(),
+            stats: Arc::new(std::sync::Mutex::new(PaintStats::default())),
         }
+    }
+
+    /// Share a layout watcher so the owner learns the grid size the element got.
+    #[must_use]
+    pub fn on_layout(mut self, watcher: LayoutWatcher) -> Self {
+        self.layout = watcher;
+        self
     }
 
     /// Override the font family (M3 replaces this with real font config).
@@ -150,11 +225,21 @@ impl Element for TerminalView {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
+        // Layout is the only place we know the real pixel size, so derive the grid
+        // size here and publish it for the owner to act on.
+        let (cell_w, line_h) = self.cell_size(window);
+        let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
+            .floor()
+            .max(1.0) as usize;
+        let rows = (f32::from(bounds.size.height) / f32::from(line_h))
+            .floor()
+            .max(1.0) as usize;
+        self.layout.publish((cols, rows));
     }
 
     fn paint(
@@ -167,6 +252,11 @@ impl Element for TerminalView {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let paint_start = std::time::Instant::now();
+        let mut runs: u64 = 0;
+        let mut cells: u64 = 0;
+        let mut shape_ns: u64 = 0;
+
         let (cell_w, line_h) = self.cell_size(window);
         let bg: Hsla = to_hsla(self.palette.background);
 
@@ -221,6 +311,8 @@ impl Element for TerminalView {
                     continue;
                 }
 
+                runs += 1;
+                cells += (col - start) as u64;
                 let run = TextRun {
                     len: text.len(),
                     font: self.run_font(&style),
@@ -231,12 +323,14 @@ impl Element for TerminalView {
                 };
                 // `force_width` snaps the run to whole cells, so following runs and
                 // the next row can never drift.
+                let shape_start = std::time::Instant::now();
                 let line = window.text_system().shape_line(
                     text.into(),
                     self.font_size,
                     &[run],
                     Some(run_w),
                 );
+                shape_ns += shape_start.elapsed().as_nanos() as u64;
                 let _ = line.paint(origin, line_h, TextAlign::Left, None, window, cx);
             }
         }
@@ -257,6 +351,21 @@ impl Element for TerminalView {
                 },
                 to_hsla(self.palette.cursor),
             ));
+        }
+
+        // M1 exists to answer one question: is this fast enough? Report it.
+        if std::env::var_os("ASPI_STATS").is_some()
+            && let Ok(mut stats) = self.stats.lock()
+        {
+            stats.frames += 1;
+            stats.runs += runs;
+            stats.cells += cells;
+            stats.shape_ns += shape_ns;
+            stats.paint_ns += paint_start.elapsed().as_nanos() as u64;
+            if stats.frames >= STATS_EVERY {
+                stats.report();
+                *stats = PaintStats::default();
+            }
         }
     }
 }
