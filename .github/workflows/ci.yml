@@ -38,8 +38,21 @@ jobs:
           toolchain: ${{ env.RUST_VERSION }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # TODO(phase-B): install GPUI's Linux build deps once `view` depends on it:
-      #   libfontconfig1-dev libxkbcommon-dev libwayland-dev libvulkan-dev
+      - name: Install GPUI build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake pkg-config build-essential \
+            libfontconfig1-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-shm0-dev libxcb-composite0-dev libxcb-xkb-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-render0-dev \
+            libxcb-sync-dev libxcb-xinerama0-dev libxcb-icccm4-dev \
+            libxcb-xinput-dev libxcb-cursor-dev
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
@@ -55,6 +68,21 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
       - uses: Swatinem/rust-cache@v2
+      - name: Install GPUI build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake pkg-config build-essential \
+            libfontconfig1-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxcb-shm0-dev libxcb-composite0-dev libxcb-xkb-dev \
+            libxcb-image0-dev libxcb-keysyms1-dev libxcb-render0-dev \
+            libxcb-sync-dev libxcb-xinerama0-dev libxcb-icccm4-dev \
+            libxcb-xinput-dev libxcb-cursor-dev
       - run: cargo test --workspace --locked
 
   licenses:
