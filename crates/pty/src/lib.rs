@@ -370,6 +370,61 @@ fn pump(reader: &mut Box<dyn Read + Send>, tx: &Sender<Vec<u8>>) {
     }
 }
 
+/// Shells installed on this machine, most specific first, deduplicated.
+///
+/// Reads `/etc/shells` (the system's own list of valid login shells) and adds the
+/// `$SHELL` we were started with, plus the common paths worth checking when
+/// `/etc/shells` is missing or minimal. Used to populate a profile picker and to
+/// resolve `default_shell()`.
+#[must_use]
+pub fn available_shells() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+
+    #[cfg(not(windows))]
+    if let Ok(contents) = std::fs::read_to_string("/etc/shells") {
+        for line in contents.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            push_shell(&mut found, PathBuf::from(line));
+        }
+    }
+
+    if let Ok(shell) = std::env::var("SHELL") {
+        push_shell(&mut found, PathBuf::from(shell));
+    }
+
+    #[cfg(not(windows))]
+    for candidate in [
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/bin/zsh",
+        "/usr/bin/zsh",
+        "/usr/bin/fish",
+        "/bin/sh",
+    ] {
+        push_shell(&mut found, PathBuf::from(candidate));
+    }
+
+    found
+}
+
+fn push_shell(found: &mut Vec<PathBuf>, path: PathBuf) {
+    if is_executable(&path) && !found.contains(&path) {
+        found.push(path);
+    }
+}
+
+/// Short display name for a shell path: `/usr/bin/fish` -> `fish`.
+#[must_use]
+pub fn shell_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// Resolve a shell for `spawn` on this platform, honouring `$SHELL` first.
 ///
 /// Profile support (roadmap P0) replaces this with real shell discovery; this is
@@ -520,6 +575,25 @@ mod tests {
         let mut pty = Pty::spawn(&cfg).expect("spawn");
         assert!(pty.take_reader().is_ok());
         assert!(pty.take_reader().is_err());
+    }
+
+    #[test]
+    fn available_shells_are_executable_and_unique() {
+        let shells = available_shells();
+        assert!(!shells.is_empty(), "at least one shell should be found");
+        let mut unique = shells.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(shells.len(), unique.len(), "duplicates in {shells:?}");
+        for shell in &shells {
+            assert!(is_executable(shell), "{shell:?} is not executable");
+        }
+    }
+
+    #[test]
+    fn shell_name_is_the_basename() {
+        assert_eq!(shell_name(Path::new("/usr/bin/fish")), "fish");
+        assert_eq!(shell_name(Path::new("/bin/bash")), "bash");
     }
 
     #[test]

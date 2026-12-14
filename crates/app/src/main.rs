@@ -121,13 +121,24 @@ struct Tab {
 
 impl Tab {
     fn spawn(palette: &Palette, config: &Config) -> Self {
-        let shell = config
+        let (_, profile) = aspi_k_config::active_profile(config);
+        let shell = profile
             .shell
             .as_ref()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(default_shell);
         let shell_name = shell.display().to_string();
-        let pty_config = PtyConfig::new(shell_name.clone());
+
+        let mut pty_config = PtyConfig::new(shell_name.clone());
+        for arg in &profile.args {
+            pty_config = pty_config.with_arg(arg.clone());
+        }
+        if let Some(cwd) = profile.resolved_cwd() {
+            pty_config = pty_config.with_cwd(cwd);
+        }
+        for (key, value) in &profile.env {
+            pty_config = pty_config.with_env(key.clone(), value.clone());
+        }
 
         let (pty, rx) = match Pty::spawn(&pty_config) {
             Ok(mut pty) => match pty.spawn_reader() {
