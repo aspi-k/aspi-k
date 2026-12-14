@@ -29,9 +29,10 @@ use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
 use aspi_k_vt::{Palette, Snapshot, Terminal};
 use gpui::{
-    App, Bounds, Context, Decorations, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent,
-    Render, SharedString, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, CursorStyle, Decorations, FocusHandle, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ResizeEdge, SharedString, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, div, prelude::*,
+    px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -53,6 +54,10 @@ const SCROLLBACK: usize = 10_000;
 /// Width of the client-side decoration shadow inset, in pixels. This is also the
 /// thickness of the window's resize border.
 const SHADOW_INSET: f32 = 8.0;
+
+/// Thickness of the border band that shows a resize cursor and starts a resize.
+/// Wider than the shadow inset so the visible content edge is catchable.
+const RESIZE_BAND: f32 = SHADOW_INSET + 6.0;
 
 /// Upper bound on how much pty output one tick will consume.
 ///
@@ -92,6 +97,10 @@ struct TerminalApp {
     shell: String,
     /// Keyboard focus. Without a focused handle the window receives no key events.
     focus: FocusHandle,
+    /// Armed by a titlebar press, consumed by the first mouse move to start a window
+    /// drag. `start_window_move()` has to be called mid-grab, from a move event —
+    /// the same thing gpui-component's titlebar does.
+    should_move: bool,
     /// Modifier-only keystrokes and other noise are ignored before they reach the pty.
     typed: u64,
 }
@@ -133,6 +142,7 @@ impl TerminalApp {
             exit: None,
             shell: shell_name,
             focus: cx.focus_handle(),
+            should_move: false,
             typed: 0,
         };
 
@@ -376,11 +386,19 @@ impl Render for TerminalApp {
             window.set_client_inset(px(0.0));
         }
 
+        let window_size = window.window_bounds().get_bounds().size;
+        let band = px(RESIZE_BAND);
+
         div()
-            .id("window-backdrop")
-            .flex()
-            .flex_col()
+            .id("window-shell")
+            .relative()
             .size_full()
+            .child(
+                div()
+                    .id("window-backdrop")
+                    .flex()
+                    .flex_col()
+                    .size_full()
             .bg(rgb(BG))
             .when(client, |div| div.p(shadow).rounded(px(8.0)))
             .on_mouse_down(
@@ -388,7 +406,7 @@ impl Render for TerminalApp {
                 cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
                     let size = window.window_bounds().get_bounds().size;
                     if let Some(edge) =
-                        aspi_k_view::edge_at(event.position, size, SHADOW_INSET)
+                        aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
                     {
                         window.start_window_resize(edge);
                     }
@@ -403,14 +421,58 @@ impl Render for TerminalApp {
                 div()
                     .flex()
                     .flex_none()
+                    .items_center()
+                    .justify_between()
                     .px_3()
                     .py_1()
+                    .border_b_1()
+                    .border_color(rgb(0x001c_2633))
                     .font_family(FONT)
                     .text_sm()
                     .text_color(rgb(DIM))
-                    .border_b_1()
-                    .border_color(rgb(0x001c_2633))
-                    .child(SharedString::from(self.status())),
+                    // Titlebar drag: arm on press, start the compositor grab on the
+                    // first move while held (see gpui-component's title_bar.rs).
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _event: &MouseDownEvent, _window, _cx| {
+                            this.should_move = true;
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                            this.should_move = false;
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(
+                        |this, event: &MouseMoveEvent, window, _cx| {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                this.should_move = false;
+                                return;
+                            }
+                            if this.should_move {
+                                this.should_move = false;
+                                window.start_window_move();
+                            }
+                        },
+                    ))
+                    .child(SharedString::from(self.status()))
+                    .child(
+                        div()
+                            .id("window-close")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(4.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff)))
+                            .on_click(cx.listener(|_this, _event, window, _cx| {
+                                window.remove_window();
+                            }))
+                            .child("×"),
+                    ),
             )
             .child(
                 // The grid fills the remaining space and paints itself.
@@ -419,8 +481,41 @@ impl Render for TerminalApp {
                         .on_layout(self.layout.clone())
                         .with_cache(self.cache.clone()),
                 ),
+            ),
             )
+            // Cursor + resize zones, drawn on top. `.cursor()` on an element updates as
+            // soon as its hitbox is hovered, which is why these exist instead of a
+            // `set_cursor_style` call during paint (that never showed a cursor).
+            .child(zone(ResizeEdge::Top, px(0.0), px(0.0), window_size.width, band, CursorStyle::ResizeUpDown))
+            .child(zone(ResizeEdge::Bottom, px(0.0), window_size.height - band, window_size.width, band, CursorStyle::ResizeUpDown))
+            .child(zone(ResizeEdge::Left, px(0.0), px(0.0), band, window_size.height, CursorStyle::ResizeLeftRight))
+            .child(zone(ResizeEdge::Right, window_size.width - band, px(0.0), band, window_size.height, CursorStyle::ResizeLeftRight))
+            .child(zone(ResizeEdge::TopLeft, px(0.0), px(0.0), band, band, CursorStyle::ResizeUpLeftDownRight))
+            .child(zone(ResizeEdge::TopRight, window_size.width - band, px(0.0), band, band, CursorStyle::ResizeUpRightDownLeft))
+            .child(zone(ResizeEdge::BottomLeft, px(0.0), window_size.height - band, band, band, CursorStyle::ResizeUpLeftDownRight))
+            .child(zone(ResizeEdge::BottomRight, window_size.width - band, window_size.height - band, band, band, CursorStyle::ResizeUpRightDownLeft))
     }
+}
+
+/// A transparent border zone: shows the resize cursor and starts a resize on press.
+fn zone(
+    edge: ResizeEdge,
+    left: gpui::Pixels,
+    top: gpui::Pixels,
+    width: gpui::Pixels,
+    height: gpui::Pixels,
+    cursor: CursorStyle,
+) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(left)
+        .top(top)
+        .w(width)
+        .h(height)
+        .cursor(cursor)
+        .on_mouse_down(MouseButton::Left, move |_event, window, _cx| {
+            window.start_window_resize(edge);
+        })
 }
 
 fn main() {
