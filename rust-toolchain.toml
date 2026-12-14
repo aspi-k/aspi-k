@@ -1,6 +1,7 @@
-# Pinned by channel for now. After the first successful build, replace `stable` with
-# an exact version (e.g. "1.9x.0") and bump it deliberately, in its own commit.
+# Pinned deliberately: local and CI builds use the same compiler.
+# Bump in its own commit, and bump the `RUST_VERSION` env in .github/workflows/ci.yml
+# at the same time. FOLLOW-UP: also pin `rust-version` in the workspace Cargo.toml.
 [toolchain]
-channel = "stable"
+channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
