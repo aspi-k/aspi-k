@@ -216,6 +216,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "aspi-k-pty",
+ "aspi-k-vt",
  "gpui",
  "gpui_platform",
 ]

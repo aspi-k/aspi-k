@@ -18,6 +18,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
+use aspi_k_vt::Terminal;
 use gpui::{
     App, Bounds, Context, Render, SharedString, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, rgb, size,
@@ -38,19 +39,20 @@ const FONT: &str = "DejaVu Sans Mono";
 /// (invariant I2 in `ARCHITECTURE.md` §6).
 const POLL_INTERVAL: Duration = Duration::from_millis(8);
 
-/// Upper bound on retained scrollback for M0. M1 replaces this with a real ring
-/// buffer inside `aspi-k-vt`.
-const MAX_OUTPUT_BYTES: usize = 512 * 1024;
+/// Scrollback retained by the emulator, in lines.
+const SCROLLBACK: usize = 10_000;
 
-/// How many lines we hand to GPUI. The element tree is rebuilt on notify, so an
-/// unbounded line count would be O(scrollback) per frame.
-const MAX_RENDERED_LINES: usize = 120;
+/// Initial grid size. C6 (window resize -> pty resize) replaces this with a real
+/// measurement of the window's client area.
+const COLS: u16 = 100;
+const ROWS: u16 = 30;
 
 struct TerminalApp {
     /// `None` once the child exits; kept so the window survives the shell.
     pty: Option<Pty>,
     rx: Receiver<Vec<u8>>,
-    output: String,
+    /// The emulator. Bytes from the pty go in here, never straight to the UI.
+    term: Terminal,
     exit: Option<Exit>,
     shell: String,
 }
@@ -93,7 +95,7 @@ impl TerminalApp {
         Self {
             pty,
             rx,
-            output: String::new(),
+            term: Terminal::new(COLS, ROWS, SCROLLBACK),
             exit: None,
             shell: shell_name,
         }
@@ -107,7 +109,9 @@ impl TerminalApp {
         loop {
             match self.rx.try_recv() {
                 Ok(chunk) => {
-                    self.output.push_str(&String::from_utf8_lossy(&chunk));
+                    // Every byte goes through the VT parser, so we render a grid
+                    // rather than a grepped byte stream (rule R2).
+                    self.term.feed(&chunk);
                     got_data = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -126,25 +130,9 @@ impl TerminalApp {
         }
 
         if got_data {
-            self.trim();
             cx.notify();
         }
         true
-    }
-
-    /// Keep `output` bounded, trimming on a char boundary.
-    fn trim(&mut self) {
-        if self.output.len() <= MAX_OUTPUT_BYTES {
-            return;
-        }
-        let cut = self.output.len() - MAX_OUTPUT_BYTES;
-        let boundary = self
-            .output
-            .char_indices()
-            .map(|(i, _)| i)
-            .find(|&i| i >= cut)
-            .unwrap_or(self.output.len());
-        self.output.drain(..boundary);
     }
 
     fn status(&self) -> String {
@@ -166,13 +154,9 @@ impl TerminalApp {
 impl Render for TerminalApp {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let lines: Vec<SharedString> = self
-            .output
+            .term
             .lines()
-            .rev()
-            .take(MAX_RENDERED_LINES)
-            .collect::<Vec<_>>()
             .into_iter()
-            .rev()
             .map(SharedString::from)
             .collect();
 
