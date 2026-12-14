@@ -458,6 +458,7 @@ struct TerminalApp {
     zoom: f32,
     /// Open pane context menu: (pane id, selected item, screen x, screen y).
     menu: Option<(usize, usize, f32, f32)>,
+    settings_open: bool,
 }
 
 /// Items in the pane context menu, in order.
@@ -495,6 +496,7 @@ impl TerminalApp {
             search: None,
             zoom: 1.0,
             menu: None,
+            settings_open: false,
         };
 
         Self::spawn_poll_task(cx);
@@ -803,6 +805,189 @@ impl TerminalApp {
     }
 
     /// The profile picker overlay: a centred list of profiles with one highlighted.
+    /// Rebuild the palette and hand it to every pane (same path as hot reload).
+    fn apply_live(&mut self, cx: &mut Context<Self>) {
+        if let Ok(palette) = aspi_k_config::resolve_theme(&self.config) {
+            let _old = std::mem::replace(&mut self.palette, palette);
+            let palette = self.palette;
+            for tab in &mut self.tabs {
+                for pane in tab.panes.values_mut() {
+                    pane.refresh(&palette);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn step_theme(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let names: Vec<String> = aspi_k_themes::builtin()
+            .iter()
+            .map(|theme| theme.name.to_string())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let current = names
+            .iter()
+            .position(|name| *name == self.config.theme.name)
+            .unwrap_or(0) as isize;
+        let next = (current + delta).rem_euclid(names.len() as isize) as usize;
+        self.config.theme.name = names[next].clone();
+        self.apply_live(cx);
+    }
+
+    fn step_font(&mut self, delta: f32, cx: &mut Context<Self>) {
+        self.config.font.size = (self.config.font.size + delta).clamp(6.0, 72.0);
+        self.apply_live(cx);
+    }
+
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.config.theme.name.clone();
+        let font = self.config.font.size;
+        let profiles = aspi_k_config::profile_names(&self.config).join(", ");
+        let path = self.config_path.display().to_string();
+
+        let row = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .px_3()
+                .py_1()
+                .child(SharedString::from(label))
+                .child(
+                    div()
+                        .text_color(rgb(0x00c8_d3e0))
+                        .child(SharedString::from(value)),
+                )
+        };
+
+        div()
+            .id("settings-panel")
+            .absolute()
+            .top(px(56.0))
+            .right(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .min_w(px(320.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x0013_1a24))
+            .border_1()
+            .border_color(rgb(0x002a_3442))
+            .font_family(FONT)
+            .text_sm()
+            .child(div().px_3().py_1().text_color(rgb(DIM)).child("Settings"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Theme")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("theme-prev")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.step_theme(-1, cx)),
+                                    )
+                                    .child("◀"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x00c8_d3e0))
+                                    .child(SharedString::from(theme)),
+                            )
+                            .child(
+                                div()
+                                    .id("theme-next")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.step_theme(1, cx)),
+                                    )
+                                    .child("▶"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Font size")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("font-dec")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.step_font(-1.0, cx)),
+                                    )
+                                    .child("−"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x00c8_d3e0))
+                                    .child(SharedString::from(format!("{font:.0}"))),
+                            )
+                            .child(
+                                div()
+                                    .id("font-inc")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.step_font(1.0, cx)),
+                                    )
+                                    .child("+"),
+                            ),
+                    ),
+            )
+            .child(row("Profiles", profiles))
+            .child(row("Config", path))
+            .child(
+                div()
+                    .id("settings-close")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .mt_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.settings_open = false;
+                        cx.notify();
+                    }))
+                    .child("Done"),
+            )
+    }
+
     fn render_picker(&mut self, selected: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let names = aspi_k_config::profile_names(&self.config);
         let rows: Vec<_> = names
@@ -1106,6 +1291,12 @@ impl TerminalApp {
                 "escape" => self.close_picker(cx),
                 _ => {}
             }
+            return;
+        }
+
+        if self.settings_open && event.keystroke.key == "escape" {
+            self.settings_open = false;
+            cx.notify();
             return;
         }
 
@@ -1549,6 +1740,24 @@ impl Render for TerminalApp {
                             .child(self.render_strip(cx))
                             .child(
                                 div()
+                                    .id("window-settings")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .mr(px(4.0))
+                                    .rounded(px(4.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)).text_color(rgb(0x00ff_ffff)))
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.settings_open = !this.settings_open;
+                                        cx.notify();
+                                    }))
+                                    .child("⚙"),
+                            )
+                            .child(
+                                div()
                                     .id("window-close")
                                     .flex()
                                     .items_center()
@@ -1569,6 +1778,9 @@ impl Render for TerminalApp {
                         self.render_tree(&tree, cx)
                     }),
             )
+            .when(self.settings_open, |shell| {
+                shell.child(self.render_settings(cx))
+            })
             .when_some(self.menu, |shell, (pane, selected, x, y)| {
                 let rows: Vec<_> = MENU_ITEMS
                     .iter()
