@@ -1484,7 +1484,7 @@ impl Render for TerminalApp {
                     .when(client, |div| div.p(shadow).rounded(px(8.0)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, _cx| {
+                        cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
                             let size = window.window_bounds().get_bounds().size;
                             if let Some(edge) =
                                 aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
