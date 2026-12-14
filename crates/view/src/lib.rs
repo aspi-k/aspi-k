@@ -693,7 +693,11 @@ impl Element for TerminalView {
                     window,
                     cx,
                 );
-                x = runs_before + shaped.width();
+                // Advance by the run's *grid* width, not the shaped width of the
+                // trimmed text: trimming trailing spaces (see `ink_len` above) makes
+                // the shaped width shorter, which shifted every following run left
+                // by those cells while the cursor stayed on its grid column.
+                x = runs_before + cell_w * run.cols as f32;
             }
         }
 
