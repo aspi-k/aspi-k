@@ -457,6 +457,17 @@ impl TerminalView {
         self
     }
 
+    /// Families to shape for glyphs missing from the primary family, in order.
+    #[must_use]
+    pub fn font_fallbacks(mut self, fallbacks: Vec<String>) -> Self {
+        self.font.fallbacks = if fallbacks.is_empty() {
+            None
+        } else {
+            Some(gpui::FontFallbacks::from_fonts(fallbacks))
+        };
+        self
+    }
+
     /// Share a layout watcher so the owner learns the grid size the element got.
     #[must_use]
     pub fn on_layout(mut self, watcher: LayoutWatcher) -> Self {

@@ -974,6 +974,7 @@ impl TerminalApp {
                     .with_cache(cache)
                     .show_cursor(cursor_on)
                     .font_family(self.config.font.family.clone())
+                    .font_fallbacks(self.config.font.fallbacks.clone())
                     .font_size(px(self.config.font.size * self.zoom))
                     .highlights(highlights),
             )
