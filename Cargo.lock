@@ -286,11 +286,23 @@ name = "aspi-k"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "aspi-k-config",
  "aspi-k-pty",
+ "aspi-k-themes",
  "aspi-k-view",
  "aspi-k-vt",
  "gpui",
  "gpui_platform",
+]
+
+[[package]]
+name = "aspi-k-config"
+version = "0.0.0"
+dependencies = [
+ "aspi-k-themes",
+ "aspi-k-vt",
+ "serde",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -299,6 +311,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "portable-pty",
+]
+
+[[package]]
+name = "aspi-k-themes"
+version = "0.0.0"
+dependencies = [
+ "aspi-k-vt",
 ]
 
 [[package]]

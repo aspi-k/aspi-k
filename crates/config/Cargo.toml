@@ -1,0 +1,18 @@
+[package]
+name = "aspi-k-config"
+description = "User configuration for aspi-k: schema, defaults, file discovery."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+aspi-k-themes.workspace = true
+aspi-k-vt.workspace = true
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

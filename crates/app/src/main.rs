@@ -26,6 +26,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use aspi_k_config::Config;
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
 use aspi_k_vt::{MouseReporting, Palette, Snapshot, Terminal};
@@ -50,9 +51,6 @@ const FONT: &str = "DejaVu Sans Mono";
 
 /// How often we drain pty channels. One frame at 120 Hz is 8.3 ms.
 const POLL_INTERVAL: Duration = Duration::from_millis(8);
-
-/// Scrollback retained by each emulator, in lines.
-const SCROLLBACK: usize = 10_000;
 
 /// Width of the client-side decoration shadow inset, in pixels.
 const SHADOW_INSET: f32 = 8.0;
@@ -122,12 +120,16 @@ struct Tab {
 }
 
 impl Tab {
-    fn spawn(palette: &Palette) -> Self {
-        let shell = default_shell();
+    fn spawn(palette: &Palette, config: &Config) -> Self {
+        let shell = config
+            .shell
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(default_shell);
         let shell_name = shell.display().to_string();
-        let config = PtyConfig::new(shell_name.clone());
+        let pty_config = PtyConfig::new(shell_name.clone());
 
-        let (pty, rx) = match Pty::spawn(&config) {
+        let (pty, rx) = match Pty::spawn(&pty_config) {
             Ok(mut pty) => match pty.spawn_reader() {
                 Ok(rx) => (Some(pty), rx),
                 Err(err) => {
@@ -143,7 +145,7 @@ impl Tab {
             }
         };
 
-        let term = Terminal::new(COLS, ROWS, SCROLLBACK);
+        let term = Terminal::new(COLS, ROWS, config.scrollback);
         let snapshot = Arc::new(term.snapshot(palette));
 
         let display_title = display_title(shell_name.rsplit('/').next().unwrap_or(&shell_name));
@@ -342,12 +344,29 @@ struct TerminalApp {
     /// drag (invariant I8).
     should_move: bool,
     typed: u64,
+    /// Loaded configuration, and what it was loaded from.
+    config: Config,
+    config_path: std::path::PathBuf,
+    config_mtime: Option<std::time::SystemTime>,
+    last_config_check: Instant,
 }
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
-        let palette = Palette::one_dark();
-        let tab = Tab::spawn(&palette);
+        let config_path = aspi_k_config::default_path();
+        let config = match aspi_k_config::load(&config_path) {
+            Ok(config) => config,
+            Err(err) => {
+                eprintln!("aspi-k: config error, using defaults: {err}");
+                Config::default()
+            }
+        };
+        let palette = aspi_k_config::resolve_theme(&config).unwrap_or_else(|err| {
+            eprintln!("aspi-k: theme error, using one-dark: {err}");
+            Palette::one_dark()
+        });
+        let config_mtime = aspi_k_config::modified(&config_path);
+        let tab = Tab::spawn(&palette, &config);
 
         let app = Self {
             tabs: vec![tab],
@@ -356,6 +375,10 @@ impl TerminalApp {
             focus: cx.focus_handle(),
             should_move: false,
             typed: 0,
+            config,
+            config_path,
+            config_mtime,
+            last_config_check: Instant::now(),
         };
 
         Self::spawn_poll_task(cx);
@@ -393,6 +416,7 @@ impl TerminalApp {
                         changed |= tab.sync_grid(&palette);
                         changed |= tab.blink();
                     }
+                    changed |= app.reload_config_if_changed(cx);
                     if changed {
                         cx.notify();
                     }
@@ -419,10 +443,49 @@ impl TerminalApp {
         .detach();
     }
 
+    /// Re-read the config when its modification time changes, about once a second.
+    fn reload_config_if_changed(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.last_config_check.elapsed() < Duration::from_millis(1000) {
+            return false;
+        }
+        self.last_config_check = Instant::now();
+        let mtime = aspi_k_config::modified(&self.config_path);
+        if mtime == self.config_mtime {
+            return false;
+        }
+        self.config_mtime = mtime;
+
+        match aspi_k_config::load(&self.config_path) {
+            Ok(config) => {
+                let palette = match aspi_k_config::resolve_theme(&config) {
+                    Ok(palette) => palette,
+                    Err(err) => {
+                        eprintln!("aspi-k: theme error, keeping the current palette: {err}");
+                        self.palette
+                    }
+                };
+                self.palette = palette;
+                self.config = config;
+                let palette = self.palette;
+                for tab in &mut self.tabs {
+                    tab.refresh(&palette);
+                }
+                if stats_enabled() {
+                    eprintln!("aspi-k: config reloaded");
+                }
+                cx.notify();
+                true
+            }
+            Err(err) => {
+                eprintln!("aspi-k: config error, keeping previous settings: {err}");
+                false
+            }
+        }
+    }
+
     /// Open a new tab next to the current one and focus it.
     fn open_tab(&mut self, cx: &mut Context<Self>) {
-        let palette = self.palette;
-        let tab = Tab::spawn(&palette);
+        let tab = Tab::spawn(&self.palette, &self.config);
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         if stats_enabled() {
@@ -875,7 +938,9 @@ impl Render for TerminalApp {
                                 TerminalView::new(active.snapshot.clone(), self.palette)
                                     .on_layout(active.layout.clone())
                                     .with_cache(active.cache.clone())
-                                    .show_cursor(active.cursor_on),
+                                    .show_cursor(active.cursor_on)
+                                    .font_family(self.config.font.family.clone())
+                                    .font_size(px(self.config.font.size)),
                             )
                     }),
             )
