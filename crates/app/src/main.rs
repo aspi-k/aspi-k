@@ -774,21 +774,23 @@ impl TerminalApp {
                     }
                 }),
             )
-            .child(
-                canvas(|_bounds, _window, _cx| {}, {
-                    let focus = self.focus.clone();
-                    let entity = cx.entity();
-                    move |bounds, _state, window, cx| {
-                        window.handle_input(
-                            &focus,
-                            ElementInputHandler::new(bounds, entity.clone()),
-                            cx,
-                        );
-                    }
-                })
-                .absolute()
-                .size_full(),
-            )
+            .when(focused, |pane| {
+                pane.child(
+                    canvas(|_bounds, _window, _cx| {}, {
+                        let focus = self.focus.clone();
+                        let entity = cx.entity();
+                        move |bounds, _state, window, cx| {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, entity.clone()),
+                                cx,
+                            );
+                        }
+                    })
+                    .absolute()
+                    .size_full(),
+                )
+            })
             .child(
                 TerminalView::new(snapshot, self.palette)
                     .on_layout(layout)
@@ -1298,6 +1300,19 @@ impl TerminalApp {
             }
         }
 
+        // Printable text arrives twice if we send it here as well: once as a key
+        // event (this path) and once through the IME / input handler. The input
+        // handler owns text; this path owns control keys.
+        if !modifiers.control
+            && !modifiers.alt
+            && event
+                .keystroke
+                .key_char
+                .as_ref()
+                .is_some_and(|c| c.chars().count() == 1 && !c.chars().next().unwrap().is_control())
+        {
+            return;
+        }
         let Some(bytes) = Self::encode_key(&event.keystroke) else {
             return;
         };
