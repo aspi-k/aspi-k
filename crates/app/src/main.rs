@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
-use aspi_k_vt::{Palette, Snapshot, Terminal};
+use aspi_k_vt::{MouseReporting, Palette, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, FocusHandle, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, ResizeEdge, SharedString, Window,
@@ -97,6 +97,9 @@ struct TerminalApp {
     shell: String,
     /// Keyboard focus. Without a focused handle the window receives no key events.
     focus: FocusHandle,
+    /// Cursor blink phase, toggled on a timer.
+    cursor_on: bool,
+    last_blink: std::time::Instant,
     /// Armed by a titlebar press, consumed by the first mouse move to start a window
     /// drag. `start_window_move()` has to be called mid-grab, from a move event —
     /// the same thing gpui-component's titlebar does.
@@ -142,6 +145,8 @@ impl TerminalApp {
             exit: None,
             shell: shell_name,
             focus: cx.focus_handle(),
+            cursor_on: true,
+            last_blink: std::time::Instant::now(),
             should_move: false,
             typed: 0,
         };
@@ -158,10 +163,11 @@ impl TerminalApp {
                 cx.background_executor().timer(POLL_INTERVAL).await;
                 ticks += 1;
 
-                // One update per tick: drain, then act on any geometry change.
+                // One update per tick: drain, act on any geometry change, blink.
                 let outcome = this.update(cx, |app, cx| {
                     let alive = app.drain(cx);
                     app.sync_grid(cx);
+                    app.blink(cx);
                     alive
                 });
                 match outcome {
@@ -255,6 +261,47 @@ impl TerminalApp {
             eprintln!("aspi-k: pty resize failed: {err:#}");
         }
         self.refresh(cx);
+    }
+
+    /// Toggle the cursor blink phase every ~530 ms.
+    fn blink(&mut self, cx: &mut Context<Self>) {
+        if self.last_blink.elapsed() >= std::time::Duration::from_millis(530) {
+            self.last_blink = std::time::Instant::now();
+            self.cursor_on = !self.cursor_on;
+            cx.notify();
+        }
+    }
+
+    /// Send a mouse event to the application if it asked for mouse reporting.
+    ///
+    /// Returns `true` when the event was consumed, so the caller skips selection
+    /// and scrolling — that is how a program like `htop` takes over the mouse.
+    fn report_mouse(&mut self, row: usize, col: usize, button: u8, press: bool) -> bool {
+        if self.term.mouse_reporting() == MouseReporting::Off {
+            return false;
+        }
+        let sgr = self.term.sgr_mouse();
+        let seq = if sgr {
+            // SGR (1006): CSI < Cb ; Cx ; Cy M/m, 1-based.
+            let final_byte = if press { 'M' } else { 'm' };
+            format!("\x1b[<{button};{};{}{final_byte}", col + 1, row + 1)
+        } else {
+            // Legacy X10: CSI M Cb Cx Cy, each +32.
+            let cb = if press { button } else { 3 } + 32;
+            format!(
+                "\x1b[M{}{}{}",
+                char::from_u32(u32::from(cb)).unwrap_or('\u{7f}'),
+                char::from_u32(32 + (col + 1).min(223) as u32).unwrap_or('\u{7f}'),
+                char::from_u32(32 + (row + 1).min(223) as u32).unwrap_or('\u{7f}')
+            )
+        };
+        if stats_enabled() {
+            eprintln!("aspi-k mouse: {seq:?}");
+        }
+        if let Some(pty) = self.pty.as_mut() {
+            let _ = pty.write(seq.as_bytes());
+        }
+        true
     }
 
     /// The grid cell under a window-space point.
@@ -366,10 +413,14 @@ impl TerminalApp {
                     return;
                 }
                 "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                        && let Some(pty) = self.pty.as_mut()
-                    {
-                        let _ = pty.write(text.as_bytes());
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        // Wrapped when the application enabled bracketed paste
+                        // (CSI ?2004h), so a multi-line paste is not executed line
+                        // by line.
+                        let prepared = self.term.prepare_paste(&text);
+                        if let Some(pty) = self.pty.as_mut() {
+                            let _ = pty.write(prepared.as_bytes());
+                        }
                     }
                     return;
                 }
@@ -525,6 +576,9 @@ impl Render for TerminalApp {
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                             if let Some((row, col)) = this.cell_at(event.position) {
+                                if this.report_mouse(row, col, 0, true) {
+                                    return;
+                                }
                                 this.term.selection_start(row, col);
                                 this.refresh(cx);
                             }
@@ -536,11 +590,24 @@ impl Render for TerminalApp {
                                 return;
                             }
                             if let Some((row, col)) = this.cell_at(event.position) {
+                                if this.term.mouse_reporting() != MouseReporting::Off {
+                                    // 32 = drag with button 1 held.
+                                    this.report_mouse(row, col, 32, true);
+                                    return;
+                                }
                                 this.term.selection_update(row, col);
                                 this.refresh(cx);
                             }
                         },
                     ))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, _window, _cx| {
+                            if let Some((row, col)) = this.cell_at(event.position) {
+                                this.report_mouse(row, col, 0, false);
+                            }
+                        }),
+                    )
                     .on_scroll(cx.listener(
                         |this, event: &gpui::ScrollEvent, _window, cx| {
                             let lines = match event.delta {
@@ -550,6 +617,13 @@ impl Render for TerminalApp {
                                     (f32::from(point.y) / 18.0).round() as i32
                                 }
                             };
+                            if this.term.mouse_reporting() != MouseReporting::Off {
+                                let button = if lines > 0 { 64 } else { 65 };
+                                if let Some((row, col)) = this.cell_at(event.position) {
+                                    this.report_mouse(row, col, button, true);
+                                }
+                                return;
+                            }
                             if lines != 0 {
                                 this.term.scroll(lines);
                                 if stats_enabled() {
@@ -565,7 +639,8 @@ impl Render for TerminalApp {
                     .child(
                         TerminalView::new(self.snapshot.clone(), self.palette)
                             .on_layout(self.layout.clone())
-                            .with_cache(self.cache.clone()),
+                            .with_cache(self.cache.clone())
+                            .show_cursor(self.cursor_on),
                     ),
             ),
             )
