@@ -89,6 +89,9 @@ pub struct Font {
     pub family: String,
     /// Point size in logical pixels.
     pub size: f32,
+    /// Families shaped for glyphs the primary family lacks (emoji, symbols,
+    /// powerline, CJK...). Tried in order.
+    pub fallbacks: Vec<String>,
 }
 
 impl Default for Font {
@@ -96,6 +99,11 @@ impl Default for Font {
         Self {
             family: "DejaVu Sans Mono".to_string(),
             size: 14.0,
+            fallbacks: vec![
+                "Noto Color Emoji".to_string(),
+                "Symbols Nerd Font".to_string(),
+                "DejaVu Sans".to_string(),
+            ],
         }
     }
 }
