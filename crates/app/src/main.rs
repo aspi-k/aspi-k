@@ -120,8 +120,8 @@ struct Tab {
 }
 
 impl Tab {
-    fn spawn(palette: &Palette, config: &Config) -> Self {
-        let (_, profile) = aspi_k_config::active_profile(config);
+    fn spawn(palette: &Palette, config: &Config, profile_name: Option<&str>) -> Self {
+        let profile = aspi_k_config::profile_named(config, profile_name);
         let shell = profile
             .shell
             .as_ref()
@@ -360,6 +360,8 @@ struct TerminalApp {
     config_path: std::path::PathBuf,
     config_mtime: Option<std::time::SystemTime>,
     last_config_check: Instant,
+    /// Index into `profile_names` while the picker overlay is open.
+    picker: Option<usize>,
 }
 
 impl TerminalApp {
@@ -377,7 +379,7 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let tab = Tab::spawn(&palette, &config);
+        let tab = Tab::spawn(&palette, &config, None);
 
         let app = Self {
             tabs: vec![tab],
@@ -390,6 +392,7 @@ impl TerminalApp {
             config_path,
             config_mtime,
             last_config_check: Instant::now(),
+            picker: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -494,9 +497,119 @@ impl TerminalApp {
         }
     }
 
+    /// The profile picker overlay: a centred list of profiles with one highlighted.
+    fn render_picker(&mut self, selected: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let names = aspi_k_config::profile_names(&self.config);
+        let rows: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let shell = aspi_k_config::profile_named(&self.config, Some(name))
+                    .shell
+                    .unwrap_or_else(|| "default".to_string());
+                div()
+                    .id(SharedString::from(format!("picker-{index}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if index == selected {
+                        0x0031_3d4f
+                    } else {
+                        TAB_IDLE
+                    }))
+                    .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        this.picker = Some(index);
+                        this.confirm_picker(cx);
+                    }))
+                    .child(SharedString::from(name.clone()))
+                    .child(SharedString::from(shell))
+            })
+            .collect();
+
+        div()
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .min_w(px(280.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x0013_1a24))
+            .border_1()
+            .border_color(rgb(0x002a_3442))
+            .font_family(FONT)
+            .text_sm()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(DIM))
+                    .child("Open a tab with profile"),
+            )
+            .children(rows)
+    }
+
+    /// Open the profile picker, or a tab straight away when there is nothing to pick.
+    fn open_picker(&mut self, cx: &mut Context<Self>) {
+        if self.config.profiles.is_empty() {
+            self.open_tab(cx);
+            return;
+        }
+        self.picker = Some(0);
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k picker: open with {} profiles",
+                aspi_k_config::profile_names(&self.config).len()
+            );
+        }
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        self.picker = None;
+        cx.notify();
+    }
+
+    /// Open a tab with the profile selected in the picker.
+    fn confirm_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.picker else {
+            return;
+        };
+        let names = aspi_k_config::profile_names(&self.config);
+        let name = names.get(index).cloned();
+        self.picker = None;
+        if stats_enabled() {
+            eprintln!("aspi-k picker: chosen {name:?}");
+        }
+        self.open_tab_with_profile(name.as_deref(), cx);
+    }
+
+    /// Open a new tab next to the current one and focus it.
+    fn open_tab_with_profile(&mut self, profile: Option<&str>, cx: &mut Context<Self>) {
+        let tab = Tab::spawn(&self.palette, &self.config, profile);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k tabs: open -> {} tabs, active {}",
+                self.tabs.len(),
+                self.active
+            );
+        }
+        cx.notify();
+    }
+
     /// Open a new tab next to the current one and focus it.
     fn open_tab(&mut self, cx: &mut Context<Self>) {
-        let tab = Tab::spawn(&self.palette, &self.config);
+        let tab = Tab::spawn(&self.palette, &self.config, None);
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         if stats_enabled() {
@@ -562,6 +675,30 @@ impl TerminalApp {
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
+
+        // While the picker is open it owns the keyboard.
+        if let Some(selected) = self.picker {
+            let count = aspi_k_config::profile_names(&self.config).len().max(1);
+            match event.keystroke.key.as_str() {
+                "up" => {
+                    self.picker = Some((selected + count - 1) % count);
+                    cx.notify();
+                }
+                "down" => {
+                    self.picker = Some((selected + 1) % count);
+                    cx.notify();
+                }
+                "enter" => self.confirm_picker(cx),
+                "escape" => self.close_picker(cx),
+                _ => {}
+            }
+            return;
+        }
+
+        if modifiers.control && modifiers.shift && event.keystroke.key == "p" {
+            self.open_picker(cx);
+            return;
+        }
 
         // Tab management chords.
         if modifiers.control && modifiers.shift {
@@ -965,6 +1102,9 @@ impl Render for TerminalApp {
                             )
                     }),
             )
+            .when_some(self.picker, |shell, selected| {
+                shell.child(self.render_picker(selected, cx))
+            })
             .child(zone(
                 ResizeEdge::Top,
                 px(0.0),

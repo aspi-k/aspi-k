@@ -199,6 +199,30 @@ pub fn active_profile(config: &Config) -> (String, Profile) {
     )
 }
 
+/// Look up a profile by name, falling back to `active_profile` when `None` or
+/// unknown.
+#[must_use]
+pub fn profile_named(config: &Config, name: Option<&str>) -> Profile {
+    if let Some(name) = name
+        && let Some(profile) = config.profiles.get(name)
+    {
+        return profile.clone();
+    }
+    active_profile(config).1
+}
+
+/// Names offered by the picker: `default` first, then the configured profiles.
+#[must_use]
+pub fn profile_names(config: &Config) -> Vec<String> {
+    let mut names = vec!["default".to_string()];
+    for name in config.profiles.keys() {
+        if name != "default" {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
 /// Resolve the configured theme: base palette by name (falling back to one-dark),
 /// then hex overrides on top.
 ///
@@ -323,6 +347,26 @@ mod tests {
     fn profile_typos_are_rejected() {
         let err = parse("[profiles.x]\nshel = \"/bin/sh\"\n").unwrap_err();
         assert!(err.contains("shel"), "{err}");
+    }
+
+    #[test]
+    fn profile_names_put_default_first() {
+        let cfg =
+            parse("[profiles.work]\nshell = \"/bin/zsh\"\n[profiles.mail]\nshell = \"/bin/sh\"\n")
+                .unwrap();
+        let names = profile_names(&cfg);
+        assert_eq!(names[0], "default");
+        assert!(names.contains(&"work".to_string()));
+        assert!(names.contains(&"mail".to_string()));
+    }
+
+    #[test]
+    fn profile_named_falls_back_when_unknown() {
+        let cfg = parse("shell = \"/bin/dash\"\n").unwrap();
+        assert_eq!(
+            profile_named(&cfg, Some("nope")).shell.as_deref(),
+            Some("/bin/dash")
+        );
     }
 
     #[test]
