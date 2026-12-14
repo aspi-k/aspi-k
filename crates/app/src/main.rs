@@ -343,6 +343,23 @@ impl Pane {
 }
 
 /// State of the incremental search box.
+/// Command palette state: query text and highlighted row.
+struct PaletteState {
+    query: String,
+    selected: usize,
+}
+
+/// One command palette entry.
+#[derive(Clone)]
+enum Command {
+    Tab(usize),
+    Profile(Option<String>),
+    Split(split::Direction),
+    ClosePane,
+    Theme(String),
+    Settings,
+}
+
 struct SearchState {
     query: String,
     matches: Vec<SearchMatch>,
@@ -459,6 +476,7 @@ struct TerminalApp {
     /// Open pane context menu: (pane id, selected item, screen x, screen y).
     menu: Option<(usize, usize, f32, f32)>,
     settings_open: bool,
+    commands: Option<PaletteState>,
 }
 
 /// Items in the pane context menu, in order.
@@ -497,6 +515,7 @@ impl TerminalApp {
             zoom: 1.0,
             menu: None,
             settings_open: false,
+            commands: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -805,6 +824,149 @@ impl TerminalApp {
     }
 
     /// The profile picker overlay: a centred list of profiles with one highlighted.
+    /// Every entry the command palette can run, in a stable order.
+    fn command_items(&self) -> Vec<(String, Command)> {
+        let mut items = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            items.push((
+                format!("Tab {}: {}", index + 1, tab.focused().title()),
+                Command::Tab(index),
+            ));
+        }
+        for name in aspi_k_config::profile_names(&self.config) {
+            items.push((format!("New tab: {name}"), Command::Profile(Some(name))));
+        }
+        items.push((
+            "Split right".to_string(),
+            Command::Split(split::Direction::Horizontal),
+        ));
+        items.push((
+            "Split down".to_string(),
+            Command::Split(split::Direction::Vertical),
+        ));
+        items.push(("Close pane".to_string(), Command::ClosePane));
+        for theme in aspi_k_themes::builtin() {
+            items.push((
+                format!("Theme: {}", theme.name),
+                Command::Theme(theme.name.to_string()),
+            ));
+        }
+        items.push(("Open settings".to_string(), Command::Settings));
+        items
+    }
+
+    /// Subsequence match: every query character appears in order in the label.
+    fn matching_commands(&self, query: &str) -> Vec<(String, Command)> {
+        let query = query.to_lowercase();
+        self.command_items()
+            .into_iter()
+            .filter(|(label, _)| {
+                let lower = label.to_lowercase();
+                let mut chars = lower.chars();
+                query.chars().all(|needle| chars.any(|c| c == needle))
+            })
+            .collect()
+    }
+
+    fn run_command(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.commands.take() else {
+            return;
+        };
+        let matches = self.matching_commands(&state.query);
+        let Some((label, command)) = matches.get(state.selected).cloned() else {
+            cx.notify();
+            return;
+        };
+        if stats_enabled() {
+            eprintln!("aspi-k palette: run {label:?}");
+        }
+        match command {
+            Command::Tab(index) => self.switch_tab(index, cx),
+            Command::Profile(name) => self.open_tab_with_profile(name.as_deref(), cx),
+            Command::Split(direction) => {
+                let palette = self.palette;
+                let config = self.config.clone();
+                self.active_tab_mut().split(&palette, &config, direction);
+                cx.notify();
+            }
+            Command::ClosePane => {
+                if self.active_tab_mut().close_focused() {
+                    cx.notify();
+                } else {
+                    let active = self.active;
+                    self.close_tab(active, cx);
+                }
+            }
+            Command::Theme(name) => {
+                self.config.theme.name = name;
+                self.persist_config();
+                self.apply_live(cx);
+            }
+            Command::Settings => {
+                self.settings_open = true;
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_commands(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (query, selected) = match &self.commands {
+            Some(state) => (state.query.clone(), state.selected),
+            None => (String::new(), 0),
+        };
+        let matches = self.matching_commands(&query);
+        let rows: Vec<_> = matches
+            .iter()
+            .enumerate()
+            .map(|(index, (label, _))| {
+                div()
+                    .id(SharedString::from(format!("command-{index}")))
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if index == selected {
+                        0x0031_3d4f
+                    } else {
+                        TAB_IDLE
+                    }))
+                    .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                        if let Some(state) = &mut this.commands {
+                            state.selected = index;
+                        }
+                        this.run_command(cx);
+                    }))
+                    .child(SharedString::from(label.clone()))
+            })
+            .collect();
+
+        div()
+            .id("command-palette")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(360.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x0013_1a24))
+            .border_1()
+            .border_color(rgb(0x002a_3442))
+            .font_family(FONT)
+            .text_sm()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00ff_ffff))
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .children(rows)
+    }
+
     /// Rebuild the palette and hand it to every pane (same path as hot reload).
     fn apply_live(&mut self, cx: &mut Context<Self>) {
         if let Ok(palette) = aspi_k_config::resolve_theme(&self.config) {
@@ -1257,6 +1419,64 @@ impl TerminalApp {
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
 
+        // The command palette owns the keyboard while open.
+        if self.commands.is_some() {
+            let key = event.keystroke.key.as_str();
+            let count = self
+                .commands
+                .as_ref()
+                .map(|state| self.matching_commands(&state.query).len())
+                .unwrap_or(0)
+                .max(1);
+            match key {
+                "escape" => {
+                    self.commands = None;
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    if let Some(state) = &mut self.commands {
+                        state.selected = (state.selected + count - 1) % count;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "down" => {
+                    if let Some(state) = &mut self.commands {
+                        state.selected = (state.selected + 1) % count;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.run_command(cx);
+                    return;
+                }
+                "backspace" => {
+                    if let Some(state) = &mut self.commands {
+                        state.query.pop();
+                        state.selected = 0;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = event
+                .keystroke
+                .key_char
+                .as_ref()
+                .filter(|c| c.chars().count() == 1 && !c.chars().next().unwrap().is_control())
+            {
+                if let Some(state) = &mut self.commands {
+                    state.query.push_str(ch);
+                    state.selected = 0;
+                }
+                cx.notify();
+            }
+            return;
+        }
+
         // The pane context menu owns the keyboard while open.
         if let Some((pane, selected, _, _)) = self.menu {
             match event.keystroke.key.as_str() {
@@ -1330,6 +1550,14 @@ impl TerminalApp {
                 }
                 _ => {}
             }
+        }
+        if modifiers.control && modifiers.shift && event.keystroke.key == "space" {
+            self.commands = Some(PaletteState {
+                query: String::new(),
+                selected: 0,
+            });
+            cx.notify();
+            return;
         }
         if modifiers.control && modifiers.shift && event.keystroke.key == "p" {
             self.open_picker(cx);
@@ -1799,6 +2027,9 @@ impl Render for TerminalApp {
                         self.render_tree(&tree, cx)
                     }),
             )
+            .when(self.commands.is_some(), |shell| {
+                shell.child(self.render_commands(cx))
+            })
             .when(self.settings_open, |shell| {
                 shell.child(self.render_settings(cx))
             })
