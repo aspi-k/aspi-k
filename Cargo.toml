@@ -22,11 +22,12 @@ gpui_platform = "0.3"
 
 # First-party crates. `version` is required alongside `path`, or cargo-deny flags
 # these as wildcard dependencies.
+# Added back as each one starts being consumed. An entry here that no crate uses
+# produces an `unused_workspace_dependencies` warning on every build.
 aspi-k-pty = { path = "crates/pty", version = "0.0.0" }
-aspi-k-vt = { path = "crates/vt", version = "0.0.0" }
-aspi-k-view = { path = "crates/view", version = "0.0.0" }
 # Shared third-party versions live here so crates never drift.
-#   avt = { git = "...", rev = "<SHA>" }   # pinned rev once M1 starts
+alacritty_terminal = "0.26"
+unicode-width = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

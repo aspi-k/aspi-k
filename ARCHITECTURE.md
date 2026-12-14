@@ -68,7 +68,7 @@ not as "later".
 
 | Need | Crate | Why this one |
 |---|---|---|
-| VT parser + grid | `avt` | Zed's fork of `alacritty_terminal`; matches our UI integration. Fallback: `wezterm-term` if we need reflow or graphics |
+| VT parser + grid | `alacritty_terminal` 0.26 | The engine behind Alacritty and Zed. Upstream, from crates.io, pinned by `Cargo.lock`. Zed uses a *fork* of it (`zed-industries/alacritty`); we stay upstream until we need a patch. |
 | PTY | `portable-pty` | One API for Unix pty and Windows ConPTY; same as WezTerm |
 | UI | `gpui` + `gpui_platform` (0.3, crates.io) | GPU paint, text system, window/event loop. `gpui_platform` supplies the per-OS `application()` entry point |
 | Widgets (maybe) | `gpui-component` | Tabs, dock/splits, inputs. Evaluated at M2 |
@@ -158,7 +158,7 @@ Architectural decisions only. Format: decision, alternative rejected, why.
 | D2 | `gpui` from **crates.io 0.3**, exact version pinned by `Cargo.lock` | Git rev of `zed-industries/zed` | GPUI was extracted into its own published crate; a Zed commit no longer contains it. Registry + lockfile gives the same reproducibility with a far smaller fetch |
 | D3 | GPUI confined to `app`/`ui`/`view` | GPUI everywhere | Keeps the emulator headless-testable (§3 R1) |
 | D4 | `vt` is UI-free: bytes in, grid out | Rendering inside the emulator | Only way to fuzz and snapshot-test the hardest component |
-| D5 | `avt` for the parser initially | Hand-rolled, `wezterm-term` | Closest to our integration; `wezterm-term` is the fallback |
+| D5 | `alacritty_terminal` 0.26 from crates.io | `avt`, hand-rolled, `wezterm-term` | The crate named `avt` on crates.io is **asciinema's** virtual terminal — an unrelated project. Zed's VT code is a *fork* of `alacritty_terminal` (`zed-industries/alacritty`), not a published crate. Upstream 0.26 is license-clean and lockfile-pinned; switch to the fork only if a feature is missing |
 | D6 | `portable-pty` | `nix::pty` + manual ConPTY | One API for Unix and Windows, battle-tested |
 | D7 | Shell out to system `ssh` first; `russh` later | `russh` from day one | Weeks saved; native only needed for SFTP UI and tunnels |
 | D8 | Rust pinned to `1.100.1`, `Cargo.lock` committed | Follow `stable`, don't commit the lockfile | Local/CI parity; this is a binary, not a library |
