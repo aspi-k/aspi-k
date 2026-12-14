@@ -26,11 +26,11 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
-use aspi_k_view::{LayoutWatcher, TerminalView};
+use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
 use aspi_k_vt::{Palette, Snapshot, Terminal};
 use gpui::{
-    App, Bounds, Context, Render, SharedString, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, Render, SharedString, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -80,8 +80,15 @@ struct TerminalApp {
     palette: Palette,
     /// Grid size as actually laid out, published by the element (see C6).
     layout: LayoutWatcher,
+    /// Shaped rows, shared across frames. Elements are rebuilt every frame, so the
+    /// cache must live here or it would never hit.
+    cache: ShapedCache,
     exit: Option<Exit>,
     shell: String,
+    /// Keyboard focus. Without a focused handle the window receives no key events.
+    focus: FocusHandle,
+    /// Modifier-only keystrokes and other noise are ignored before they reach the pty.
+    typed: u64,
 }
 
 impl TerminalApp {
@@ -117,8 +124,11 @@ impl TerminalApp {
             snapshot,
             palette,
             layout: LayoutWatcher::new(),
+            cache: ShapedCache::new(),
             exit: None,
             shell: shell_name,
+            focus: cx.focus_handle(),
+            typed: 0,
         };
 
         Self::spawn_poll_task(cx);
@@ -238,6 +248,93 @@ impl TerminalApp {
         cx.notify();
     }
 
+    /// Translate a keystroke into the bytes a terminal expects.
+    ///
+    /// This is deliberately a small, explicit mapping rather than a keymap file:
+    /// M1 needs "I can type into it", and the full keymap with configurable
+    /// bindings and the kitty protocol is M3 work. Anything unmapped is dropped
+    /// rather than guessed at.
+    #[must_use]
+    pub fn encode_key(keystroke: &gpui::Keystroke) -> Option<Vec<u8>> {
+        let ctrl = keystroke.modifiers.control;
+        let alt = keystroke.modifiers.alt;
+
+        let seq = match keystroke.key.as_str() {
+            "enter" => "\r".to_string(),
+            "tab" => "\t".to_string(),
+            "backspace" => "\x7f".to_string(),
+            "escape" => "\x1b".to_string(),
+            "up" => "\x1b[A".to_string(),
+            "down" => "\x1b[B".to_string(),
+            "right" => "\x1b[C".to_string(),
+            "left" => "\x1b[D".to_string(),
+            "home" => "\x1b[H".to_string(),
+            "end" => "\x1b[F".to_string(),
+            "pageup" => "\x1b[5~".to_string(),
+            "pagedown" => "\x1b[6~".to_string(),
+            "delete" => "\x1b[3~".to_string(),
+            // Ctrl+letter -> C0 control code (Ctrl+A = 0x01 ... Ctrl+Z = 0x1a).
+            _ if ctrl && keystroke.key.chars().count() == 1 => {
+                let ch = keystroke.key.chars().next()?;
+                let lower = ch.to_ascii_lowercase();
+                if lower.is_ascii_lowercase() {
+                    let code = (lower as u8) - b'a' + 1;
+                    return Some(vec![code]);
+                }
+                return None;
+            }
+            // Alt/Option acts as the ESC prefix (xterm's metaSendsEscape).
+            _ => {
+                // The OS sets `key_char` for printable keys; `Keystroke::parse`
+                // does not, so fall back to a single-character `key`.
+                let owned;
+                let ch = match &keystroke.key_char {
+                    Some(c) => c,
+                    None => {
+                        let mut chars = keystroke.key.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) => {
+                                owned = c.to_string();
+                                &owned
+                            }
+                            _ => return None,
+                        }
+                    }
+                };
+                let mut bytes = Vec::with_capacity(5);
+                if alt {
+                    bytes.push(0x1b);
+                }
+                // Real events carry the shifted form in `key_char`; when they do not
+                // (or the key came from `Keystroke::parse`), apply ASCII shift
+                // ourselves so `shift-a` is not silently lowercased.
+                if keystroke.modifiers.shift
+                    && ch.len() == 1
+                    && ch.chars().all(|c| c.is_ascii_alphabetic())
+                {
+                    bytes.extend_from_slice(ch.to_ascii_uppercase().as_bytes());
+                } else {
+                    bytes.extend_from_slice(ch.as_bytes());
+                }
+                return Some(bytes);
+            }
+        };
+        Some(seq.into_bytes())
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(bytes) = Self::encode_key(&event.keystroke) else {
+            return;
+        };
+        if let Some(pty) = self.pty.as_mut()
+            && let Err(err) = pty.write(&bytes)
+        {
+            eprintln!("aspi-k: write to pty failed: {err}");
+        }
+        self.typed += 1;
+        let _ = cx;
+    }
+
     fn status(&self) -> String {
         match (&self.exit, self.pty.as_ref()) {
             (Some(exit), _) if exit.success() => format!("{} · exited 0", self.shell),
@@ -255,12 +352,16 @@ impl TerminalApp {
 }
 
 impl Render for TerminalApp {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(BG))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.on_key(event, cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -278,7 +379,8 @@ impl Render for TerminalApp {
                 // The grid fills the remaining space and paints itself.
                 div().flex().flex_col().flex_1().overflow_hidden().child(
                     TerminalView::new(self.snapshot.clone(), self.palette)
-                        .on_layout(self.layout.clone()),
+                        .on_layout(self.layout.clone())
+                        .with_cache(self.cache.clone()),
                 ),
             )
     }
@@ -316,7 +418,11 @@ fn main() {
         // silent. A terminal that fails to start must say why on stderr.
         cx.spawn(async move |cx| match opening.await {
             Ok(handle) => {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                let _ = handle.update(cx, |view, window, cx| {
+                    window.activate_window();
+                    let focus = view.focus.clone();
+                    window.focus(&focus, cx);
+                });
             }
             Err(err) => {
                 eprintln!("aspi-k: could not open a window: {err:#}");
@@ -330,4 +436,55 @@ fn main() {
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Keystroke;
+
+    fn bytes(spec: &'static str) -> Option<Vec<u8>> {
+        TerminalApp::encode_key(&Keystroke::parse(spec).expect("valid keystroke"))
+    }
+
+    #[test]
+    fn printable_characters_pass_through() {
+        assert_eq!(bytes("a").as_deref(), Some(b"a".as_slice()));
+        assert_eq!(bytes("shift-a").as_deref(), Some(b"A".as_slice()));
+    }
+
+    #[test]
+    fn enter_sends_carriage_return_not_newline() {
+        // A terminal's Enter is CR. Sending LF instead makes shells double-space.
+        assert_eq!(bytes("enter").as_deref(), Some(b"\r".as_slice()));
+    }
+
+    #[test]
+    fn backspace_sends_del() {
+        assert_eq!(bytes("backspace").as_deref(), Some([0x7f].as_slice()));
+    }
+
+    #[test]
+    fn escape_and_arrows_are_csi_sequences() {
+        assert_eq!(bytes("escape").as_deref(), Some([0x1b].as_slice()));
+        assert_eq!(bytes("up").as_deref(), Some(b"\x1b[A".as_slice()));
+        assert_eq!(bytes("left").as_deref(), Some(b"\x1b[D".as_slice()));
+    }
+
+    #[test]
+    fn ctrl_letters_become_control_codes() {
+        assert_eq!(bytes("ctrl-c").as_deref(), Some([0x03].as_slice()));
+        assert_eq!(bytes("ctrl-d").as_deref(), Some([0x04].as_slice()));
+        assert_eq!(bytes("ctrl-a").as_deref(), Some([0x01].as_slice()));
+    }
+
+    #[test]
+    fn alt_prefixes_escape() {
+        assert_eq!(bytes("alt-b").as_deref(), Some(b"\x1bb".as_slice()));
+    }
+
+    #[test]
+    fn tab_sends_tab() {
+        assert_eq!(bytes("tab").as_deref(), Some(b"\t".as_slice()));
+    }
 }
