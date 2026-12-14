@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/app", "crates/pty", "crates/view", "crates/vt"]
+members = ["crates/app", "crates/config", "crates/pty", "crates/themes", "crates/view", "crates/vt"]
 
 [workspace.package]
 version = "0.0.0"
@@ -13,6 +13,8 @@ authors = ["Gaurav Singh <hello@aspi-k.com>"]
 
 [workspace.dependencies]
 anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 portable-pty = "0.9"
 
 # UI. GPUI was extracted from the Zed monorepo into its own published crate in 2026;
@@ -29,6 +31,8 @@ gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 # produces an `unused_workspace_dependencies` warning on every build.
 aspi-k-pty = { path = "crates/pty", version = "0.0.0" }
 aspi-k-view = { path = "crates/view", version = "0.0.0" }
+aspi-k-themes = { path = "crates/themes", version = "0.0.0" }
+aspi-k-config = { path = "crates/config", version = "0.0.0" }
 aspi-k-vt = { path = "crates/vt", version = "0.0.0" }
 # Shared third-party versions live here so crates never drift.
 alacritty_terminal = "0.26"

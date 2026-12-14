@@ -1,0 +1,15 @@
+[package]
+name = "aspi-k-themes"
+description = "Colour schemes for aspi-k: built-ins, hex parsing, overrides."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+aspi-k-vt.workspace = true
+
+[lints]
+workspace = true
