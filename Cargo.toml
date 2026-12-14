@@ -18,7 +18,10 @@ portable-pty = "0.9"
 # UI. GPUI was extracted from the Zed monorepo into its own published crate in 2026;
 # we take it from crates.io and let Cargo.lock pin the exact build (rule R4).
 gpui = "0.3"
-gpui_platform = "0.3"
+# The platform backends are OPT-IN features, not defaults. Without them the app
+# compiles, links, starts, and runs an empty event loop forever: no window, no
+# error, no warning. This cost an afternoon.
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
 
 # First-party crates. `version` is required alongside `path`, or cargo-deny flags
 # these as wildcard dependencies.

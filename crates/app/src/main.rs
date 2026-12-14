@@ -199,14 +199,32 @@ impl Render for TerminalApp {
 fn main() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
             |_, cx| cx.new(TerminalApp::new),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        );
+
+        // Not `detach_and_log_err`: that routes through the `log` crate, and we
+        // install no logger, so a failure to open a window would be completely
+        // silent while the process sits in the event loop forever. A terminal that
+        // fails to start must say why on stderr.
+        cx.spawn(async move |cx| match opening.await {
+            Ok(handle) => {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+            Err(err) => {
+                eprintln!("aspi-k: could not open a window: {err:#}");
+                eprintln!(
+                    "aspi-k: session is {}/{}; if you are on Wayland, try\
+                     \n         WAYLAND_DISPLAY= DISPLAY=:0 aspi-k   (X11/XWayland)",
+                    std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "?".into()),
+                    std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "?".into()),
+                );
+            }
+        })
+        .detach();
     });
 }
