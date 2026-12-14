@@ -33,9 +33,9 @@ use std::sync::Arc;
 
 use aspi_k_vt::{Palette, Rgb, Snapshot, Style as CellStyle};
 use gpui::{
-    App, Bounds, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, Pixels, ResizeEdge, Style,
-    TextAlign, TextRun, Window, fill, point, px, relative, size,
+    App, Bounds, CursorStyle, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
+    Pixels, ResizeEdge, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 
 /// Font size in logical pixels. M3 makes this configurable.
@@ -47,6 +47,17 @@ const LINE_HEIGHT_RATIO: f32 = 1.32;
 
 /// Cells in the shaping probe used to measure one cell's advance.
 const PROBE_CELLS: usize = 32;
+
+/// The cursor that advertises a resize direction.
+fn cursor_for(edge: Option<ResizeEdge>) -> CursorStyle {
+    match edge {
+        Some(ResizeEdge::Top | ResizeEdge::Bottom) => CursorStyle::ResizeUpDown,
+        Some(ResizeEdge::Left | ResizeEdge::Right) => CursorStyle::ResizeLeftRight,
+        Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
+        Some(ResizeEdge::TopRight | ResizeEdge::BottomLeft) => CursorStyle::ResizeUpRightDownLeft,
+        None => CursorStyle::IBeam,
+    }
+}
 
 /// Width of the invisible resize border, in logical pixels.
 pub const RESIZE_MARGIN: f32 = 8.0;
@@ -222,7 +233,16 @@ impl ShapedCache {
 /// layout runs, and layout runs *after* `render()`. So the element writes the grid
 /// size here and the owner picks it up on its next tick.
 #[derive(Debug, Clone, Default)]
-pub struct LayoutWatcher(Arc<std::sync::Mutex<Option<(usize, usize)>>>);
+pub struct LayoutWatcher(Arc<std::sync::Mutex<WatcherState>>);
+
+#[derive(Debug, Default)]
+struct WatcherState {
+    /// Grid size waiting to be picked up by the owner.
+    pending: Option<(usize, usize)>,
+    /// Last value published, so an unchanged layout is not republished forever
+    /// (the owner clears `pending` on every read).
+    last: Option<(usize, usize)>,
+}
 
 impl LayoutWatcher {
     #[must_use]
@@ -233,12 +253,16 @@ impl LayoutWatcher {
     /// Take the latest grid size, clearing it. `None` when nothing changed.
     #[must_use]
     pub fn take(&self) -> Option<(usize, usize)> {
-        self.0.lock().ok().and_then(|mut g| g.take())
+        self.0.lock().ok().and_then(|mut g| g.pending.take())
     }
 
     fn publish(&self, grid: (usize, usize), cell: (f32, f32), bounds: (f32, f32)) {
         if let Ok(mut guard) = self.0.lock() {
-            guard.replace(grid);
+            if guard.last == Some(grid) {
+                return; // unchanged layout: nothing for the owner to do
+            }
+            guard.last = Some(grid);
+            guard.pending = Some(grid);
             if std::env::var_os("ASPI_DUMP").is_some() {
                 eprintln!(
                     "aspi-k dump: grid {}x{} | cell {:.3}x{:.3} | bounds {:.1}x{:.1} | \
@@ -434,7 +458,7 @@ impl TerminalView {
 
 impl Element for TerminalView {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -471,11 +495,13 @@ impl Element for TerminalView {
         _cx: &mut App,
     ) -> Self::PrepaintState {
         let (cols, rows, (cell_w, line_h)) = self.grid_size(window, bounds);
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.layout.publish(
             (cols, rows),
             (f32::from(cell_w), f32::from(line_h)),
             (f32::from(bounds.size.width), f32::from(bounds.size.height)),
         );
+        hitbox
     }
 
     fn paint(
@@ -484,7 +510,7 @@ impl Element for TerminalView {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -599,6 +625,13 @@ impl Element for TerminalView {
             }
         }
 
+        // Show a resize cursor over the border so the grab area is discoverable.
+        // `set_cursor_style` is paint-only (it panics when called during event
+        // dispatch), so it is driven from the pointer's current position each frame.
+        let pointer = window.mouse_position();
+        let cursor = cursor_for(edge_at(pointer, window.bounds().size, RESIZE_MARGIN));
+        window.set_cursor_style(cursor, prepaint);
+
         // Window chrome. `on_mouse_event` only takes effect when registered during
         // paint and is cleared every frame, so this runs per frame rather than in
         // `render`. It is a *window-level* hook on purpose: element hit-testing puts
@@ -610,7 +643,18 @@ impl Element for TerminalView {
                 return;
             }
             let size = window.bounds().size;
-            if let Some(edge) = edge_at(event.position, size, RESIZE_MARGIN) {
+            let edge = edge_at(event.position, size, RESIZE_MARGIN);
+            if std::env::var_os("ASPI_STATS").is_some() {
+                eprintln!(
+                    "aspi-k chrome: press at ({:.1},{:.1}) window ({:.1},{:.1}) scale {:.2} -> edge {edge:?}",
+                    f32::from(event.position.x),
+                    f32::from(event.position.y),
+                    f32::from(size.width),
+                    f32::from(size.height),
+                    window.scale_factor(),
+                );
+            }
+            if let Some(edge) = edge {
                 if std::env::var_os("ASPI_STATS").is_some() {
                     eprintln!("aspi-k chrome: resize from {edge:?}");
                 }

@@ -217,9 +217,6 @@ impl TerminalApp {
         let Some((cols, rows)) = self.layout.take() else {
             return;
         };
-        if stats_enabled() {
-            eprintln!("aspi-k sync_grid: saw {cols}x{rows}");
-        }
         let cols = cols.clamp(1, usize::from(u16::MAX)) as u16;
         let rows = rows.clamp(1, usize::from(u16::MAX)) as u16;
         if usize::from(cols) == self.term.cols() && usize::from(rows) == self.term.rows() {
@@ -232,6 +229,9 @@ impl TerminalApp {
                 self.term.cols(),
                 self.term.rows()
             );
+        }
+        if stats_enabled() {
+            eprintln!("aspi-k: applying resize to {cols}x{rows}");
         }
         self.term.resize(cols, rows);
         if let Some(pty) = self.pty.as_ref()
