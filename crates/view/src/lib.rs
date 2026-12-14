@@ -74,9 +74,11 @@ impl LayoutWatcher {
     }
 }
 
-/// Paint-path counters, printed every [`STATS_EVERY`] frames when `ASPI_STATS=1`.
+/// Paint-path counters and geometry, printed every [`STATS_EVERY`] frames when
+/// `ASPI_STATS=1`.
 ///
-/// This exists because the M1 go/no-go decision is a measurement, not an opinion.
+/// This exists because the M1 go/no-go decision is a measurement, not an opinion —
+/// and because a geometry bug is invisible without the numbers.
 #[derive(Debug, Default)]
 pub struct PaintStats {
     pub frames: u64,
@@ -86,6 +88,12 @@ pub struct PaintStats {
     pub shape_ns: u64,
     /// Nanoseconds spent in `paint()` overall.
     pub paint_ns: u64,
+    pub cols: usize,
+    pub rows: usize,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub bounds_w: f32,
+    pub bounds_h: f32,
 }
 
 impl PaintStats {
@@ -100,6 +108,17 @@ impl PaintStats {
             self.shape_ns as f64 / f / 1e6,
             self.runs as f64 / f,
             self.cells as f64 / f,
+        );
+        eprintln!(
+            "aspi-k geometry: grid {}x{} | cell {:.2}x{:.2} | bounds {:.0}x{:.0} | grid covers {:.0}x{:.0}",
+            self.cols,
+            self.rows,
+            self.cell_w,
+            self.cell_h,
+            self.bounds_w,
+            self.bounds_h,
+            self.cell_w * self.cols as f32,
+            self.cell_h * self.rows as f32,
         );
     }
 }
@@ -160,17 +179,43 @@ impl TerminalView {
         self
     }
 
-    /// Cell size in pixels, derived from the font's advance for a representative
-    /// glyph. This is the single source of truth for grid geometry.
+    /// Cell size in pixels.
+    ///
+    /// Measured by **shaping** a probe string and dividing, rather than by asking
+    /// the text system for a single glyph's advance. Those two numbers can disagree
+    /// (different rounding, different code path), and when they do every glyph is
+    /// still drawn at the shaped advance while every run is *positioned* at the
+    /// other one — which shows up as text spreading apart across a row. Deriving
+    /// both from the same shaper makes that class of bug impossible.
+    ///
+    /// Costs one shape per call; called once per `prepaint`, not per cell.
     fn cell_size(&self, window: &Window) -> (Pixels, Pixels) {
-        let font_id = window.text_system().resolve_font(&self.font);
-        // 'M' is the conventional advance probe: it exists in every monospace face
-        // and its advance equals the cell width.
-        let width = window
+        const PROBE: &str = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"; // 32 cells
+        let run = TextRun {
+            len: PROBE.len(),
+            font: self.font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let line = window
             .text_system()
-            .advance(font_id, self.font_size, 'M')
-            .map_or(px(DEFAULT_FONT_SIZE * 0.6), |s| s.width);
+            .shape_line(PROBE.into(), self.font_size, &[run], None);
+        let width = px(f32::from(line.width()) / 32.0);
         (width, px(f32::from(self.font_size) * LINE_HEIGHT_RATIO))
+    }
+
+    /// Number of grid cells that fit in `bounds`.
+    fn grid_size(&self, window: &Window, bounds: Bounds<Pixels>) -> (usize, usize) {
+        let (cell_w, line_h) = self.cell_size(window);
+        let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
+            .floor()
+            .max(1.0) as usize;
+        let rows = (f32::from(bounds.size.height) / f32::from(line_h))
+            .floor()
+            .max(1.0) as usize;
+        (cols, rows)
     }
 
     /// The font for one run, with bold/italic applied.
@@ -232,13 +277,7 @@ impl Element for TerminalView {
     ) -> Self::PrepaintState {
         // Layout is the only place we know the real pixel size, so derive the grid
         // size here and publish it for the owner to act on.
-        let (cell_w, line_h) = self.cell_size(window);
-        let cols = (f32::from(bounds.size.width) / f32::from(cell_w))
-            .floor()
-            .max(1.0) as usize;
-        let rows = (f32::from(bounds.size.height) / f32::from(line_h))
-            .floor()
-            .max(1.0) as usize;
+        let (cols, rows) = self.grid_size(window, bounds);
         self.layout.publish((cols, rows));
     }
 
@@ -362,7 +401,20 @@ impl Element for TerminalView {
             stats.cells += cells;
             stats.shape_ns += shape_ns;
             stats.paint_ns += paint_start.elapsed().as_nanos() as u64;
-            if stats.frames >= STATS_EVERY {
+            stats.cols = cols;
+            stats.rows = rows;
+            stats.cell_w = f32::from(cell_w);
+            stats.cell_h = f32::from(line_h);
+            stats.bounds_w = f32::from(bounds.size.width);
+            stats.bounds_h = f32::from(bounds.size.height);
+            // `ASPI_STATS=n` sets the reporting interval; `ASPI_STATS=1` prints every
+            // frame, which is what you want when you need geometry on the first paint.
+            let interval = std::env::var("ASPI_STATS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(STATS_EVERY);
+            if stats.frames >= interval {
                 stats.report();
                 *stats = PaintStats::default();
             }

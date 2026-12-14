@@ -136,6 +136,7 @@ These have all bitten someone already. Do not "clean them up".
 | I3 | **Ignore zero-sized resizes.** | `TIOCSWINSZ 0x0` wedges full-screen apps like `vim` and `htop`. |
 | I4 | **`vt` holds no I/O and no threads.** | Snapshot tests and fuzzing become impossible. See R2. |
 | I5 | **Pasted text and typed text take the same path** through bracketed-paste handling. | Shell injection when an app has requested bracketed paste but we ignore it. |
+| I7 | **Never drain the pty channel until empty.** Bound the batch per tick. | A firehose producer (`yes`, `cat bigfile`, a build log) refills faster than you consume, so `drain()` never returns: no resize, no snapshot, no frame — the window freezes while the CPU burns. Bound it and the pty's own buffer provides back-pressure. |
 | I6 | **`gpui_platform` needs the `wayland` and `x11` features explicitly.** | They are opt-in, not default. Without them the binary builds, starts, and runs an empty event loop forever — no window, no error, no warning. If the window never appears, check this first. |
 
 ## 7. Testing

@@ -2,22 +2,28 @@
 
 //! aspi-k — a GPU-accelerated terminal emulator built on GPUI.
 //!
-//! # Milestone M0
+//! Milestone M1: a real GPUI window, a real shell on a real pty, the pty's bytes
+//! interpreted by `aspi-k-vt`, and the resulting grid painted by `aspi-k-view`.
+//! See `ROADMAP.md` and `ARCHITECTURE.md`.
 //!
-//! This is deliberately the smallest thing that proves the whole stack works
-//! end to end: a real GPUI window, a real shell on a real pty, and the shell's bytes
-//! painted by the GPU. See `ROADMAP.md`.
+//! # Threading and repaint model
 //!
-//! It renders raw pty output as monospace text with no grid, no colors, and no
-//! input handling. All three arrive at M1 with `aspi-k-vt` and a real
-//! `Element` implementation (`ARCHITECTURE.md` §5).
+//! The pty reader runs on its own thread and pushes chunks into an `mpsc` channel.
+//! A single task on the app's background executor ticks every [`POLL_INTERVAL`],
+//! drains whatever arrived, and calls `cx.notify()` **at most once per tick** —
+//! never once per byte (invariant I2). With no output there is no work and no
+//! repaint, so an idle terminal costs nothing.
+//!
+//! # Diagnostics
+//!
+//! - `ASPI_STATS=1` — per-frame paint/shaping cost and grid geometry
+//! - `ASPI_FONTS=1` — fonts GPUI can actually see
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
-
-use std::sync::Arc;
 
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, TerminalView};
@@ -43,10 +49,24 @@ const POLL_INTERVAL: Duration = Duration::from_millis(8);
 /// Scrollback retained by the emulator, in lines.
 const SCROLLBACK: usize = 10_000;
 
-/// Initial grid size. C6 (window resize -> pty resize) replaces this with a real
-/// measurement of the window's client area.
+/// Upper bound on how much pty output one tick will consume.
+///
+/// `drain` must never loop until the channel is empty: a firehose producer
+/// (`yes`, `cat bigfile`, a build log) refills faster than we can consume, so an
+/// unbounded loop never returns — no resize, no snapshot rebuild, no paint, and the
+/// window looks frozen while the process burns CPU. Bounding the batch guarantees a
+/// frame between batches, which is also what turns back-pressure into the pty
+/// blocking the child instead of freezing the UI.
+const MAX_CHUNKS_PER_TICK: usize = 64;
+const MAX_BYTES_PER_TICK: usize = 256 * 1024;
+
+/// Grid size used for the very first frame, before layout has been measured.
 const COLS: u16 = 100;
 const ROWS: u16 = 30;
+
+fn stats_enabled() -> bool {
+    std::env::var_os("ASPI_STATS").is_some()
+}
 
 struct TerminalApp {
     /// `None` once the child exits; kept so the window survives the shell.
@@ -58,7 +78,7 @@ struct TerminalApp {
     /// (`ARCHITECTURE.md` rule R5).
     snapshot: Arc<Snapshot>,
     palette: Palette,
-    /// Grid size as actually laid out, published by the element (C6).
+    /// Grid size as actually laid out, published by the element (see C6).
     layout: LayoutWatcher,
     exit: Option<Exit>,
     shell: String,
@@ -75,8 +95,6 @@ impl TerminalApp {
                 Ok(rx) => (Some(pty), rx),
                 Err(err) => {
                     eprintln!("aspi-k: could not start pty reader: {err:#}");
-                    // A disconnected receiver keeps the UI alive and shows the
-                    // failure instead of panicking out of `render`.
                     let (_tx, rx) = std::sync::mpsc::channel();
                     (Some(pty), rx)
                 }
@@ -88,22 +106,11 @@ impl TerminalApp {
             }
         };
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
-                let alive = this.update(cx, |app, cx| app.drain(cx)).unwrap_or(false);
-                if !alive {
-                    break;
-                }
-            }
-        })
-        .detach();
-
         let term = Terminal::new(COLS, ROWS, SCROLLBACK);
         let palette = Palette::one_dark();
         let snapshot = Arc::new(term.snapshot(&palette));
 
-        Self {
+        let app = Self {
             pty,
             rx,
             term,
@@ -112,31 +119,76 @@ impl TerminalApp {
             layout: LayoutWatcher::new(),
             exit: None,
             shell: shell_name,
-        }
+        };
+
+        Self::spawn_poll_task(cx);
+        app
+    }
+
+    /// One task drives everything: drain, resize, repaint.
+    fn spawn_poll_task(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut ticks: u64 = 0;
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                ticks += 1;
+
+                // One update per tick: drain, then act on any geometry change.
+                let outcome = this.update(cx, |app, cx| {
+                    let alive = app.drain(cx);
+                    app.sync_grid(cx);
+                    alive
+                });
+                match outcome {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        if stats_enabled() {
+                            eprintln!("aspi-k: session ended after {ticks} ticks");
+                        }
+                        break;
+                    }
+                    Err(_) => {
+                        if stats_enabled() {
+                            eprintln!("aspi-k: entity gone after {ticks} ticks");
+                        }
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     /// Pull everything currently buffered out of the pty channel.
     ///
-    /// Returns `false` once the session is over and the UI can stop polling.
+    /// Returns `false` once the session is over and the poll task can stop.
     fn drain(&mut self, cx: &mut Context<Self>) -> bool {
         let mut got_data = false;
+        let mut chunks = 0_usize;
+        let mut bytes = 0_usize;
+
         loop {
             match self.rx.try_recv() {
                 Ok(chunk) => {
-                    // Every byte goes through the VT parser, so we render a grid
-                    // rather than a grepped byte stream (rule R2).
+                    bytes += chunk.len();
+                    chunks += 1;
                     self.term.feed(&chunk);
                     got_data = true;
+
+                    // Bounded batch: leave the rest for the next tick so a frame can
+                    // be painted in between. See MAX_CHUNKS_PER_TICK.
+                    if chunks >= MAX_CHUNKS_PER_TICK || bytes >= MAX_BYTES_PER_TICK {
+                        break;
+                    }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     if self.exit.is_none() {
                         self.exit = self.pty.as_mut().and_then(|p| p.try_wait().ok().flatten());
-                        got_data = true;
                     }
                     self.pty = None;
                     if got_data {
-                        cx.notify();
+                        self.refresh(cx);
                     }
                     return false;
                 }
@@ -144,10 +196,46 @@ impl TerminalApp {
         }
 
         if got_data {
-            self.snapshot = Arc::new(self.term.snapshot(&self.palette));
-            cx.notify();
+            self.refresh(cx);
         }
         true
+    }
+
+    /// Apply a grid size published by the view element: resize the emulator *and*
+    /// the pty, so full-screen programs get the right `SIGWINCH`.
+    fn sync_grid(&mut self, cx: &mut Context<Self>) {
+        let Some((cols, rows)) = self.layout.take() else {
+            return;
+        };
+        if stats_enabled() {
+            eprintln!("aspi-k sync_grid: saw {cols}x{rows}");
+        }
+        let cols = cols.clamp(1, usize::from(u16::MAX)) as u16;
+        let rows = rows.clamp(1, usize::from(u16::MAX)) as u16;
+        if usize::from(cols) == self.term.cols() && usize::from(rows) == self.term.rows() {
+            return;
+        }
+
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k: resize {}x{} -> {cols}x{rows}",
+                self.term.cols(),
+                self.term.rows()
+            );
+        }
+        self.term.resize(cols, rows);
+        if let Some(pty) = self.pty.as_ref()
+            && let Err(err) = pty.resize(cols, rows)
+        {
+            eprintln!("aspi-k: pty resize failed: {err:#}");
+        }
+        self.refresh(cx);
+    }
+
+    /// Rebuild the snapshot and ask for a frame.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.snapshot = Arc::new(self.term.snapshot(&self.palette));
+        cx.notify();
     }
 
     fn status(&self) -> String {
@@ -187,8 +275,8 @@ impl Render for TerminalApp {
                     .child(SharedString::from(self.status())),
             )
             .child(
-                // The grid. It fills the remaining space and paints itself.
-                div().flex().flex_1().overflow_hidden().child(
+                // The grid fills the remaining space and paints itself.
+                div().flex().flex_col().flex_1().overflow_hidden().child(
                     TerminalView::new(self.snapshot.clone(), self.palette)
                         .on_layout(self.layout.clone()),
                 ),
@@ -198,6 +286,22 @@ impl Render for TerminalApp {
 
 fn main() {
     application().run(|cx: &mut App| {
+        // `ASPI_FONTS=1` dumps what GPUI can actually see. A terminal that silently
+        // falls back to a proportional font is unreadable in a way that looks like a
+        // geometry bug, so make it inspectable.
+        if std::env::var_os("ASPI_FONTS").is_some() {
+            let mut names = cx.text_system().all_font_names();
+            names.sort();
+            eprintln!("aspi-k: {} fonts visible to GPUI", names.len());
+            for name in names
+                .iter()
+                .filter(|n| n.to_lowercase().contains("mono"))
+                .take(20)
+            {
+                eprintln!("  {name}");
+            }
+        }
+
         let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
@@ -209,8 +313,7 @@ fn main() {
 
         // Not `detach_and_log_err`: that routes through the `log` crate, and we
         // install no logger, so a failure to open a window would be completely
-        // silent while the process sits in the event loop forever. A terminal that
-        // fails to start must say why on stderr.
+        // silent. A terminal that fails to start must say why on stderr.
         cx.spawn(async move |cx| match opening.await {
             Ok(handle) => {
                 let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -218,8 +321,8 @@ fn main() {
             Err(err) => {
                 eprintln!("aspi-k: could not open a window: {err:#}");
                 eprintln!(
-                    "aspi-k: session is {}/{}; if you are on Wayland, try\
-                     \n         WAYLAND_DISPLAY= DISPLAY=:0 aspi-k   (X11/XWayland)",
+                    "aspi-k: session is {} / {}; if you are on Wayland, try\n        \
+                     WAYLAND_DISPLAY= DISPLAY=:0 aspi-k   (X11/XWayland)",
                     std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "?".into()),
                     std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "?".into()),
                 );
