@@ -2030,6 +2030,7 @@ impl TerminalApp {
             .map(|index| {
                 let is_active = index == self.active;
                 let title = self.tabs[index].title();
+                let exit = self.tabs[index].focused().term.last_exit_code();
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
                     .flex()
@@ -2063,6 +2064,17 @@ impl TerminalApp {
                             .whitespace_nowrap()
                             .child(SharedString::from(title)),
                     )
+                    .when(exit.is_some_and(|code| code != 0), |tab| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(rgb(0x005c_2626))
+                                .text_color(rgb(0x00ff_b0b0))
+                                .child(SharedString::from(format!("✗{}", exit.unwrap_or(0)))),
+                        )
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-close-{index}")))
