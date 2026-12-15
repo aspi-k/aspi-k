@@ -236,6 +236,9 @@ pub struct GridGeometry {
     pub cell_h: f32,
     pub cols: usize,
     pub rows: usize,
+    /// Size of the element bounds in pixels.
+    pub width: f32,
+    pub height: f32,
 }
 
 impl GridGeometry {
@@ -308,6 +311,8 @@ impl LayoutWatcher {
                 cell_h: cell.1,
                 cols: grid.0,
                 rows: grid.1,
+                width: bounds.0,
+                height: bounds.1,
             });
             if guard.last == Some(grid) {
                 return; // unchanged layout: nothing for the owner to do
@@ -851,6 +856,37 @@ impl Element for TerminalView {
                 }
                 CursorShape::Hidden => {}
             }
+        }
+
+        // Scrollbar: a thin track with a thumb sized by history / visible rows.
+        if self.snapshot.history_size > 0 {
+            let w = 6.0_f32;
+            let left = f32::from(bounds.origin.x) + f32::from(bounds.size.width) - w;
+            let top = f32::from(bounds.origin.y);
+            let height = f32::from(bounds.size.height);
+            let mut track = to_hsla(self.palette.foreground);
+            track.a = 0.12;
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(px(left), px(top)),
+                    size: size(px(w), px(height)),
+                },
+                track,
+            ));
+            let total = (self.snapshot.rows + self.snapshot.history_size) as f32;
+            let thumb_h = (height * self.snapshot.rows as f32 / total).max(16.0);
+            let travel = (height - thumb_h).max(0.0);
+            let frac = (self.snapshot.history_size - self.snapshot.display_offset) as f32
+                / self.snapshot.history_size as f32;
+            let mut thumb = to_hsla(self.palette.foreground);
+            thumb.a = 0.45;
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(px(left), px(top + travel * frac)),
+                    size: size(px(w), px(thumb_h)),
+                },
+                thumb,
+            ));
         }
 
         if std::env::var_os("ASPI_STATS").is_some()
