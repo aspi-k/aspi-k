@@ -529,7 +529,8 @@ impl Terminal {
         })
     }
 
-    /// Grid lines where a shell marked a prompt start (OSC 133;A).
+    /// Anchor lines where a shell marked a prompt start (OSC 133;A); resolve with
+    /// [`Terminal::jump_to_prompt`] or rebase by current history size.
     #[must_use]
     pub fn prompt_lines(&self) -> &[i32] {
         &self.prompts
@@ -929,6 +930,36 @@ impl Terminal {
         if delta != 0 {
             self.term.scroll_display(Scroll::Delta(delta));
         }
+    }
+
+    /// Scroll to the previous (or next) shell prompt marked with OSC 133;A,
+    /// relative to the top of the viewport. Returns true if it moved.
+    pub fn jump_to_prompt(&mut self, forward: bool) -> bool {
+        let history = self.term.history_size() as i32;
+        let rows = self.rows as i32;
+        let top = -(self.display_offset() as i32);
+        let mut lines: Vec<i32> = self
+            .prompts
+            .iter()
+            .map(|anchor| anchor - history)
+            .filter(|line| *line >= -history && *line < rows)
+            .collect();
+        if forward {
+            lines.retain(|line| *line > top);
+            lines.sort_unstable();
+            if let Some(&target) = lines.first() {
+                self.scroll_to_line(target);
+                return true;
+            }
+        } else {
+            lines.retain(|line| *line < top);
+            lines.sort_unstable();
+            if let Some(&target) = lines.last() {
+                self.scroll_to_line(target);
+                return true;
+            }
+        }
+        false
     }
 
     /// Visible matches for a set of search results, in viewport coordinates:
@@ -1469,5 +1500,24 @@ mod hyperlink_at_tests {
         // Scrolled up one line: everything moves down a row.
         t.scroll(1);
         assert_eq!(t.hyperlink_at(1, 0), Some("https://x"));
+    }
+}
+
+#[cfg(test)]
+mod prompt_jump_tests {
+    use super::*;
+
+    #[test]
+    fn jump_to_prompt_goes_back_and_forward_across_history() {
+        let mut t = Terminal::new(20, 2, 100);
+        t.feed(b"\x1b]133;A\x07$ one\r\n");
+        // Push the prompt into history.
+        t.feed(b"a\r\nb\r\nc\r\nd\r\n");
+        t.feed(b"\x1b]133;A\x07$ two");
+        assert_eq!(t.display_offset(), 0);
+        assert!(t.jump_to_prompt(false));
+        assert!(t.display_offset() > 0);
+        assert!(t.jump_to_prompt(true));
+        assert_eq!(t.display_offset(), 0);
     }
 }
