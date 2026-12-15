@@ -33,6 +33,9 @@ pub struct Config {
     /// Which profile new tabs use. `None` falls back to the `default` profile if it
     /// exists, then to the top-level `shell`.
     pub default_profile: Option<String>,
+    /// Key binding overrides: action name -> chord (`"ctrl-shift-t"`). An empty
+    /// chord unbinds the action. See [`default_keys`] for the actions and defaults.
+    pub keys: BTreeMap<String, String>,
 }
 
 impl Default for Config {
@@ -44,6 +47,7 @@ impl Default for Config {
             shell: None,
             profiles: BTreeMap::new(),
             default_profile: None,
+            keys: BTreeMap::new(),
         }
     }
 }
@@ -135,6 +139,53 @@ pub struct ThemeOverrides {
     pub selection: Option<String>,
     /// 16 `#rrggbb` strings, ANSI 0-15.
     pub ansi: Option<Vec<String>>,
+}
+
+/// Built-in key chords per action. `[keys]` entries override these.
+#[must_use]
+pub fn default_keys() -> BTreeMap<String, String> {
+    [
+        ("new_tab", "ctrl-shift-t"),
+        ("close_pane", "ctrl-shift-w"),
+        ("split_right", "ctrl-shift-d"),
+        ("split_down", "ctrl-shift-e"),
+        ("focus_left", "ctrl-shift-left"),
+        ("focus_right", "ctrl-shift-right"),
+        ("focus_up", "ctrl-shift-up"),
+        ("focus_down", "ctrl-shift-down"),
+        ("next_tab", "ctrl-tab"),
+        ("prev_tab", "ctrl-shift-tab"),
+        ("copy", "ctrl-shift-c"),
+        ("paste", "ctrl-shift-v"),
+        ("profile_picker", "ctrl-shift-p"),
+        ("search", "ctrl-shift-f"),
+        ("command_palette", "ctrl-shift-space"),
+        ("zoom_in", "ctrl-="),
+        ("zoom_out", "ctrl--"),
+        ("zoom_reset", "ctrl-0"),
+        ("prompt_up", "alt-shift-up"),
+        ("prompt_down", "alt-shift-down"),
+        ("settings", ""),
+    ]
+    .into_iter()
+    .map(|(action, chord)| (action.to_string(), chord.to_string()))
+    .collect()
+}
+
+/// Default chord per action, with `[keys]` overrides applied. An empty chord
+/// removes the action's binding.
+#[must_use]
+pub fn resolve_keys(config: &Config) -> BTreeMap<String, String> {
+    let mut keys = default_keys();
+    for (action, chord) in &config.keys {
+        let chord = chord.trim();
+        if chord.is_empty() {
+            keys.remove(action);
+        } else {
+            keys.insert(action.clone(), chord.to_string());
+        }
+    }
+    keys
 }
 
 /// Where the config file lives, honouring `XDG_CONFIG_HOME`.
@@ -510,5 +561,21 @@ mod save_tests {
         let parsed = parse(&text).expect("parse round-trip");
         assert_eq!(parsed, config);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    #[test]
+    fn keys_default_override_and_unbind() {
+        let mut config = Config::default();
+        config.keys.insert("new_tab".into(), "alt-n".into());
+        config.keys.insert("copy".into(), String::new());
+        let keys = resolve_keys(&config);
+        assert_eq!(keys.get("new_tab").map(String::as_str), Some("alt-n"));
+        assert!(!keys.contains_key("copy"));
+        assert_eq!(keys.get("search").map(String::as_str), Some("ctrl-shift-f"));
     }
 }
