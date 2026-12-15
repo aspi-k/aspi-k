@@ -199,8 +199,12 @@ impl Pane {
         }
     }
 
-    /// Where the shell is now: `/proc/<pid>/cwd` on Linux, else the spawn cwd.
+    /// Where the shell is now: OSC 7 report, then `/proc/<pid>/cwd` on Linux,
+    /// then the spawn cwd.
     fn current_cwd(&self) -> Option<String> {
+        if let Some(cwd) = self.term.cwd() {
+            return Some(cwd.to_string());
+        }
         #[cfg(target_os = "linux")]
         if let Some(pid) = self.pty.as_ref().and_then(Pty::pid)
             && let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd"))
@@ -2123,6 +2127,7 @@ impl TerminalApp {
                 let is_active = index == self.active;
                 let title = self.tabs[index].title();
                 let exit = self.tabs[index].focused().term.last_exit_code();
+                let progress = self.tabs[index].focused().term.progress();
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
                     .flex()
@@ -2165,6 +2170,29 @@ impl TerminalApp {
                                 .bg(rgb(0x005c_2626))
                                 .text_color(rgb(0x00ff_b0b0))
                                 .child(SharedString::from(format!("✗{}", exit.unwrap_or(0)))),
+                        )
+                    })
+                    .when_some(progress, |tab, progress| {
+                        let (text, bg) = match progress.state {
+                            1 => (
+                                format!("{}%", progress.value.unwrap_or(0)),
+                                0x001e_3a5f,
+                            ),
+                            2 => (
+                                format!("✗{}%", progress.value.unwrap_or(0)),
+                                0x005c_2626,
+                            ),
+                            3 => ("…".to_string(), 0x001e_3a5f),
+                            _ => ("⏸".to_string(), 0x003a_3446),
+                        };
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(rgb(bg))
+                                .text_color(rgb(0x00c8_d3e0))
+                                .child(SharedString::from(text)),
                         )
                     })
                     .child(

@@ -343,6 +343,16 @@ pub struct Terminal {
     links: Vec<Hyperlink>,
     prompts: Vec<i32>,
     last_exit: Option<i32>,
+    cwd: Option<String>,
+    progress: Option<Progress>,
+}
+
+/// OSC 9;4 terminal progress: `state` 1 = normal, 2 = error, 3 = indeterminate,
+/// 4 = paused; `value` is 0..=100 when the program sent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub state: u8,
+    pub value: Option<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +402,8 @@ impl Terminal {
             links: Vec::new(),
             prompts: Vec::new(),
             last_exit: None,
+            cwd: None,
+            progress: None,
         }
     }
 
@@ -497,6 +509,21 @@ impl Terminal {
             if !uri.is_empty() {
                 self.open_link = Some((uri.to_string(), cursor));
             }
+        } else if payload.starts_with("7;") {
+            if let Some(path) = decode_osc7(&payload) {
+                self.cwd = Some(path);
+            }
+        } else if let Some(rest) = payload.strip_prefix("9;4;") {
+            let mut parts = rest.split(';');
+            let state = parts.next().and_then(|v| v.trim().parse::<u8>().ok());
+            let value = parts.next().and_then(|v| v.trim().parse::<u8>().ok());
+            self.progress = match state {
+                Some(0) | None => None,
+                Some(state) => Some(Progress {
+                    state,
+                    value: value.map(|v| v.min(100)),
+                }),
+            };
         } else if let Some(rest) = payload.strip_prefix("133;") {
             if rest.starts_with('A') {
                 self.prompts.push(cursor.0);
@@ -584,6 +611,18 @@ impl Terminal {
     #[must_use]
     pub fn last_exit_code(&self) -> Option<i32> {
         self.last_exit
+    }
+
+    /// Working directory reported by the shell via OSC 7 (percent-decoded).
+    #[must_use]
+    pub fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
+    /// Latest OSC 9;4 progress report, cleared by `9;4;0`.
+    #[must_use]
+    pub fn progress(&self) -> Option<Progress> {
+        self.progress
     }
 
     /// Resize the grid. Content reflows; the scrollback is preserved.
@@ -1482,6 +1521,28 @@ mod tests {
     }
 }
 
+/// `file://host/path` -> percent-decoded `/path`.
+fn decode_osc7(payload: &str) -> Option<String> {
+    let rest = payload.strip_prefix("7;")?.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
 #[cfg(test)]
 mod osc_tests {
     use super::*;
@@ -1572,5 +1633,42 @@ mod prompt_jump_tests {
         assert!(t.display_offset() > 0);
         assert!(t.jump_to_prompt(true));
         assert_eq!(t.display_offset(), 0);
+    }
+}
+
+#[cfg(test)]
+mod osc7_osc94_tests {
+    use super::*;
+
+    #[test]
+    fn osc7_sets_percent_decoded_cwd() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]7;file://host/tmp/a%20b\x07");
+        assert_eq!(t.cwd(), Some("/tmp/a b"));
+        t.feed(b"\x1b]7;file:///\x07");
+        assert_eq!(t.cwd(), Some("/"));
+    }
+
+    #[test]
+    fn osc94_tracks_and_clears_progress() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]9;4;1;42\x07");
+        assert_eq!(
+            t.progress(),
+            Some(Progress {
+                state: 1,
+                value: Some(42)
+            })
+        );
+        t.feed(b"\x1b]9;4;3\x07");
+        assert_eq!(
+            t.progress(),
+            Some(Progress {
+                state: 3,
+                value: None
+            })
+        );
+        t.feed(b"\x1b]9;4;0\x07");
+        assert_eq!(t.progress(), None);
     }
 }
