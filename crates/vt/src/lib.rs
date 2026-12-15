@@ -286,6 +286,10 @@ pub struct Snapshot {
     pub cells: Vec<StyledCell>,
     /// OSC 8 hyperlink spans visible in the viewport.
     pub links: Vec<LinkSpan>,
+    /// Lines of scrollback above the viewport (0 = at the bottom).
+    pub display_offset: usize,
+    /// Total lines of scrollback available.
+    pub history_size: usize,
     pub cursor: Option<Cursor>,
 }
 
@@ -723,6 +727,8 @@ impl Terminal {
             selection: self.selection_bounds(),
             cells,
             links: self.visible_links(),
+            display_offset: self.term.grid().display_offset(),
+            history_size: self.term.history_size(),
             cursor: Some(Cursor {
                 row: self.cursor().0,
                 col: self.cursor().1,
@@ -792,6 +798,17 @@ impl Terminal {
     ///
     /// The emulator clamps to the available scrollback and to the bottom, so callers
     /// can pass raw wheel deltas.
+    /// Scroll so `offset` lines of history sit above the viewport (0 = bottom).
+    pub fn scroll_to_offset(&mut self, offset: usize) {
+        let history = self.term.history_size() as i32;
+        let target = (offset as i32).clamp(0, history);
+        let current = self.term.grid().display_offset() as i32;
+        let delta = target - current;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
     }
@@ -1670,5 +1687,24 @@ mod osc7_osc94_tests {
         );
         t.feed(b"\x1b]9;4;0\x07");
         assert_eq!(t.progress(), None);
+    }
+}
+
+#[cfg(test)]
+mod scrollbar_tests {
+    use super::*;
+
+    #[test]
+    fn scroll_to_offset_clamps_to_history() {
+        let mut t = Terminal::new(20, 2, 100);
+        t.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\n");
+        let history = t.history_size();
+        assert!(history >= 2);
+        t.scroll_to_offset(1);
+        assert_eq!(t.display_offset(), 1);
+        t.scroll_to_offset(9999);
+        assert_eq!(t.display_offset(), history);
+        t.scroll_to_offset(0);
+        assert_eq!(t.display_offset(), 0);
     }
 }

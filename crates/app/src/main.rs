@@ -216,6 +216,31 @@ impl Pane {
             .and_then(|path| path.to_str().map(str::to_string))
     }
 
+    /// If `position` is on this pane's scrollbar, the display offset it maps to.
+    fn scrollbar_offset_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<usize> {
+        let history = self.term.history_size();
+        if history == 0 {
+            return None;
+        }
+        let g = self.layout.geometry()?;
+        let x = f32::from(position.x);
+        let y = f32::from(position.y);
+        let right = g.origin_x + g.width;
+        if x < right - 10.0 || x > right + 1.0 {
+            return None;
+        }
+        if y < g.origin_y || y > g.origin_y + g.height || g.height <= 0.0 {
+            return None;
+        }
+        let total = (g.rows + history) as f32;
+        let thumb_h = (g.height * g.rows as f32 / total).max(16.0);
+        if g.height - thumb_h <= 0.0 {
+            return None;
+        }
+        let frac = ((y - g.origin_y) / g.height).clamp(0.0, 1.0);
+        Some((history as f32 * (1.0 - frac)).round() as usize)
+    }
+
     fn title(&self) -> String {
         self.display_title.clone()
     }
@@ -602,6 +627,8 @@ struct TerminalApp {
     last_session: Option<String>,
     /// Resolved keymap: action name -> chord, from config defaults + [keys].
     keys: std::collections::BTreeMap<String, String>,
+    /// Left button is dragging the scrollbar thumb/track.
+    scrollbar_drag: bool,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -713,6 +740,7 @@ impl TerminalApp {
             commands: None,
             last_session: None,
             keys,
+            scrollbar_drag: false,
         };
 
         Self::spawn_poll_task(cx);
@@ -954,6 +982,14 @@ impl TerminalApp {
                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     this.active_tab_mut().focus(id);
                     let palette = this.palette;
+                    if let Some(offset) = this.active_mut().scrollbar_offset_at(event.position) {
+                        this.scrollbar_drag = true;
+                        let tab = this.active_mut();
+                        tab.term.scroll_to_offset(offset);
+                        tab.refresh(&palette);
+                        cx.notify();
+                        return;
+                    }
                     let tab = this.active_mut();
                     if let Some((row, col)) = tab.cell_at(event.position)
                         && !tab.report_mouse(row, col, 0, true)
@@ -976,6 +1012,16 @@ impl TerminalApp {
                         return;
                     }
                     let palette = this.palette;
+                    if this.scrollbar_drag {
+                        if let Some(offset) = this.active_mut().scrollbar_offset_at(event.position)
+                        {
+                            let tab = this.active_mut();
+                            tab.term.scroll_to_offset(offset);
+                            tab.refresh(&palette);
+                            cx.notify();
+                        }
+                        return;
+                    }
                     let tab = this.active_mut();
                     if let Some((row, col)) = tab.cell_at(event.position) {
                         if tab.term.mouse_reporting() != MouseReporting::Off {
@@ -991,6 +1037,7 @@ impl TerminalApp {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseUpEvent, _window, _cx| {
+                    this.scrollbar_drag = false;
                     let tab = this.active_mut();
                     if let Some((row, col)) = tab.cell_at(event.position) {
                         tab.report_mouse(row, col, 0, false);
