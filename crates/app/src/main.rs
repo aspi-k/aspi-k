@@ -629,6 +629,10 @@ struct TerminalApp {
     keys: std::collections::BTreeMap<String, String>,
     /// Left button is dragging the scrollbar thumb/track.
     scrollbar_drag: bool,
+    /// Index of the tab being dragged to a new position, if any.
+    tab_drag: Option<usize>,
+    /// Set when a drag reordered tabs, so the trailing click is swallowed.
+    tab_dragged: bool,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -741,6 +745,8 @@ impl TerminalApp {
             last_session: None,
             keys,
             scrollbar_drag: false,
+            tab_drag: None,
+            tab_dragged: false,
         };
 
         Self::spawn_poll_task(cx);
@@ -981,6 +987,7 @@ impl TerminalApp {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     this.active_tab_mut().focus(id);
+                    this.tab_drag = None;
                     let palette = this.palette;
                     if let Some(offset) = this.active_mut().scrollbar_offset_at(event.position) {
                         this.scrollbar_drag = true;
@@ -1875,6 +1882,26 @@ impl TerminalApp {
         cx.notify();
     }
 
+    /// Move the tab at `from` to position `to`, keeping the active tab active.
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if self.active == from {
+            self.active = to;
+        } else if from < self.active && to >= self.active {
+            self.active -= 1;
+        } else if from > self.active && to <= self.active {
+            self.active += 1;
+        }
+        self.tab_drag = Some(to);
+        if stats_enabled() {
+            eprintln!("aspi-k tabs: move {from} -> {to}, active {}", self.active);
+        }
+    }
+
     fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.tabs.len() && index != self.active {
             self.active = index;
@@ -2190,11 +2217,38 @@ impl TerminalApp {
                     .cursor(CursorStyle::PointingHand)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_this, _event: &MouseDownEvent, _window, cx| {
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
                             cx.stop_propagation();
+                            this.tab_drag = Some(index);
+                            this.tab_dragged = false;
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                return;
+                            }
+                            if let Some(from) = this.tab_drag
+                                && from != index
+                                && index < this.tabs.len()
+                            {
+                                this.move_tab(from, index);
+                                this.tab_dragged = true;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _event, _window, _cx| {
+                            this.tab_drag = None;
                         }),
                     )
                     .on_click(cx.listener(move |this, _event, _window, cx| {
+                        if this.tab_dragged {
+                            this.tab_dragged = false;
+                            return;
+                        }
                         this.switch_tab(index, cx);
                     }))
                     // The title is the only part allowed to shrink. Without
