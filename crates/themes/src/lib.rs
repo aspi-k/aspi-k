@@ -72,6 +72,171 @@ impl Overrides {
     }
 }
 
+/// Parse the colour lines of a kitty `.conf`: `foreground`, `background`,
+/// `cursor`, `selection_background`/`selection_foreground`, `color0`..`color15`.
+///
+/// # Errors
+///
+/// Returns a message naming the offending key or "no colours found".
+pub fn parse_kitty(text: &str) -> Result<Overrides, String> {
+    let mut o = Overrides::default();
+    let mut ansi: [Option<Rgb>; 16] = [None; 16];
+    let mut selection_fg = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let color = || parse_hex(value).map_err(|e| format!("{key}: {e}"));
+        match key {
+            "foreground" => o.foreground = Some(color()?),
+            "background" => o.background = Some(color()?),
+            "cursor" => o.cursor = Some(color()?),
+            "selection_background" => o.selection = Some(color()?),
+            "selection_foreground" => selection_fg = Some(color()?),
+            other => {
+                if let Some(rest) = other.strip_prefix("color")
+                    && let Ok(index) = rest.parse::<usize>()
+                    && index < 16
+                {
+                    ansi[index] = Some(color()?);
+                }
+            }
+        }
+    }
+    if o.selection.is_none() {
+        o.selection = selection_fg;
+    }
+    if let Some(all) = complete_ansi(&ansi) {
+        o.ansi = Some(all);
+    }
+    if o.foreground.is_none()
+        && o.background.is_none()
+        && o.cursor.is_none()
+        && o.selection.is_none()
+        && o.ansi.is_none()
+    {
+        return Err("no colours found".to_string());
+    }
+    Ok(o)
+}
+
+/// Parse an alacritty `[colors]` block: `primary`, `cursor`, `selection`,
+/// `normal` and `bright` tables.
+///
+/// # Errors
+///
+/// Returns a message naming the offending key or "no colours found".
+pub fn parse_alacritty(text: &str) -> Result<Overrides, String> {
+    let mut o = Overrides::default();
+    let mut ansi: [Option<Rgb>; 16] = [None; 16];
+    let mut cursor_text = None;
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim().trim_matches('"');
+        let color = || parse_hex(value).map_err(|e| format!("{section}.{key}: {e}"));
+        match (section.as_str(), key) {
+            ("colors.primary", "foreground") => o.foreground = Some(color()?),
+            ("colors.primary", "background") => o.background = Some(color()?),
+            ("colors.cursor", "cursor") => o.cursor = Some(color()?),
+            ("colors.cursor", "text") => cursor_text = Some(color()?),
+            ("colors.selection", "background") => o.selection = Some(color()?),
+            ("colors.normal", name) => {
+                if let Some(slot) = ansi_name(name) {
+                    ansi[slot] = Some(color()?);
+                }
+            }
+            ("colors.bright", name) => {
+                if let Some(slot) = ansi_name(name) {
+                    ansi[slot + 8] = Some(color()?);
+                }
+            }
+            _ => {}
+        }
+    }
+    if o.selection.is_none() {
+        o.selection = cursor_text;
+    }
+    if let Some(all) = complete_ansi(&ansi) {
+        o.ansi = Some(all);
+    }
+    if o.foreground.is_none()
+        && o.background.is_none()
+        && o.cursor.is_none()
+        && o.selection.is_none()
+        && o.ansi.is_none()
+    {
+        return Err("no colours found".to_string());
+    }
+    Ok(o)
+}
+
+/// Import a theme file: alacritty TOML (has `[colors.`) or kitty `.conf`.
+///
+/// # Errors
+///
+/// Returns a message when the file cannot be read or has no colours.
+pub fn import(path: &std::path::Path) -> Result<Overrides, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    if text.contains("[colors.") {
+        parse_alacritty(&text)
+    } else {
+        parse_kitty(&text)
+    }
+}
+
+fn complete_ansi(ansi: &[Option<Rgb>; 16]) -> Option<[Rgb; 16]> {
+    let mut out = [Rgb::default(); 16];
+    for (i, slot) in ansi.iter().enumerate() {
+        out[i] = (*slot)?;
+    }
+    Some(out)
+}
+
+fn ansi_name(name: &str) -> Option<usize> {
+    match name {
+        "black" => Some(0),
+        "red" => Some(1),
+        "green" => Some(2),
+        "yellow" => Some(3),
+        "blue" => Some(4),
+        "magenta" => Some(5),
+        "cyan" => Some(6),
+        "white" => Some(7),
+        _ => None,
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    for (i, byte) in bytes.iter().enumerate() {
+        if *byte == b'#'
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+            && bytes[..i].iter().filter(|b| **b == b'"').count() % 2 == 0
+        {
+            return &line[..i];
+        }
+    }
+    line
+}
+
 /// The built-in themes, in the order they are listed to the user.
 #[must_use]
 pub fn builtin() -> Vec<Theme> {
@@ -229,5 +394,69 @@ mod tests {
         overrides.apply(&mut palette);
         assert_eq!(palette.background, Rgb::new(1, 2, 3));
         assert_eq!(palette.foreground, Palette::one_dark().foreground);
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn kitty_conf_parses_primary_cursor_selection_and_ansi() {
+        let text = "background #1a1b26\nforeground #c0caf5\ncursor #c0caf5\nselection_background #33467c\n";
+        let mut text = text.to_string();
+        for i in 0..16 {
+            text.push_str(&format!("color{i} #{i:02x}0000\n"));
+        }
+        let o = parse_kitty(&text).unwrap();
+        assert_eq!(o.background, Some(Rgb::new(0x1a, 0x1b, 0x26)));
+        assert_eq!(o.foreground, Some(Rgb::new(0xc0, 0xca, 0xf5)));
+        assert_eq!(o.selection, Some(Rgb::new(0x33, 0x46, 0x7c)));
+        assert_eq!(o.ansi.unwrap()[5], Rgb::new(5, 0, 0));
+    }
+
+    #[test]
+    fn alacritty_toml_parses_primary_cursor_and_tables() {
+        let text = r##"
+        [colors.primary]
+        background = "#282a36" # comment
+        foreground = "#f8f8f2"
+
+        [colors.cursor]
+        cursor = "#f8f8f2"
+
+        [colors.selection]
+        background = "#44475a"
+
+        [colors.normal]
+        black = "#000000"
+        red = "#ff0000"
+        green = "#00ff00"
+        yellow = "#ffff00"
+        blue = "#0000ff"
+        magenta = "#ff00ff"
+        cyan = "#00ffff"
+        white = "#ffffff"
+
+        [colors.bright]
+        black = "#111111"
+        red = "#ff1111"
+        green = "#11ff11"
+        yellow = "#ffff11"
+        blue = "#1111ff"
+        magenta = "#ff11ff"
+        cyan = "#11ffff"
+        white = "#ffffff"
+        "##;
+        let o = parse_alacritty(text).unwrap();
+        assert_eq!(o.background, Some(Rgb::new(0x28, 0x2a, 0x36)));
+        assert_eq!(o.selection, Some(Rgb::new(0x44, 0x47, 0x5a)));
+        assert_eq!(o.ansi.unwrap()[9], Rgb::new(0xff, 0x11, 0x11));
+    }
+
+    #[test]
+    fn empty_input_is_an_error() {
+        assert!(parse_kitty("# just a comment\n").is_err());
+        assert!(parse_alacritty("[colors.primary]\n").is_err());
     }
 }
