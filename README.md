@@ -38,18 +38,19 @@ text; and a native binary that starts in milliseconds. That's the whole premise.
 **What aspi-k aims to be:**
 
 - **Fast.** 120 Hz-capable painting, no per-frame allocations, coalesced PTY redraws.
-- **Correct.** A real VT emulator — `vttest`- and `esctest`-gated, not "good enough
-  for npm".
+- **Correct.** A real VT emulator built on `alacritty_terminal`, with snapshot and
+  OSC tests in CI; a headless `vttest`/`esctest` runner is planned before 1.0 —
+  not "good enough for npm".
 - **Batteries included.** Profiles, splits, themes, SSH, SFTP, serial — the things
   you install Tabby for in the first place.
 - **Yours.** No account, no telemetry, no cloud dependency, config in a text file.
 
 ## Screenshots
 
-<!-- TODO: replace with real captures at M2 -->
+<!-- TODO: replace with real captures with v0.1.0 -->
 
-_Coming at M2. Right now it is an 80×24 grid and a shell prompt, which is exciting to
-exactly one person._
+_Coming with v0.1.0. Local terminal use is feature-complete — tabs, splits, profiles,
+themes, settings, session restore, OSC 8/133 — it is just not packaged yet._
 
 ## Install
 
@@ -67,12 +68,13 @@ curl -fsSL https://aspi-k.com/install.sh | sh
 
 | Milestone | Status |
 |---|---|
-| Launch infra — legal, CLA, CI | 🚧 in progress |
-| **M0** — GPUI window + PTY echo | ⬜ |
-| **M1** — grid renderer + VT core, 60 fps gate | ⬜ |
-| **M2** — tabs, keybindings, selection, search | ⬜ |
-| **M3** — profiles, themes, config, IME, OSC 133 | ⬜ |
-| **M4** — splits, palette, packaging, **v0.1.0** | ⬜ |
+| Launch infra — legal, CLA, CI | ✅ |
+| **M0** — GPUI window + PTY echo | ✅ |
+| **M1** — grid renderer + VT core, 60 fps gate | ✅ |
+| **M2** — tabs, keybindings, selection, search | ✅ |
+| **M3** — profiles, themes, config, IME, OSC 133 | ✅ |
+| **M4** — splits, palette, settings, session restore | ✅ |
+| **M4b** — packaging + **v0.1.0** | 🚧 next |
 | **M5** — SSH, SFTP, serial, quake mode | ⬜ |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)
