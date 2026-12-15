@@ -302,7 +302,11 @@ impl Snapshot {
 }
 
 /// An OSC 8 hyperlink: a URI and the grid span (start inclusive, end exclusive)
-/// it was open over. Lines are grid lines (0 = top of the screen, negative = scrollback).
+/// it was open over.
+///
+/// Lines are **anchor** lines: the grid line at capture plus the scrollback
+/// history size then. Grid lines shift as history grows; anchors do not. Resolve
+/// to visible cells with [`Terminal::hyperlink_at`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hyperlink {
     pub uri: String,
@@ -463,7 +467,9 @@ impl Terminal {
         let payload = String::from_utf8_lossy(&self.osc_buf).into_owned();
         self.osc_buf.clear();
         let point = self.term.grid().cursor.point;
-        let cursor = (point.line.0, point.column.0);
+        // Anchor the line against history growth so scrolling cannot drift it.
+        let history = self.term.history_size() as i32;
+        let cursor = (point.line.0 + history, point.column.0);
 
         if let Some(rest) = payload.strip_prefix("8;") {
             let uri = rest.split_once(';').map_or("", |(_, uri)| uri);
@@ -498,6 +504,29 @@ impl Terminal {
     #[must_use]
     pub fn hyperlinks(&self) -> &[Hyperlink] {
         &self.links
+    }
+
+    /// The URI of the hyperlink covering a visible cell (`row` 0 = top of the
+    /// viewport), if any. Accounts for scrollback growth and display offset.
+    #[must_use]
+    pub fn hyperlink_at(&self, row: usize, col: usize) -> Option<&str> {
+        let history = self.term.history_size() as i32;
+        let offset = self.term.grid().display_offset() as i32;
+        let anchor = row as i32 - offset + history;
+        self.links.iter().rev().find_map(|link| {
+            let (start_line, start_col) = link.start;
+            let (end_line, end_col) = link.end;
+            if anchor < start_line || anchor > end_line {
+                return None;
+            }
+            let from = if anchor == start_line { start_col } else { 0 };
+            let to = if anchor == end_line {
+                end_col
+            } else {
+                usize::MAX
+            };
+            (col >= from && col < to).then_some(link.uri.as_str())
+        })
     }
 
     /// Grid lines where a shell marked a prompt start (OSC 133;A).
@@ -1420,5 +1449,25 @@ mod osc_tests {
         let mut t = Terminal::new(20, 3, 0);
         t.feed(b"ab\x1b[2Dcd");
         assert_eq!(t.lines()[0].trim_end(), "cd");
+    }
+}
+
+#[cfg(test)]
+mod hyperlink_at_tests {
+    use super::*;
+
+    #[test]
+    fn hyperlink_resolves_to_visible_rows_across_scroll() {
+        let mut t = Terminal::new(20, 3, 100);
+        // Link on the bottom row (row 2), then scroll the screen once.
+        t.feed(b"\x1b[3;1H\x1b]8;;https://x\x07link\x1b]8;;\x07");
+        assert_eq!(t.hyperlink_at(2, 0), Some("https://x"));
+        t.feed(b"\r\nnew line\r\n");
+        // Content moved up: the link is now on row 0.
+        assert_eq!(t.hyperlink_at(0, 0), Some("https://x"));
+        assert_eq!(t.hyperlink_at(2, 0), None);
+        // Scrolled up one line: everything moves down a row.
+        t.scroll(1);
+        assert_eq!(t.hyperlink_at(1, 0), Some("https://x"));
     }
 }
