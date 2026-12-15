@@ -1744,6 +1744,22 @@ impl TerminalApp {
             cx.notify();
             return;
         }
+        if modifiers.alt && modifiers.shift {
+            let forward = match event.keystroke.key.as_str() {
+                "down" => Some(true),
+                "up" => Some(false),
+                _ => None,
+            };
+            if let Some(forward) = forward {
+                let palette = self.palette;
+                let tab = self.active_mut();
+                if tab.term.jump_to_prompt(forward) {
+                    tab.refresh(&palette);
+                    cx.notify();
+                }
+                return;
+            }
+        }
         if modifiers.control && modifiers.shift && event.keystroke.key == "p" {
             self.open_picker(cx);
             return;
