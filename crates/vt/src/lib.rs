@@ -301,6 +301,15 @@ impl Snapshot {
     }
 }
 
+/// An OSC 8 hyperlink: a URI and the grid span (start inclusive, end exclusive)
+/// it was open over. Lines are grid lines (0 = top of the screen, negative = scrollback).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hyperlink {
+    pub uri: String,
+    pub start: (i32, usize),
+    pub end: (i32, usize),
+}
+
 /// A terminal: a grid, a parser, and the modes an application has switched on.
 ///
 /// Feed it bytes with [`Terminal::feed`]; read the visible screen with
@@ -313,6 +322,20 @@ pub struct Terminal {
     processor: Processor,
     cols: usize,
     rows: usize,
+    osc_state: OscState,
+    osc_buf: Vec<u8>,
+    open_link: Option<(String, (i32, usize))>,
+    links: Vec<Hyperlink>,
+    prompts: Vec<i32>,
+    last_exit: Option<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OscState {
+    Ground,
+    Esc,
+    Osc,
+    OscEsc,
 }
 
 impl std::fmt::Debug for Terminal {
@@ -348,6 +371,12 @@ impl Terminal {
             processor: Processor::new(),
             cols,
             rows,
+            osc_state: OscState::Ground,
+            osc_buf: Vec::new(),
+            open_link: None,
+            links: Vec::new(),
+            prompts: Vec::new(),
+            last_exit: None,
         }
     }
 
@@ -369,7 +398,118 @@ impl Terminal {
     /// pty produced rather than byte-at-a-time, because the parser handles partial
     /// escape sequences across calls correctly.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.processor.advance(&mut self.term, bytes);
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.osc_state == OscState::Ground {
+                let start = i;
+                while i < bytes.len() && bytes[i] != 0x1b {
+                    i += 1;
+                }
+                if i > start {
+                    self.processor.advance(&mut self.term, &bytes[start..i]);
+                }
+                if i < bytes.len() {
+                    self.processor.advance(&mut self.term, &bytes[i..i + 1]);
+                    self.osc_state = OscState::Esc;
+                    i += 1;
+                }
+            } else {
+                self.processor.advance(&mut self.term, &bytes[i..i + 1]);
+                self.scan_osc_byte(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+
+    fn scan_osc_byte(&mut self, b: u8) {
+        match self.osc_state {
+            OscState::Ground => {}
+            OscState::Esc => {
+                if b == b']' {
+                    self.osc_buf.clear();
+                    self.osc_state = OscState::Osc;
+                } else if b != 0x1b {
+                    self.osc_state = OscState::Ground;
+                }
+            }
+            OscState::Osc => {
+                if b == 0x07 {
+                    self.finish_osc();
+                } else if b == 0x1b {
+                    self.osc_state = OscState::OscEsc;
+                } else if self.osc_buf.len() < 8192 {
+                    self.osc_buf.push(b);
+                } else {
+                    self.osc_buf.clear();
+                    self.osc_state = OscState::Ground;
+                }
+            }
+            OscState::OscEsc => {
+                if b == b'\\' {
+                    self.finish_osc();
+                } else if b != 0x1b {
+                    if self.osc_buf.len() + 2 < 8192 {
+                        self.osc_buf.push(0x1b);
+                        self.osc_buf.push(b);
+                    }
+                    self.osc_state = OscState::Osc;
+                }
+            }
+        }
+    }
+
+    fn finish_osc(&mut self) {
+        self.osc_state = OscState::Ground;
+        let payload = String::from_utf8_lossy(&self.osc_buf).into_owned();
+        self.osc_buf.clear();
+        let point = self.term.grid().cursor.point;
+        let cursor = (point.line.0, point.column.0);
+
+        if let Some(rest) = payload.strip_prefix("8;") {
+            let uri = rest.split_once(';').map_or("", |(_, uri)| uri);
+            if let Some((link_uri, start)) = self.open_link.take() {
+                self.links.push(Hyperlink {
+                    uri: link_uri,
+                    start,
+                    end: cursor,
+                });
+                if self.links.len() > 4096 {
+                    self.links.remove(0);
+                }
+            }
+            if !uri.is_empty() {
+                self.open_link = Some((uri.to_string(), cursor));
+            }
+        } else if let Some(rest) = payload.strip_prefix("133;") {
+            if rest.starts_with('A') {
+                self.prompts.push(cursor.0);
+                if self.prompts.len() > 4096 {
+                    self.prompts.remove(0);
+                }
+            } else if let Some(code) = rest.strip_prefix("D;") {
+                self.last_exit = code.trim().parse().ok();
+            } else if rest == "D" {
+                self.last_exit = None;
+            }
+        }
+    }
+
+    /// OSC 8 hyperlinks seen so far, oldest first.
+    #[must_use]
+    pub fn hyperlinks(&self) -> &[Hyperlink] {
+        &self.links
+    }
+
+    /// Grid lines where a shell marked a prompt start (OSC 133;A).
+    #[must_use]
+    pub fn prompt_lines(&self) -> &[i32] {
+        &self.prompts
+    }
+
+    /// Exit code from the last OSC 133;D report, if the shell emits one.
+    #[must_use]
+    pub fn last_exit_code(&self) -> Option<i32> {
+        self.last_exit
     }
 
     /// Resize the grid. Content reflows; the scrollback is preserved.
@@ -1234,5 +1374,51 @@ mod tests {
     fn zero_sized_terminal_is_clamped() {
         let t = Terminal::new(0, 0, 10);
         assert_eq!((t.cols(), t.rows()), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod osc_tests {
+    use super::*;
+
+    #[test]
+    fn records_osc8_hyperlink_span() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]8;;https://example.com\x07hello\x1b]8;;\x07");
+        assert_eq!(t.hyperlinks().len(), 1);
+        let link = &t.hyperlinks()[0];
+        assert_eq!(link.uri, "https://example.com");
+        assert_eq!(link.start, (0, 0));
+        assert_eq!(link.end, (0, 5));
+    }
+
+    #[test]
+    fn osc8_survives_chunk_boundaries_and_st_terminator() {
+        let mut t = Terminal::new(20, 3, 0);
+        for chunk in [
+            b"\x1b]8;id=1;http://a".as_slice(),
+            b"\x1b".as_slice(),
+            b"\\ab\x1b]8;;\x1b\\".as_slice(),
+        ] {
+            t.feed(chunk);
+        }
+        assert_eq!(t.hyperlinks().len(), 1);
+        assert_eq!(t.hyperlinks()[0].uri, "http://a");
+        assert_eq!(t.hyperlinks()[0].end, (0, 2));
+    }
+
+    #[test]
+    fn osc133_records_prompt_lines_and_exit_code() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]133;A\x07$ cmd\r\n\x1b]133;D;2\x07");
+        assert_eq!(t.prompt_lines(), &[0]);
+        assert_eq!(t.last_exit_code(), Some(2));
+    }
+
+    #[test]
+    fn plain_esc_is_not_swallowed() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"ab\x1b[2Dcd");
+        assert_eq!(t.lines()[0].trim_end(), "cd");
     }
 }
