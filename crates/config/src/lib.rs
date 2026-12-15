@@ -150,6 +150,7 @@ pub struct ThemeOverrides {
 pub fn default_keys() -> BTreeMap<String, String> {
     [
         ("new_tab", "ctrl-shift-t"),
+        ("new_window", "ctrl-shift-n"),
         ("close_pane", "ctrl-shift-w"),
         ("split_right", "ctrl-shift-d"),
         ("split_down", "ctrl-shift-e"),

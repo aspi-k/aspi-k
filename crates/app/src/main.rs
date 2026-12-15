@@ -415,6 +415,7 @@ struct PaletteState {
 /// One command palette entry.
 #[derive(Clone)]
 enum Command {
+    NewWindow,
     Tab(usize),
     Profile(Option<String>),
     Split(split::Direction),
@@ -698,6 +699,43 @@ const SESSION_EVERY: u64 = 40;
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
+        Self::build(cx, true)
+    }
+
+    /// A fresh window: same config, no session restore.
+    fn new_window(cx: &mut Context<Self>) -> Self {
+        Self::build(cx, false)
+    }
+
+    /// Open another window with its own tabs, sharing config on disk.
+    fn open_new_window(&mut self, cx: &mut Context<Self>) {
+        let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_background: WindowBackgroundAppearance::Opaque,
+                window_decorations: Some(WindowDecorations::Client),
+                ..Default::default()
+            },
+            |_, cx| cx.new(TerminalApp::new_window),
+        );
+        cx.spawn(async move |_this, cx| match opening.await {
+            Ok(handle) => {
+                let _ = handle.update(cx, |view, window, cx| {
+                    window.activate_window();
+                    let focus = view.focus.clone();
+                    window.focus(&focus, cx);
+                });
+            }
+            Err(err) => eprintln!("aspi-k: could not open window: {err}"),
+        })
+        .detach();
+        if stats_enabled() {
+            eprintln!("aspi-k: new window");
+        }
+    }
+
+    fn build(cx: &mut Context<Self>, restore_session: bool) -> Self {
         let config_path = aspi_k_config::default_path();
         let config = match aspi_k_config::load(&config_path) {
             Ok(config) => config,
@@ -711,7 +749,11 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let restored = session::load(&session::default_path());
+        let restored = if restore_session {
+            session::load(&session::default_path())
+        } else {
+            Vec::new()
+        };
         let tabs: Vec<Tab> = if restored.is_empty() {
             vec![Tab::new(&palette, &config)]
         } else {
@@ -1107,7 +1149,7 @@ impl TerminalApp {
     /// The profile picker overlay: a centred list of profiles with one highlighted.
     /// Every entry the command palette can run, in a stable order.
     fn command_items(&self) -> Vec<(String, Command)> {
-        let mut items = Vec::new();
+        let mut items = vec![("New window".to_string(), Command::NewWindow)];
         for (index, tab) in self.tabs.iter().enumerate() {
             items.push((
                 format!("Tab {}: {}", index + 1, tab.focused().title()),
@@ -1162,6 +1204,7 @@ impl TerminalApp {
             eprintln!("aspi-k palette: run {label:?}");
         }
         match command {
+            Command::NewWindow => self.open_new_window(cx),
             Command::Tab(index) => self.switch_tab(index, cx),
             Command::Profile(name) => self.open_tab_with_profile(name.as_deref(), cx),
             Command::Split(direction) => {
@@ -1685,6 +1728,7 @@ impl TerminalApp {
     /// Run a named action from the keymap. Returns false for unknown names.
     fn run_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
         match action {
+            "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
