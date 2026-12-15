@@ -598,6 +598,26 @@ struct TerminalApp {
     last_session: Option<String>,
 }
 
+/// Open a URI with the platform handler, detached.
+fn open_uri(uri: &str) {
+    if stats_enabled() {
+        eprintln!("aspi-k: open hyperlink {uri}");
+    }
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(not(target_os = "macos"))]
+    let program = "xdg-open";
+    if let Err(err) = std::process::Command::new(program)
+        .arg(uri)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        eprintln!("aspi-k: could not open {uri}: {err}");
+    }
+}
+
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
 
@@ -894,8 +914,14 @@ impl TerminalApp {
                     if let Some((row, col)) = tab.cell_at(event.position)
                         && !tab.report_mouse(row, col, 0, true)
                     {
-                        tab.term.selection_start(row, col);
-                        tab.refresh(&palette);
+                        if event.modifiers.control
+                            && let Some(uri) = tab.term.hyperlink_at(row, col)
+                        {
+                            open_uri(uri);
+                        } else {
+                            tab.term.selection_start(row, col);
+                            tab.refresh(&palette);
+                        }
                     }
                     cx.notify();
                 }),
