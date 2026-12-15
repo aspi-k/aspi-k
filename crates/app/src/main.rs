@@ -596,6 +596,43 @@ struct TerminalApp {
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
+    /// Resolved keymap: action name -> chord, from config defaults + [keys].
+    keys: std::collections::BTreeMap<String, String>,
+}
+
+/// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
+/// match this keystroke? Modifier prefixes are stripped from the front; the
+/// remainder is the key, which may itself be `-` or `=`.
+fn chord_matches(chord: &str, keystroke: &gpui::Keystroke) -> bool {
+    let mut rest = chord.trim();
+    let (mut ctrl, mut alt, mut shift, mut platform) = (false, false, false, false);
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("ctrl-") {
+            ctrl = true;
+            rest = &rest[5..];
+        } else if lower.starts_with("alt-") {
+            alt = true;
+            rest = &rest[4..];
+        } else if lower.starts_with("shift-") {
+            shift = true;
+            rest = &rest[6..];
+        } else if lower.starts_with("platform-") {
+            platform = true;
+            rest = &rest[9..];
+        } else if lower.starts_with("cmd-") {
+            platform = true;
+            rest = &rest[4..];
+        } else {
+            break;
+        }
+    }
+    !rest.is_empty()
+        && rest.eq_ignore_ascii_case(&keystroke.key)
+        && ctrl == keystroke.modifiers.control
+        && alt == keystroke.modifiers.alt
+        && shift == keystroke.modifiers.shift
+        && platform == keystroke.modifiers.platform
 }
 
 /// Open a URI with the platform handler, detached.
@@ -652,6 +689,7 @@ impl TerminalApp {
             eprintln!("aspi-k session: restored {} tab(s)", tabs.len());
         }
 
+        let keys = aspi_k_config::resolve_keys(&config);
         let app = Self {
             tabs,
             active: 0,
@@ -670,6 +708,7 @@ impl TerminalApp {
             settings_open: false,
             commands: None,
             last_session: None,
+            keys,
         };
 
         Self::spawn_poll_task(cx);
@@ -792,6 +831,7 @@ impl TerminalApp {
                 };
                 self.palette = palette;
                 self.config = config;
+                self.keys = aspi_k_config::resolve_keys(&self.config);
                 let palette = self.palette;
                 for tab in &mut self.tabs {
                     for pane in tab.panes.values_mut() {
@@ -1484,6 +1524,123 @@ impl TerminalApp {
     }
 
     /// Open the profile picker, or a tab straight away when there is nothing to pick.
+    /// The action bound to this keystroke, if any.
+    fn keymap_action(&self, keystroke: &gpui::Keystroke) -> Option<String> {
+        self.keys
+            .iter()
+            .find(|(_, chord)| chord_matches(chord, keystroke))
+            .map(|(action, _)| action.clone())
+    }
+
+    /// Run a named action from the keymap. Returns false for unknown names.
+    fn run_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+        match action {
+            "new_tab" => self.open_tab(cx),
+            "close_pane" => {
+                let closed = self.active_tab_mut().close_focused();
+                if closed {
+                    if stats_enabled() {
+                        eprintln!("aspi-k split: closed pane");
+                    }
+                    cx.notify();
+                } else {
+                    let active = self.active;
+                    self.close_tab(active, cx);
+                }
+            }
+            "split_right" | "split_down" => {
+                let direction = if action == "split_right" {
+                    split::Direction::Horizontal
+                } else {
+                    split::Direction::Vertical
+                };
+                let palette = self.palette;
+                let config = self.config.clone();
+                if self
+                    .active_tab_mut()
+                    .split(&palette, &config, direction)
+                    .is_some()
+                    && stats_enabled()
+                {
+                    eprintln!(
+                        "aspi-k split: {} -> {} panes",
+                        if direction == split::Direction::Horizontal {
+                            "horizontal"
+                        } else {
+                            "vertical"
+                        },
+                        self.active_tab().tree.len()
+                    );
+                }
+                cx.notify();
+            }
+            "focus_left" | "focus_right" | "focus_up" | "focus_down" => {
+                let forward = matches!(action, "focus_right" | "focus_down");
+                let tab = self.active_tab_mut();
+                let focused = tab.focused;
+                if let Some(next) = tab.tree.neighbour(focused, forward) {
+                    tab.focus(next);
+                    if stats_enabled() {
+                        eprintln!("aspi-k split: focus pane {next}");
+                    }
+                    cx.notify();
+                }
+            }
+            "next_tab" => self.cycle_tab(true, cx),
+            "prev_tab" => self.cycle_tab(false, cx),
+            "copy" => self.active_mut().copy_selection(cx),
+            "paste" => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let prepared = self.active().term.prepare_paste(&text);
+                    self.active_mut().write(prepared.as_bytes());
+                }
+            }
+            "profile_picker" => self.open_picker(cx),
+            "search" => {
+                self.search = Some(SearchState {
+                    query: String::new(),
+                    matches: Vec::new(),
+                    current: 0,
+                });
+                cx.notify();
+            }
+            "command_palette" => {
+                self.commands = Some(PaletteState {
+                    query: String::new(),
+                    selected: 0,
+                });
+                cx.notify();
+            }
+            "zoom_in" => {
+                self.zoom = (self.zoom * 1.1).min(3.0);
+                cx.notify();
+            }
+            "zoom_out" => {
+                self.zoom = (self.zoom / 1.1).max(0.5);
+                cx.notify();
+            }
+            "zoom_reset" => {
+                self.zoom = 1.0;
+                cx.notify();
+            }
+            "prompt_up" | "prompt_down" => {
+                let forward = action == "prompt_down";
+                let palette = self.palette;
+                let tab = self.active_mut();
+                if tab.term.jump_to_prompt(forward) {
+                    tab.refresh(&palette);
+                    cx.notify();
+                }
+            }
+            "settings" => {
+                self.settings_open = !self.settings_open;
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn open_picker(&mut self, cx: &mut Context<Self>) {
         if self.config.profiles.is_empty() {
             self.open_tab(cx);
@@ -1716,61 +1873,10 @@ impl TerminalApp {
             return;
         }
 
-        if modifiers.control && !modifiers.shift {
-            match event.keystroke.key.as_str() {
-                "=" | "+" => {
-                    self.zoom = (self.zoom * 1.1).min(3.0);
-                    cx.notify();
-                    return;
-                }
-                "-" => {
-                    self.zoom = (self.zoom / 1.1).max(0.5);
-                    cx.notify();
-                    return;
-                }
-                "0" => {
-                    self.zoom = 1.0;
-                    cx.notify();
-                    return;
-                }
-                _ => {}
-            }
-        }
-        if modifiers.control && modifiers.shift && event.keystroke.key == "space" {
-            self.commands = Some(PaletteState {
-                query: String::new(),
-                selected: 0,
-            });
-            cx.notify();
-            return;
-        }
-        if modifiers.alt && modifiers.shift {
-            let forward = match event.keystroke.key.as_str() {
-                "down" => Some(true),
-                "up" => Some(false),
-                _ => None,
-            };
-            if let Some(forward) = forward {
-                let palette = self.palette;
-                let tab = self.active_mut();
-                if tab.term.jump_to_prompt(forward) {
-                    tab.refresh(&palette);
-                    cx.notify();
-                }
-                return;
-            }
-        }
-        if modifiers.control && modifiers.shift && event.keystroke.key == "p" {
-            self.open_picker(cx);
-            return;
-        }
-        if modifiers.control && modifiers.shift && event.keystroke.key == "f" {
-            self.search = Some(SearchState {
-                query: String::new(),
-                matches: Vec::new(),
-                current: 0,
-            });
-            cx.notify();
+        // Configured keymap (defaults + [keys] overrides) owns every bound chord.
+        if let Some(action) = self.keymap_action(&event.keystroke)
+            && self.run_action(&action, cx)
+        {
             return;
         }
 
@@ -1822,84 +1928,6 @@ impl TerminalApp {
             return;
         }
 
-        // Tab management chords.
-        if modifiers.control && modifiers.shift {
-            match event.keystroke.key.as_str() {
-                "t" => {
-                    self.open_tab(cx);
-                    return;
-                }
-                "w" => {
-                    // Close the focused pane; only close the tab when it is the last
-                    // pane in it.
-                    let palette = self.palette;
-                    let closed = self.active_tab_mut().close_focused();
-                    if closed {
-                        let _ = palette;
-                        if stats_enabled() {
-                            eprintln!("aspi-k split: closed pane");
-                        }
-                        cx.notify();
-                    } else {
-                        let active = self.active;
-                        self.close_tab(active, cx);
-                    }
-                    return;
-                }
-                "d" => {
-                    let palette = self.palette;
-                    let config = self.config.clone();
-                    if self
-                        .active_tab_mut()
-                        .split(&palette, &config, split::Direction::Horizontal)
-                        .is_some()
-                        && stats_enabled()
-                    {
-                        eprintln!(
-                            "aspi-k split: horizontal -> {} panes",
-                            self.active_tab().tree.len()
-                        );
-                    }
-                    cx.notify();
-                    return;
-                }
-                "e" => {
-                    let palette = self.palette;
-                    let config = self.config.clone();
-                    if self
-                        .active_tab_mut()
-                        .split(&palette, &config, split::Direction::Vertical)
-                        .is_some()
-                        && stats_enabled()
-                    {
-                        eprintln!(
-                            "aspi-k split: vertical -> {} panes",
-                            self.active_tab().tree.len()
-                        );
-                    }
-                    cx.notify();
-                    return;
-                }
-                "left" | "right" | "up" | "down" => {
-                    let forward = matches!(event.keystroke.key.as_str(), "right" | "down");
-                    let tab = self.active_tab_mut();
-                    let focused = tab.focused;
-                    if let Some(next) = tab.tree.neighbour(focused, forward) {
-                        tab.focus(next);
-                        if stats_enabled() {
-                            eprintln!("aspi-k split: focus pane {next}");
-                        }
-                        cx.notify();
-                    }
-                    return;
-                }
-                _ => {}
-            }
-        }
-        if modifiers.control && event.keystroke.key == "tab" {
-            self.cycle_tab(!modifiers.shift, cx);
-            return;
-        }
         if modifiers.alt
             && let Some(digit) = event
                 .keystroke
@@ -1911,24 +1939,6 @@ impl TerminalApp {
         {
             self.switch_tab(digit as usize - 1, cx);
             return;
-        }
-
-        // Terminal clipboard chords, before key encoding: Ctrl+C must stay SIGINT.
-        if modifiers.control && modifiers.shift {
-            match event.keystroke.key.as_str() {
-                "c" => {
-                    self.active_mut().copy_selection(cx);
-                    return;
-                }
-                "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        let prepared = self.active().term.prepare_paste(&text);
-                        self.active_mut().write(prepared.as_bytes());
-                    }
-                    return;
-                }
-                _ => {}
-            }
         }
 
         // Printable text is sent here, from the key event: going through the IME
@@ -2648,5 +2658,50 @@ mod tests {
     #[test]
     fn tab_sends_tab() {
         assert_eq!(bytes("tab").as_deref(), Some(b"\t".as_slice()));
+    }
+}
+
+#[cfg(test)]
+mod keymap_tests {
+    use super::*;
+
+    fn ks(control: bool, alt: bool, shift: bool, key: &str) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                alt,
+                shift,
+                platform: false,
+                function: false,
+            },
+            key: key.to_string(),
+            key_char: None,
+        }
+    }
+
+    #[test]
+    fn chord_matches_modifiers_and_keys() {
+        assert!(chord_matches("ctrl-shift-t", &ks(true, false, true, "t")));
+        assert!(!chord_matches("ctrl-shift-t", &ks(true, false, false, "t")));
+        assert!(chord_matches("ctrl--", &ks(true, false, false, "-")));
+        assert!(chord_matches("ctrl-=", &ks(true, false, false, "=")));
+        assert!(chord_matches("alt-shift-up", &ks(false, true, true, "up")));
+        assert!(!chord_matches("ctrl-0", &ks(true, false, true, "0")));
+        assert!(chord_matches("ctrl-0", &ks(true, false, false, "0")));
+    }
+
+    #[test]
+    fn every_default_chord_has_a_modifier() {
+        for chord in aspi_k_config::default_keys().into_values() {
+            if chord.is_empty() {
+                continue;
+            }
+            assert!(
+                chord.starts_with("ctrl-")
+                    || chord.starts_with("alt-")
+                    || chord.starts_with("shift-"),
+                "unmodified default chord: {chord}"
+            );
+        }
     }
 }
