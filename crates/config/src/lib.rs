@@ -117,6 +117,9 @@ impl Default for Font {
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     pub name: String,
+    /// Path to a kitty `.conf` or alacritty `[colors]` file imported on top of
+    /// the named theme. Inline `[theme.overrides]` still win over it.
+    pub import: Option<String>,
     pub overrides: ThemeOverrides,
 }
 
@@ -124,6 +127,7 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             name: "one-dark".to_string(),
+            import: None,
             overrides: ThemeOverrides::default(),
         }
     }
@@ -304,6 +308,16 @@ pub fn profile_names(config: &Config) -> Vec<String> {
     names
 }
 
+/// Expand a leading `~` to `$HOME`.
+fn expand_home(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{home}/{rest}");
+    }
+    path.to_string()
+}
+
 /// Resolve the configured theme: base palette by name (falling back to one-dark),
 /// then hex overrides on top.
 ///
@@ -313,6 +327,13 @@ pub fn profile_names(config: &Config) -> Vec<String> {
 pub fn resolve_theme(config: &Config) -> Result<aspi_k_vt::Palette, String> {
     let mut palette =
         aspi_k_themes::by_name(&config.theme.name).unwrap_or_else(aspi_k_vt::Palette::one_dark);
+
+    if let Some(path) = &config.theme.import {
+        let expanded = expand_home(path);
+        let imported = aspi_k_themes::import(std::path::Path::new(&expanded))
+            .map_err(|err| format!("theme.import {path:?}: {err}"))?;
+        imported.apply(&mut palette);
+    }
 
     let o = &config.theme.overrides;
     let mut overrides = aspi_k_themes::Overrides::default();
@@ -577,5 +598,31 @@ mod key_tests {
         assert_eq!(keys.get("new_tab").map(String::as_str), Some("alt-n"));
         assert!(!keys.contains_key("copy"));
         assert_eq!(keys.get("search").map(String::as_str), Some("ctrl-shift-f"));
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    #[test]
+    fn theme_import_applies_below_inline_overrides() {
+        let dir = std::env::temp_dir().join(format!("aspi-k-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("kitty.conf");
+        std::fs::write(
+            &file,
+            "background #010203\nforeground #040506\ncursor #070809\n",
+        )
+        .unwrap();
+        let cfg = parse(&format!(
+            "[theme]\nname = \"dracula\"\nimport = {:?}\n\n[theme.overrides]\nforeground = \"#0a0b0c\"\n",
+            file.display().to_string()
+        ))
+        .unwrap();
+        let palette = resolve_theme(&cfg).unwrap();
+        assert_eq!(palette.background, aspi_k_vt::Rgb::new(1, 2, 3));
+        assert_eq!(palette.foreground, aspi_k_vt::Rgb::new(0x0a, 0x0b, 0x0c));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
