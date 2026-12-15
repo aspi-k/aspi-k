@@ -466,7 +466,7 @@ impl Terminal {
         let cursor = (point.line.0, point.column.0);
 
         if let Some(rest) = payload.strip_prefix("8;") {
-            let uri = rest.splitn(2, ';').nth(1).unwrap_or("");
+            let uri = rest.split_once(';').map_or("", |(_, uri)| uri);
             if let Some((link_uri, start)) = self.open_link.take() {
                 self.links.push(Hyperlink {
                     uri: link_uri,
