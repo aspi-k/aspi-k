@@ -1237,6 +1237,77 @@ impl TerminalApp {
         self.apply_live(cx);
     }
 
+    fn step_scrollback(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = (self.config.scrollback as isize + delta).clamp(0, 100_000) as usize;
+        if next != self.config.scrollback {
+            self.config.scrollback = next;
+            self.persist_config();
+            cx.notify();
+        }
+    }
+
+    fn step_profile(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let names = aspi_k_config::profile_names(&self.config);
+        let count = names.len() as isize + 1;
+        let current = self
+            .config
+            .default_profile
+            .as_deref()
+            .and_then(|name| names.iter().position(|n| n == name))
+            .map_or(0, |index| index as isize + 1);
+        let next = (current + delta).rem_euclid(count);
+        self.config.default_profile = if next == 0 {
+            None
+        } else {
+            Some(names[next as usize - 1].clone())
+        };
+        self.persist_config();
+        cx.notify();
+    }
+
+    /// A labelled ◀ value ▶ row for the settings panel. `delta` is the amount
+    /// passed to `step` (negated for ◀).
+    fn stepper_row(
+        &self,
+        label: &'static str,
+        id: &'static str,
+        value: String,
+        delta: isize,
+        cx: &mut Context<Self>,
+        step: fn(&mut Self, isize, &mut Context<Self>),
+    ) -> impl IntoElement {
+        let button = |suffix: &str, glyph: &'static str, amount: isize| {
+            div()
+                .id(SharedString::from(format!("{id}-{suffix}")))
+                .cursor(CursorStyle::PointingHand)
+                .px_1()
+                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                .on_click(cx.listener(move |this, _e, _w, cx| step(this, amount, cx)))
+                .child(glyph)
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .child(label)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(button("prev", "◀", -delta))
+                    .child(
+                        div()
+                            .text_color(rgb(0x00c8_d3e0))
+                            .child(SharedString::from(value)),
+                    )
+                    .child(button("next", "▶", delta)),
+            )
+    }
+
     fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.config.theme.name.clone();
         let font = self.config.font.size;
@@ -1361,6 +1432,27 @@ impl TerminalApp {
                                     .child("+"),
                             ),
                     ),
+            )
+            .child(self.stepper_row(
+                "Scrollback",
+                "scrollback",
+                format!("{} lines", self.config.scrollback),
+                1000,
+                cx,
+                Self::step_scrollback,
+            ))
+            .child(
+                self.stepper_row(
+                    "Default profile",
+                    "profile",
+                    self.config
+                        .default_profile
+                        .clone()
+                        .unwrap_or_else(|| "(auto)".to_string()),
+                    1,
+                    cx,
+                    Self::step_profile,
+                ),
             )
             .child(row("Profiles", profiles))
             .child(row("Config", path))
