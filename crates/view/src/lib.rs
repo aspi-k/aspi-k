@@ -738,6 +738,23 @@ impl Element for TerminalView {
         }
 
         // Selection: a flat quad per selected span, under the glyphs.
+        // OSC 8 hyperlinks: a thin underline under each visible link span.
+        let underline_h = px(1.0);
+        for link in &self.snapshot.links {
+            if link.row >= rows || link.start >= link.end {
+                continue;
+            }
+            let x = bounds.origin.x + cell_w * link.start as f32;
+            let y = bounds.origin.y + line_h * (link.row + 1) as f32 - underline_h;
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(x, y),
+                    size: size(cell_w * (link.end - link.start) as f32, underline_h),
+                },
+                to_hsla(self.palette.foreground),
+            ));
+        }
+
         if let Some(((start_row, start_col), (end_row, end_col))) = self.snapshot.selection {
             for row in start_row..=end_row.min(rows.saturating_sub(1)) {
                 let (from, to) = if start_row == end_row {

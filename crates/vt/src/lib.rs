@@ -265,6 +265,15 @@ pub struct Cursor {
     pub visible: bool,
 }
 
+/// A hyperlink resolved onto visible viewport cells: `row` (0 = top) and the
+/// column range `start..end` (end exclusive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSpan {
+    pub row: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// A full copy of the visible screen. Convenient for tests; the renderer uses
 /// [`Terminal::for_each_cell`] instead, to avoid allocating per frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -275,6 +284,8 @@ pub struct Snapshot {
     pub selection: Option<((usize, usize), (usize, usize))>,
     /// Row-major, `rows * cols` cells.
     pub cells: Vec<StyledCell>,
+    /// OSC 8 hyperlink spans visible in the viewport.
+    pub links: Vec<LinkSpan>,
     pub cursor: Option<Cursor>,
 }
 
@@ -529,6 +540,39 @@ impl Terminal {
         })
     }
 
+    /// Hyperlink spans resolved to visible viewport rows, clipped to the grid.
+    #[must_use]
+    pub fn visible_links(&self) -> Vec<LinkSpan> {
+        let history = self.term.history_size() as i32;
+        let offset = self.term.grid().display_offset() as i32;
+        let rows = self.rows as i32;
+        let cols = self.cols;
+        let mut out = Vec::new();
+        for link in &self.links {
+            let start_line = link.start.0 - history + offset;
+            let end_line = link.end.0 - history + offset;
+            if end_line < 0 || start_line >= rows {
+                continue;
+            }
+            for row in start_line..=end_line {
+                if row < 0 || row >= rows {
+                    continue;
+                }
+                let from = if row == start_line { link.start.1 } else { 0 };
+                let to = if row == end_line { link.end.1 } else { cols };
+                let to = to.min(cols);
+                if from < to {
+                    out.push(LinkSpan {
+                        row: row as usize,
+                        start: from,
+                        end: to,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Anchor lines where a shell marked a prompt start (OSC 133;A); resolve with
     /// [`Terminal::jump_to_prompt`] or rebase by current history size.
     #[must_use]
@@ -639,6 +683,7 @@ impl Terminal {
             rows: self.rows,
             selection: self.selection_bounds(),
             cells,
+            links: self.visible_links(),
             cursor: Some(Cursor {
                 row: self.cursor().0,
                 col: self.cursor().1,
@@ -1500,6 +1545,14 @@ mod hyperlink_at_tests {
         // Scrolled up one line: everything moves down a row.
         t.scroll(1);
         assert_eq!(t.hyperlink_at(1, 0), Some("https://x"));
+        assert_eq!(
+            t.visible_links(),
+            vec![LinkSpan {
+                row: 1,
+                start: 0,
+                end: 4
+            }]
+        );
     }
 }
 
