@@ -23,6 +23,11 @@ aspi-k-themes.workspace = true
 aspi-k-vt.workspace = true
 aspi-k-view.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+global-hotkey.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
 serial2.workspace = true
 
 [lints]

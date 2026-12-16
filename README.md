@@ -107,9 +107,19 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   are validated in the profile editor.
 - **Connection groups** — optional `group = "work"` on profiles shown as
   `[work] name` in the profile picker and settings list.
-- **Update check scaffold** — palette **Check for updates (GitHub)** queries the
-  latest GitHub release tag via `curl` and reports it in the settings notice
-  banner (does not self-install yet).
+- **Auto-update** — palette **Check for updates (GitHub)** queries the latest
+  release and matches the platform asset; **Install update: <tag>** downloads
+  the release tarball via `curl`, verifies SHA-256 (release digest or `.sha256`
+  sidecar), extracts it and atomically replaces the running binary. Supports
+  Linux x86_64 and macOS x86_64/arm64.
+- **Global hotkey & tray** — `[window] hotkey = "ctrl+Backquote"` registers an
+  OS global hotkey (global-hotkey syntax; Linux X11, macOS) that toggles the
+  window; Linux also registers a StatusNotifierItem tray icon whose activation
+  toggles the window. Palette **Set global hotkey…** edits the chord.
+- **Remote transfers (SFTP-style)** — with an SSH profile focused, palette
+  **Remote transfer: download file… / upload file…** copies a single file over
+  `ssh` (`cat` streaming) in the background, preserving profile args/port and
+  expanding `~` locally and remotely.
 - **Shell integration** — installable bash/zsh/fish scripts embedded in the
   binary (Settings → General or palette "Install shell integration scripts")
   emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes.
@@ -216,7 +226,11 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 - `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines)
 
 Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`
-(visible font families), `ASPI_DUMP=1` (grid geometry), `ASPI_RESIZE_TEST=1`.
+(visible font families), `ASPI_DUMP=1` (grid geometry), `ASPI_RESIZE_TEST=1`,
+tray/hotkey registration errors only printed with `ASPI_STATS=1`.
+
+Window styling: `[window] opacity = 0.9`, `blur = true`,
+`hotkey = "ctrl+Backquote"` (global toggle; empty/unset disables).
 
 Packaging: `packaging/build-deb.sh` installs the binary, desktop entry, icons,
 docs, shell integration scripts and runs desktop/icon cache hooks via

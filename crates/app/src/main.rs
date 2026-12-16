@@ -235,6 +235,25 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             }
             None
         }
+        FormKind::Transfer { .. } => {
+            if field(0).is_empty() {
+                Some("local path cannot be empty".to_string())
+            } else if field(1).is_empty() {
+                Some("remote path cannot be empty".to_string())
+            } else {
+                None
+            }
+        }
+        FormKind::Hotkey => {
+            let chord = field(0);
+            if chord.is_empty() {
+                None
+            } else if let Err(err) = chord.parse::<global_hotkey::hotkey::HotKey>() {
+                Some(format!("invalid global hotkey: {err}"))
+            } else {
+                None
+            }
+        }
         FormKind::Font => {
             let family = field(0);
             if family.is_empty() {
@@ -308,7 +327,214 @@ impl Drop for TunnelProcess {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpdateInfo {
+    tag: String,
+    asset_name: String,
+    asset_url: String,
+    checksum: Option<String>,
+}
+
+#[derive(Debug)]
+enum UpdateOutcome {
+    Checked(Result<Option<UpdateInfo>, String>),
+    Installed(Result<String, String>),
+}
+
+fn update_target_triple() -> Option<&'static str> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some("x86_64-unknown-linux-gnu")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some("x86_64-apple-darwin")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some("aarch64-apple-darwin")
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    {
+        None
+    }
+}
+
+fn update_asset_name() -> Option<String> {
+    update_target_triple().map(|triple| format!("aspi-k-{triple}.tar.xz"))
+}
+
+/// Parse a GitHub release payload and pick the matching aspi-k archive asset.
+fn parse_release_for_asset(json: &str, asset_name: &str) -> Result<UpdateInfo, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid release JSON: {err}"))?;
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "release JSON has no tag_name".to_string())?;
+    let assets = value
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("release {tag} has no assets list"))?;
+    let asset = assets
+        .iter()
+        .find(|asset| asset.get("name").and_then(serde_json::Value::as_str) == Some(asset_name))
+        .ok_or_else(|| format!("release {tag} has no asset {asset_name}"))?;
+    let asset_url = asset
+        .get("browser_download_url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| format!("asset {asset_name} has no download URL"))?
+        .to_string();
+    let checksum = asset
+        .get("digest")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .map(|digest| digest.trim().to_ascii_lowercase())
+        .filter(|digest| digest.len() == 64);
+    Ok(UpdateInfo {
+        tag,
+        asset_name: asset_name.to_string(),
+        asset_url,
+        checksum,
+    })
+}
+
+fn parse_checksum_text(text: &str) -> Option<String> {
+    let first = text.split_whitespace().next()?;
+    let lower = first.to_ascii_lowercase();
+    (lower.len() == 64 && lower.chars().all(|c| c.is_ascii_hexdigit())).then_some(lower)
+}
+
+fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn run_capture(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|err| format!("could not run {program}: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{program} exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn find_file_named(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some(name) && path.is_file() {
+            return Some(path);
+        }
+        if path.is_dir() {
+            dirs.push(path);
+        }
+    }
+    dirs.into_iter().find_map(|dir| find_file_named(&dir, name))
+}
+
+/// Download, verify (SHA-256), extract and atomically replace the running binary.
+fn install_update(info: &UpdateInfo) -> Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!("aspi-k-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)
+        .map_err(|err| format!("could not create {}: {err}", tmp.display()))?;
+    let result = (|| -> Result<String, String> {
+        let archive = tmp.join(&info.asset_name);
+        let archive_arg = archive.to_string_lossy().into_owned();
+        run_capture(
+            "curl",
+            &[
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-o",
+                &archive_arg,
+                &info.asset_url,
+            ],
+        )?;
+        let expected = match &info.checksum {
+            Some(checksum) => checksum.clone(),
+            None => {
+                let checksum_url = format!("{}.sha256", info.asset_url);
+                let text = run_capture("curl", &["-fsSL", "--max-time", "15", &checksum_url])?;
+                parse_checksum_text(&String::from_utf8_lossy(&text))
+                    .ok_or_else(|| "could not parse release checksum".to_string())?
+            }
+        };
+        let actual = sha256_file(&archive)?;
+        if actual != expected {
+            return Err(format!(
+                "checksum mismatch for {}: expected {expected}, got {actual}",
+                info.asset_name
+            ));
+        }
+        let extract = tmp.join("extract");
+        std::fs::create_dir_all(&extract)
+            .map_err(|err| format!("could not create {}: {err}", extract.display()))?;
+        let archive_arg = archive.to_string_lossy().into_owned();
+        let extract_arg = extract.to_string_lossy().into_owned();
+        run_capture("tar", &["-xJf", &archive_arg, "-C", &extract_arg])?;
+        let binary = find_file_named(&extract, "aspi-k")
+            .ok_or_else(|| "release archive has no aspi-k binary".to_string())?;
+        let current = std::env::current_exe()
+            .map_err(|err| format!("could not locate running executable: {err}"))?;
+        let staged = current.with_file_name(format!(".aspi-k-update-{}", std::process::id()));
+        let _ = std::fs::remove_file(&staged);
+        std::fs::copy(&binary, &staged)
+            .map_err(|err| format!("could not stage update at {}: {err}", staged.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                .map_err(|err| format!("could not chmod staged update: {err}"))?;
+        }
+        std::fs::rename(&staged, &current).map_err(|err| {
+            let _ = std::fs::remove_file(&staged);
+            format!("could not replace {}: {err}", current.display())
+        })?;
+        Ok(format!("Installed {} — restart aspi-k to use it", info.tag))
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
 /// Parse `tag_name` from a GitHub release JSON response.
+#[cfg(test)]
 fn latest_release_tag(json: &str) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_str(json).map_err(|err| format!("invalid release JSON: {err}"))?;
@@ -386,6 +612,235 @@ fn send_instance_toggle() -> bool {
     eprintln!("aspi-k: --toggle is only supported on Unix");
     false
 }
+
+/// Arguments for plain `ssh` invocations (args/options + port + destination).
+fn ssh_base_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
+    let target = profile.ssh.as_deref()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let (destination, port) = parse_ssh_target(target);
+    let mut args = profile.args.clone();
+    if let Some(port) = port {
+        args.push("-p".to_string());
+        args.push(port);
+    }
+    args.push(destination);
+    Some(args)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Shell expression for a remote path, preserving leading `~` expansion.
+fn remote_path_expr(path: &str) -> String {
+    let path = path.trim();
+    if path == "~" || path == "~/" {
+        return "\"$HOME\"".to_string();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return format!("~/{}", shell_quote(rest));
+    }
+    shell_quote(path)
+}
+
+/// Copy a single file to/from an SSH host over the system `ssh` binary.
+fn sftp_transfer(
+    profile: &aspi_k_config::Profile,
+    upload: bool,
+    local: &std::path::Path,
+    remote: &str,
+) -> Result<String, String> {
+    let args = ssh_base_args(profile).ok_or_else(|| "profile has no SSH target".to_string())?;
+    let remote_expr = remote_path_expr(remote);
+    if upload {
+        let remote_cmd = format!("cat > {remote_expr}");
+        let file = std::fs::File::open(local)
+            .map_err(|err| format!("could not open {}: {err}", local.display()))?;
+        let output = std::process::Command::new("ssh")
+            .args(&args)
+            .arg(remote_cmd)
+            .stdin(std::process::Stdio::from(file))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|err| format!("could not run ssh: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ssh upload failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(format!("Uploaded {} to {remote}", local.display()))
+    } else {
+        let remote_cmd = format!("cat -- {remote_expr}");
+        if let Some(parent) = local.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+        }
+        let file = std::fs::File::create(local)
+            .map_err(|err| format!("could not create {}: {err}", local.display()))?;
+        let output = std::process::Command::new("ssh")
+            .args(&args)
+            .arg(remote_cmd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(file))
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|err| format!("could not run ssh: {err}"))?;
+        if !output.status.success() {
+            let _ = std::fs::remove_file(local);
+            return Err(format!(
+                "ssh download failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(format!("Downloaded {remote} to {}", local.display()))
+    }
+}
+
+/// Minimal Linux StatusNotifierItem tray icon (left click toggles the window).
+#[cfg(target_os = "linux")]
+fn start_tray() {
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::OwnedObjectPath;
+
+    struct TrayItem;
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl TrayItem {
+        #[zbus(property)]
+        fn id(&self) -> &str {
+            "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn title(&self) -> &str {
+            "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn status(&self) -> &str {
+            "Active"
+        }
+
+        #[zbus(property)]
+        fn category(&self) -> &str {
+            "ApplicationStatus"
+        }
+
+        #[zbus(property)]
+        fn icon_name(&self) -> &str {
+            "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn item_is_menu(&self) -> bool {
+            false
+        }
+
+        #[zbus(property)]
+        fn menu(&self) -> OwnedObjectPath {
+            "/StatusNotifierItem/Menu"
+                .try_into()
+                .unwrap_or_else(|_| OwnedObjectPath::default())
+        }
+
+        fn activate(&self, _x: i32, _y: i32) {
+            TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn secondary_activate(&self, _x: i32, _y: i32) {}
+
+        fn context_menu(&self, _x: i32, _y: i32) {}
+    }
+
+    std::thread::spawn(|| {
+        let result = (|| -> Result<(), String> {
+            let connection = Connection::session().map_err(|err| err.to_string())?;
+            connection
+                .object_server()
+                .at("/StatusNotifierItem", TrayItem)
+                .map_err(|err| err.to_string())?;
+            let watcher = Proxy::new(
+                &connection,
+                "org.kde.StatusNotifierWatcher",
+                "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher",
+            )
+            .map_err(|err| err.to_string())?;
+            let service = connection
+                .unique_name()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "org.kde.StatusNotifierItem".to_string());
+            let _: () = watcher
+                .call("RegisterStatusNotifierItem", &(service.as_str(),))
+                .map_err(|err| err.to_string())?;
+            if stats_enabled() {
+                eprintln!("aspi-k: tray icon registered");
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        })();
+        if let Err(err) = result
+            && stats_enabled()
+        {
+            eprintln!("aspi-k: tray unavailable: {err}");
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_tray() {}
+
+/// Register the configured global hotkey (if any) and bridge presses to the
+/// single-instance toggle flag. The returned manager must be kept alive.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
+    use global_hotkey::GlobalHotKeyEvent;
+    use global_hotkey::hotkey::HotKey;
+    let config = aspi_k_config::load(&aspi_k_config::default_path()).ok()?;
+    let chord = config.window.hotkey?;
+    let hotkey: HotKey = match chord.parse() {
+        Ok(hotkey) => hotkey,
+        Err(err) => {
+            eprintln!("aspi-k: invalid global hotkey {chord:?}: {err}");
+            return None;
+        }
+    };
+    let manager = match global_hotkey::GlobalHotKeyManager::new() {
+        Ok(manager) => manager,
+        Err(err) => {
+            eprintln!("aspi-k: global hotkey unavailable: {err}");
+            return None;
+        }
+    };
+    if let Err(err) = manager.register(hotkey) {
+        eprintln!("aspi-k: could not register global hotkey {chord:?}: {err}");
+        return None;
+    }
+    if stats_enabled() {
+        eprintln!("aspi-k: registered global hotkey {chord:?}");
+    }
+    std::thread::spawn(move || {
+        let receiver = GlobalHotKeyEvent::receiver();
+        while let Ok(event) = receiver.recv() {
+            if event.state() == global_hotkey::HotKeyState::Pressed {
+                TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    Some(manager)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn start_global_hotkey() {}
 
 /// Human summary of a profile's command for the picker/settings lists.
 fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
@@ -938,6 +1393,8 @@ enum FormKind {
     Profile { original: Option<String> },
     Font,
     Theme,
+    Transfer { profile: String, upload: bool },
+    Hotkey,
 }
 
 #[derive(Debug, Clone)]
@@ -1104,6 +1561,10 @@ enum Command {
     StartTunnels(String),
     StopTunnels,
     CheckUpdates,
+    InstallUpdate,
+    SftpDownload,
+    SftpUpload,
+    SetHotkey,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1388,8 +1849,12 @@ struct TerminalApp {
     config_error: Option<String>,
     /// Informational status (update check, tunnel manager) shown in settings.
     notice: Option<String>,
-    /// Background update-check result channel.
-    update_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Background update job result channel.
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateOutcome>>,
+    /// Latest release info found by the update check, ready to install.
+    pending_update: Option<UpdateInfo>,
+    /// Background remote transfer result channel.
+    transfer_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Background SSH port-forward processes owned by this window.
     tunnels: Vec<TunnelProcess>,
     /// Modal multi-field editor (profile, font, theme) when open.
@@ -1665,6 +2130,8 @@ impl TerminalApp {
             config_error,
             notice: None,
             update_rx: None,
+            pending_update: None,
+            transfer_rx: None,
             tunnels: Vec::new(),
             form: None,
             key_capture: None,
@@ -1755,7 +2222,7 @@ impl TerminalApp {
 
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
-                    let mut changed = app.poll_updates();
+                    let mut changed = app.poll_updates() || app.poll_transfer();
                     app.tunnels
                         .retain_mut(|tunnel| !matches!(tunnel.child.try_wait(), Ok(Some(_))));
                     if TOGGLE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -2601,6 +3068,25 @@ impl TerminalApp {
             "Check for updates (GitHub)".to_string(),
             Command::CheckUpdates,
         ));
+        items.push(("Set global hotkey…".to_string(), Command::SetHotkey));
+        if let Some(update) = &self.pending_update {
+            items.push((
+                format!("Install update: {}", update.tag),
+                Command::InstallUpdate,
+            ));
+        }
+        let pane_profile =
+            aspi_k_config::profile_named(&self.config, self.active().profile.as_deref());
+        if pane_profile.is_ssh() {
+            items.push((
+                "Remote transfer: download file…".to_string(),
+                Command::SftpDownload,
+            ));
+            items.push((
+                "Remote transfer: upload file…".to_string(),
+                Command::SftpUpload,
+            ));
+        }
         items.push((
             "Reset configuration to defaults…".to_string(),
             Command::ResetConfig,
@@ -2802,6 +3288,10 @@ impl TerminalApp {
             Command::StartTunnels(name) => self.start_tunnels(&name, cx),
             Command::StopTunnels => self.stop_tunnels(cx),
             Command::CheckUpdates => self.check_updates(cx),
+            Command::InstallUpdate => self.install_update(cx),
+            Command::SftpDownload => self.open_transfer_form(false, cx),
+            Command::SftpUpload => self.open_transfer_form(true, cx),
+            Command::SetHotkey => self.open_hotkey_form(cx),
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -3560,28 +4050,53 @@ impl TerminalApp {
 
     fn check_updates(&mut self, cx: &mut Context<Self>) {
         if self.update_rx.is_some() {
-            self.notice = Some("Update check already in progress…".to_string());
+            self.notice = Some("Update job already in progress…".to_string());
             cx.notify();
             return;
         }
+        let asset_name = update_asset_name();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let url = "https://api.github.com/repos/aspi-k/aspi-k/releases/latest";
-            let result = match std::process::Command::new("curl")
-                .args(["-fsSL", "--max-time", "10", url])
-                .output()
-            {
-                Ok(output) if output.status.success() => {
-                    let text = String::from_utf8_lossy(&output.stdout);
-                    latest_release_tag(&text)
+            let result = (|| -> Result<Option<UpdateInfo>, String> {
+                let Some(asset_name) = asset_name else {
+                    return Err("auto-update is not supported on this platform".to_string());
+                };
+                let url = "https://api.github.com/repos/aspi-k/aspi-k/releases/latest";
+                let body = run_capture("curl", &["-fsSL", "--max-time", "10", url])?;
+                let info = parse_release_for_asset(&String::from_utf8_lossy(&body), &asset_name)?;
+                let latest = info.tag.trim_start_matches(['v', 'V']);
+                if latest == env!("CARGO_PKG_VERSION") {
+                    Ok(None)
+                } else {
+                    Ok(Some(info))
                 }
-                Ok(output) => Err(format!("curl exited with {}", output.status)),
-                Err(err) => Err(format!("curl unavailable: {err}")),
-            };
-            let _ = tx.send(result);
+            })();
+            let _ = tx.send(UpdateOutcome::Checked(result));
         });
         self.update_rx = Some(rx);
         self.notice = Some("Checking for updates…".to_string());
+        cx.notify();
+    }
+
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_rx.is_some() {
+            self.notice = Some("Update job already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(info) = self.pending_update.clone() else {
+            self.notice = Some("Check for updates first".to_string());
+            cx.notify();
+            return;
+        };
+        let tag = info.tag.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = install_update(&info);
+            let _ = tx.send(UpdateOutcome::Installed(result));
+        });
+        self.update_rx = Some(rx);
+        self.notice = Some(format!("Downloading {tag} and verifying checksum…"));
         cx.notify();
     }
 
@@ -3590,25 +4105,118 @@ impl TerminalApp {
             return false;
         };
         match rx.try_recv() {
-            Ok(Ok(tag)) => {
-                let latest = tag.trim_start_matches(['v', 'V']);
-                let current = env!("CARGO_PKG_VERSION");
-                self.notice = Some(if latest == current {
-                    format!("Up to date (v{current})")
-                } else {
-                    format!("Update available: {tag} (current v{current})")
-                });
+            Ok(UpdateOutcome::Checked(Ok(Some(info)))) => {
+                self.notice = Some(format!(
+                    "Update available: {} — run Install update: {}",
+                    info.tag, info.tag
+                ));
+                self.pending_update = Some(info);
                 self.update_rx = None;
                 true
             }
-            Ok(Err(err)) => {
+            Ok(UpdateOutcome::Checked(Ok(None))) => {
+                let current = env!("CARGO_PKG_VERSION");
+                self.notice = Some(format!("Up to date (v{current})"));
+                self.pending_update = None;
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Checked(Err(err))) => {
                 self.notice = Some(format!("Update check failed: {err}"));
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Installed(Ok(message))) => {
+                self.notice = Some(message);
+                self.pending_update = None;
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Installed(Err(err))) => {
+                self.notice = Some(format!("Update install failed: {err}"));
                 self.update_rx = None;
                 true
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.update_rx = None;
+                true
+            }
+        }
+    }
+
+    fn open_hotkey_form(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Hotkey,
+                title: "Global hotkey".to_string(),
+                fields: vec![FormField {
+                    label: "Chord",
+                    value: self.config.window.hotkey.clone().unwrap_or_default(),
+                }],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn open_transfer_form(&mut self, upload: bool, cx: &mut Context<Self>) {
+        let profile = self
+            .active()
+            .profile
+            .clone()
+            .unwrap_or_else(|| aspi_k_config::active_profile(&self.config).0);
+        let target = aspi_k_config::profile_named(&self.config, Some(&profile));
+        if !target.is_ssh() {
+            self.notice = Some("Focused pane is not an SSH profile".to_string());
+            cx.notify();
+            return;
+        }
+        let title = if upload {
+            format!("Upload file via {profile}")
+        } else {
+            format!("Download file via {profile}")
+        };
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Transfer { profile, upload },
+                title,
+                fields: vec![
+                    FormField {
+                        label: "Local path",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Remote path",
+                        value: String::new(),
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn poll_transfer(&mut self) -> bool {
+        let Some(rx) = self.transfer_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                self.notice = Some(message);
+                self.transfer_rx = None;
+                true
+            }
+            Ok(Err(err)) => {
+                self.notice = Some(format!("Remote transfer failed: {err}"));
+                self.transfer_rx = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.transfer_rx = None;
                 true
             }
         }
@@ -4101,6 +4709,53 @@ impl TerminalApp {
                         },
                     );
                     self.config.normalize();
+                    Ok(None)
+                }
+            }
+            FormKind::Transfer { profile, upload } => {
+                let local_raw = value(0);
+                let remote = value(1);
+                let upload = *upload;
+                if local_raw.is_empty() || remote.is_empty() {
+                    Err("Local and remote paths are required".to_string())
+                } else if self.transfer_rx.is_some() {
+                    Err("A remote transfer is already running".to_string())
+                } else {
+                    let profile_cfg = self
+                        .config
+                        .profiles
+                        .get(profile)
+                        .cloned()
+                        .ok_or_else(|| format!("Profile {profile:?} not found"))?;
+                    if !profile_cfg.is_ssh() {
+                        return Err(format!("Profile {profile:?} has no SSH target"));
+                    }
+                    let local = std::path::PathBuf::from(expand_tilde(&local_raw));
+                    let remote_for_thread = remote.clone();
+                    let local_for_thread = local.clone();
+                    let direction = if upload { "Uploading" } else { "Downloading" };
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let result = sftp_transfer(
+                            &profile_cfg,
+                            upload,
+                            &local_for_thread,
+                            &remote_for_thread,
+                        );
+                        let _ = tx.send(result);
+                    });
+                    self.transfer_rx = Some(rx);
+                    self.notice = Some(format!("{direction} via {profile}…"));
+                    Ok(None)
+                }
+            }
+            FormKind::Hotkey => {
+                let chord = value(0);
+                if !chord.is_empty() && chord.parse::<global_hotkey::hotkey::HotKey>().is_err() {
+                    Err("Invalid global hotkey (example: ctrl+Backquote)".to_string())
+                } else {
+                    self.config.window.hotkey = if chord.is_empty() { None } else { Some(chord) };
+                    self.notice = Some("Global hotkey saved; restart aspi-k to apply".to_string());
                     Ok(None)
                 }
             }
@@ -5690,6 +6345,12 @@ impl TerminalApp {
             }
             FormKind::Profile { .. } => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target/remote command override shell"
+            }
+            FormKind::Transfer { .. } => {
+                "Tab/↑↓ switch field · Enter runs transfer in the background · Esc cancels · ~ expands locally/remotely"
+            }
+            FormKind::Hotkey => {
+                "Global hotkey syntax (global-hotkey): e.g. ctrl+Backquote, Super+Space; empty disables · Enter saves · Esc cancels"
             }
             FormKind::Font => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
@@ -8134,6 +8795,8 @@ fn main() {
         return;
     }
     start_instance_listener();
+    let _hotkey_manager = start_global_hotkey();
+    start_tray();
     application().run(|cx: &mut App| {
         // `ASPI_FONTS=1` dumps what GPUI can actually see.
         if std::env::var_os("ASPI_FONTS").is_some() {
@@ -8558,6 +9221,67 @@ mod keymap_tests {
             ..Default::default()
         };
         assert!(ssh_tunnel_args(&no_forwards).is_none());
+    }
+
+    #[test]
+    fn release_asset_and_checksum_helpers_work() {
+        let json = r#"{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {"name": "aspi-k-x86_64-unknown-linux-gnu.tar.xz",
+                 "browser_download_url": "https://example.com/aspi-k.tar.xz",
+                 "digest": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+            ]
+        }"#;
+        let info = parse_release_for_asset(json, "aspi-k-x86_64-unknown-linux-gnu.tar.xz")
+            .expect("release");
+        assert_eq!(info.tag, "v0.2.0");
+        assert_eq!(info.asset_url, "https://example.com/aspi-k.tar.xz");
+        assert_eq!(info.checksum.unwrap(), "a".repeat(64));
+        assert!(parse_release_for_asset(json, "missing.tar.xz").is_err());
+
+        assert_eq!(
+            parse_checksum_text(
+                "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  aspi-k.tar.xz"
+            )
+            .unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(parse_checksum_text("not-a-checksum file").is_none());
+
+        let dir = std::env::temp_dir().join(format!("aspi-k-sha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("abc.txt");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&file).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("aspi-k"), b"bin").unwrap();
+        assert!(find_file_named(&dir, "aspi-k").is_some());
+        assert!(find_file_named(&dir, "missing").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_quote_and_remote_paths_are_safe() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(remote_path_expr("~/my file.txt"), "~/'my file.txt'");
+        assert_eq!(remote_path_expr("~"), "\"$HOME\"");
+        assert_eq!(remote_path_expr("/tmp/a b"), "'/tmp/a b'");
+        assert_eq!(
+            ssh_base_args(&aspi_k_config::Profile {
+                ssh: Some("u@h:2222".to_string()),
+                args: vec!["-o".to_string(), "BatchMode=yes".to_string()],
+                ..Default::default()
+            })
+            .unwrap(),
+            vec!["-o", "BatchMode=yes", "-p", "2222", "u@h"]
+        );
     }
 
     #[test]

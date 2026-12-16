@@ -96,6 +96,14 @@ impl Config {
         } else {
             1.0
         };
+        if let Some(hotkey) = self.window.hotkey.take() {
+            let hotkey = hotkey.trim();
+            self.window.hotkey = if hotkey.is_empty() {
+                None
+            } else {
+                Some(hotkey.to_string())
+            };
+        }
         if self
             .shell
             .as_deref()
@@ -278,6 +286,9 @@ pub struct WindowStyle {
     /// Ask the compositor to blur content behind a translucent window
     /// (`WindowBackgroundAppearance::Blurred`); compositor support varies.
     pub blur: bool,
+    /// Optional global hotkey to toggle the window (global-hotkey syntax, e.g.
+    /// `ctrl+Backquote` or `Super+Space`). Applied at startup; Linux is X11-only.
+    pub hotkey: Option<String>,
 }
 
 impl Default for WindowStyle {
@@ -285,6 +296,7 @@ impl Default for WindowStyle {
         Self {
             opacity: 1.0,
             blur: false,
+            hotkey: None,
         }
     }
 }

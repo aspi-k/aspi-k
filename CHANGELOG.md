@@ -10,6 +10,22 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Full auto-update**: release check parses GitHub release assets with
+  serde_json and picks `aspi-k-<target>.tar.xz`; **Install update: <tag>** downloads
+  via curl, verifies SHA-256 (`sha2`; release asset digest or `.sha256` sidecar),
+  extracts with tar, and atomically replaces the running binary (Linux x86_64,
+  macOS x86_64/arm64). Background job status shown in settings notice banner.
+- **Global hotkey**: new `[window] hotkey` config (global-hotkey syntax) registered
+  at startup with `global-hotkey`; events toggle the window through the existing
+  toggle flag; palette **Set global hotkey…** form; normalized/validated config.
+- **Linux system tray**: minimal StatusNotifierItem via `zbus` blocking thread
+  (Id/Title/Status/Category/IconName, Activate -> toggle window); quietly
+  skipped when no watcher/session bus.
+- **SFTP-style remote transfers**: palette download/upload commands for focused
+  SSH profiles stream single files over system `ssh` (`cat`), preserve profile
+  args/port, quote remote paths safely, expand `~`, run in a background thread,
+  and report results in the notice banner.
+
 - **Serial profiles**: `Profile.serial` / `Profile.baud` open a raw serial port
   directly (`serial2`, already in the dependency graph) as a tab pane; palette/
   settings forms expose Serial device/Baud fields; reader thread feeds the VT;
