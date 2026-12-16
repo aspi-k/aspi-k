@@ -61,6 +61,8 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Tab context menu**: right-click a tab for Rename Tab… / Duplicate Tab / New
+  Tab / Close Tab (mouse + keyboard navigation, accessible menu/menu-item roles).
 - **Window transparency/blur**: new `[window] opacity` (0.2–1.0) and `blur`
   settings with Appearance controls; translucent backdrop delegates to GPUI
   `WindowBackgroundAppearance::{Transparent,Blurred}` and the terminal view

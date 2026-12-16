@@ -966,6 +966,8 @@ struct TerminalApp {
     zoom: f32,
     /// Open pane context menu: (pane id, selected item, screen x, screen y).
     menu: Option<(usize, usize, f32, f32)>,
+    /// Open tab context menu: (tab index, selected item, screen x, screen y).
+    tab_menu: Option<(usize, usize, f32, f32)>,
     settings_open: bool,
     settings_page: SettingsPage,
     /// Last config load/save/validation error, shown in the settings panel.
@@ -1077,6 +1079,8 @@ fn bg_hsla(color: u32, alpha: f32) -> gpui::Hsla {
 
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
+/// Items in the tab context menu, in order.
+const TAB_MENU_ITEMS: [&str; 4] = ["Rename Tab…", "Duplicate Tab", "New Tab", "Close Tab"];
 
 /// How a window should be initialised/session-managed.
 enum WindowMode {
@@ -1201,6 +1205,7 @@ impl TerminalApp {
             search: None,
             zoom: 1.0,
             menu: None,
+            tab_menu: None,
             settings_open: false,
             settings_page: SettingsPage::General,
             config_error,
@@ -1853,13 +1858,7 @@ impl TerminalApp {
             Command::ReopenTab => self.reopen_closed_tab(cx),
             Command::RenameTab => {
                 let index = self.active;
-                let current = self
-                    .tabs
-                    .get(index)
-                    .and_then(|tab| tab.custom_title.clone())
-                    .unwrap_or_default();
-                self.rename_tab_prompt = Some((index, current));
-                cx.notify();
+                self.open_rename_tab_prompt(index, cx);
             }
             Command::DuplicateTab => self.duplicate_tab(cx),
             Command::TogglePaneMaximize => {
@@ -3841,13 +3840,7 @@ impl TerminalApp {
             "reopen_tab" => self.reopen_closed_tab(cx),
             "rename_tab" => {
                 let index = self.active;
-                let current = self
-                    .tabs
-                    .get(index)
-                    .and_then(|tab| tab.custom_title.clone())
-                    .unwrap_or_default();
-                self.rename_tab_prompt = Some((index, current));
-                cx.notify();
+                self.open_rename_tab_prompt(index, cx);
             }
             "duplicate_tab" => self.duplicate_tab(cx),
             "pane_maximize" => {
@@ -4038,10 +4031,18 @@ impl TerminalApp {
     }
 
     fn duplicate_tab(&mut self, cx: &mut Context<Self>) {
-        let focused = self.active_tab().focused();
+        let index = self.active;
+        self.duplicate_tab_at(index, cx);
+    }
+
+    fn duplicate_tab_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(source) = self.tabs.get(index) else {
+            return;
+        };
+        let focused = source.focused();
         let profile = focused.profile.clone();
         let cwd = focused.current_cwd();
-        let custom_title = self.active_tab().custom_title.clone();
+        let custom_title = source.custom_title.clone();
         let mut tab = Tab::new_with_profile_at(
             &self.palette,
             &self.config,
@@ -4061,11 +4062,39 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn open_rename_tab_prompt(&mut self, index: usize, cx: &mut Context<Self>) {
+        let current = self
+            .tabs
+            .get(index)
+            .and_then(|tab| tab.custom_title.clone())
+            .unwrap_or_default();
+        self.rename_tab_prompt = Some((index, current));
+        self.tab_menu = None;
+        cx.notify();
+    }
+
+    fn run_tab_menu_item(&mut self, tab: usize, item: usize, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        match item {
+            0 => {
+                if tab < self.tabs.len() {
+                    self.switch_tab(tab, cx);
+                    self.open_rename_tab_prompt(tab, cx);
+                }
+            }
+            1 => self.duplicate_tab_at(tab, cx),
+            2 => self.open_tab(cx),
+            3 => self.close_tab(tab, cx),
+            _ => {}
+        }
+    }
+
     /// Close the tab at `index`. Closing the last tab closes the window.
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
         }
+        self.tab_menu = None;
         let node = self.tabs[index].session_node();
         self.closed_tabs.push(node);
         if self.closed_tabs.len() > 10 {
@@ -4477,6 +4506,34 @@ impl TerminalApp {
                     state.selected = 0;
                 }
                 cx.notify();
+            }
+            return;
+        }
+
+        // The tab context menu owns the keyboard while open.
+        if let Some((tab, selected, _, _)) = self.tab_menu {
+            match event.keystroke.key.as_str() {
+                "up" => {
+                    self.tab_menu = Some((
+                        tab,
+                        (selected + TAB_MENU_ITEMS.len() - 1) % TAB_MENU_ITEMS.len(),
+                        0.0,
+                        0.0,
+                    ));
+                    cx.notify();
+                }
+                "down" => {
+                    self.tab_menu = Some((tab, (selected + 1) % TAB_MENU_ITEMS.len(), 0.0, 0.0));
+                    cx.notify();
+                }
+                "escape" => {
+                    self.tab_menu = None;
+                    cx.notify();
+                }
+                "enter" => {
+                    self.run_tab_menu_item(tab, selected, cx);
+                }
+                _ => {}
             }
             return;
         }
@@ -4897,6 +4954,20 @@ impl TerminalApp {
                             this.close_tab(index, cx);
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.menu = None;
+                            this.tab_menu = Some((
+                                index,
+                                0,
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                            ));
+                            cx.notify();
+                        }),
+                    )
                     .on_mouse_move(
                         cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
                             if event.pressed_button != Some(MouseButton::Left) {
@@ -5282,6 +5353,58 @@ impl Render for TerminalApp {
             })
             .when_some(self.key_capture.clone(), |shell, action| {
                 shell.child(self.render_key_capture(&action))
+            })
+            .when_some(self.tab_menu, |shell, (tab, selected, x, y)| {
+                let rows: Vec<_> = TAB_MENU_ITEMS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        div()
+                            .id(SharedString::from(format!("tab-menu-{index}")))
+                            .role(Role::MenuItem)
+                            .aria_label(*label)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(rgb(if index == selected {
+                                0x0031_3d4f
+                            } else {
+                                TAB_IDLE
+                            }))
+                            .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
+                            .hover(|s| s.bg(rgb(0x0026_3345)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.run_tab_menu_item(tab, index, cx);
+                            }))
+                            .child(SharedString::from(*label))
+                    })
+                    .collect();
+                shell.child(
+                    div()
+                        .id("tab-menu")
+                        .role(Role::Menu)
+                        .aria_label("Tab menu")
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .min_w(px(160.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(0x0013_1a24))
+                        .border_1()
+                        .border_color(rgb(0x002a_3442))
+                        .font_family(FONT)
+                        .text_sm()
+                        .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
+                            this.tab_menu = None;
+                            cx.notify();
+                        }))
+                        .children(rows),
+                )
             })
             .when_some(self.menu, |shell, (pane, selected, x, y)| {
                 let rows: Vec<_> = MENU_ITEMS
