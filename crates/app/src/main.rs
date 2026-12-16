@@ -762,8 +762,11 @@ impl Tab {
         direction: split::Direction,
     ) -> Option<usize> {
         let new_id = self.tree.split(self.focused, direction)?;
+        // New panes inherit the focused pane's profile, so splitting an SSH
+        // session opens another session for the same target (not a local shell).
+        let profile = self.focused().profile.clone();
         self.panes
-            .insert(new_id, Pane::spawn(palette, config, None));
+            .insert(new_id, Pane::spawn(palette, config, profile.as_deref()));
         self.focused = new_id;
         Some(new_id)
     }
@@ -5048,6 +5051,31 @@ mod keymap_tests {
             TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
             Some(b"\x1b[97;1;97u".as_slice())
         );
+    }
+
+    #[test]
+    fn split_inherits_focused_pane_profile() {
+        let palette = Palette::one_dark();
+        let mut config = Config::default();
+        config.profiles.insert(
+            "work".to_string(),
+            aspi_k_config::Profile {
+                shell: Some("/bin/sh".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut tab = Tab::new_with_profile(&palette, &config, Some("work"));
+        assert_eq!(tab.focused().profile.as_deref(), Some("work"));
+        let new_id = tab
+            .split(&palette, &config, split::Direction::Horizontal)
+            .expect("split");
+        assert_eq!(tab.pane(new_id).profile.as_deref(), Some("work"));
+        assert_eq!(tab.focused, new_id);
+        for pane in tab.panes.values_mut() {
+            if let Some(pty) = pane.pty.as_mut() {
+                let _ = pty.kill();
+            }
+        }
     }
 
     #[test]
