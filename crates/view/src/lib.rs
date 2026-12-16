@@ -499,6 +499,7 @@ pub struct TerminalView {
     font: Font,
     font_size: Pixels,
     ligatures: bool,
+    transparent_background: bool,
     layout: LayoutWatcher,
     cache: ShapedCache,
     row_cache: RowCache,
@@ -532,6 +533,7 @@ impl TerminalView {
             },
             font_size: px(DEFAULT_FONT_SIZE),
             ligatures: true,
+            transparent_background: false,
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
             row_cache: RowCache::new(),
@@ -566,6 +568,14 @@ impl TerminalView {
     #[must_use]
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = size;
+        self
+    }
+
+    /// Skip painting the full-grid background quad so a translucent window
+    /// backdrop (palette background with alpha) shows through.
+    #[must_use]
+    pub fn transparent_background(mut self, transparent: bool) -> Self {
+        self.transparent_background = transparent;
         self
     }
 
@@ -839,7 +849,9 @@ impl Element for TerminalView {
         let mut shape_ns: u64 = 0;
 
         let (cell_w, line_h) = self.cell_size(window);
-        window.paint_quad(fill(bounds, to_hsla(self.palette.background)));
+        if !self.transparent_background {
+            window.paint_quad(fill(bounds, to_hsla(self.palette.background)));
+        }
 
         let cols = self.snapshot.cols;
         let rows = self.snapshot.rows;

@@ -83,8 +83,9 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   general options: theme/font size/family/fallbacks, theme import and colour
   overrides with validation, profile CRUD (shell or SSH target, args, cwd, env,
   default, delete), keybinding rebind/unbind/reset, scrollback, default
-  profile/layout, clipboard-read toggle, open config file, config error display;
-  writes through to `config.toml`.
+  profile/layout, clipboard-read / ligatures / window-opacity / window-blur
+  controls, open config file, config error display; writes through to
+  `config.toml`.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress
@@ -123,6 +124,10 @@ family = "DejaVu Sans Mono"
 size = 14.0
 ligatures = true                    # OpenType calt ligatures when the font has them
 fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
+
+[window]
+opacity = 1.0                       # 0.2..=1.0; < 1 asks the compositor for transparency
+blur = false                        # compositor blur behind a translucent window (if supported)
 
 [theme]
 name = "one-dark"                   # one-dark | dracula | solarized-dark | gruvbox-dark

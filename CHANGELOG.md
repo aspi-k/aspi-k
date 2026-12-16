@@ -61,6 +61,11 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Window transparency/blur**: new `[window] opacity` (0.2–1.0) and `blur`
+  settings with Appearance controls; translucent backdrop delegates to GPUI
+  `WindowBackgroundAppearance::{Transparent,Blurred}` and the terminal view
+  skips its opaque background quad so the compositor shows through (where
+  supported by the compositor).
 - **Multi-window session restore**: each secondary window saves its layout to
   `$XDG_CONFIG_HOME/aspi-k/windows/window-N`; all saved secondary windows reopen
   on launch; closing the primary window quits gracefully and `on_app_quit` saves

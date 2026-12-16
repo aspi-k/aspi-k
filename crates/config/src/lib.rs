@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub font: Font,
     pub theme: Theme,
+    pub window: WindowStyle,
     /// Lines of scrollback kept per terminal.
     pub scrollback: usize,
     /// Shell to spawn. `None` means `$SHELL`, then `/bin/bash`, then `/bin/sh`.
@@ -49,6 +50,7 @@ impl Default for Config {
         Self {
             font: Font::default(),
             theme: Theme::default(),
+            window: WindowStyle::default(),
             scrollback: 10_000,
             shell: None,
             profiles: BTreeMap::new(),
@@ -136,6 +138,27 @@ impl Default for Font {
                 "Symbols Nerd Font".to_string(),
                 "DejaVu Sans".to_string(),
             ],
+        }
+    }
+}
+
+/// `[window]` section: compositor transparency/blur support.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowStyle {
+    /// Background opacity in `0.2..=1.0` (1.0 = opaque). Values outside the range
+    /// are clamped by the app.
+    pub opacity: f32,
+    /// Ask the compositor to blur content behind a translucent window
+    /// (`WindowBackgroundAppearance::Blurred`); compositor support varies.
+    pub blur: bool,
+}
+
+impl Default for WindowStyle {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            blur: false,
         }
     }
 }
@@ -648,6 +671,16 @@ mod key_tests {
         let old = parse("[profiles.local]\nshell = \"/bin/bash\"").unwrap();
         assert!(old.profiles["local"].ssh.is_none());
         assert!(!old.profiles["local"].is_ssh());
+    }
+
+    #[test]
+    fn window_style_defaults_and_parses() {
+        let default = Config::default();
+        assert_eq!(default.window.opacity, 1.0);
+        assert!(!default.window.blur);
+        let cfg = parse("[window]\nopacity = 0.85\nblur = true").unwrap();
+        assert_eq!(cfg.window.opacity, 0.85);
+        assert!(cfg.window.blur);
     }
 
     #[test]

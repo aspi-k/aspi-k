@@ -983,6 +983,8 @@ struct TerminalApp {
     /// True for the primary window (it also restores `default_layout`/`session`
     /// and exits the app when its last tab/window closes).
     persist_session: bool,
+    /// Last applied platform window background mode (0 opaque, 1 transparent, 2 blurred).
+    window_bg_mode: u8,
     /// Timestamp of the last user input, so the poll loop stays on the fast
     /// cadence briefly after typing.
     last_input: Instant,
@@ -1064,6 +1066,13 @@ fn open_uri(uri: &str) {
         eprintln!("aspi-k: open hyperlink {uri}");
     }
     open_external(uri);
+}
+
+/// Convert `0xRRGGBB` + alpha into GPUI `Hsla`.
+fn bg_hsla(color: u32, alpha: f32) -> gpui::Hsla {
+    let mut color: gpui::Hsla = gpui::rgb(color).into();
+    color.a *= alpha.clamp(0.0, 1.0);
+    color
 }
 
 /// Items in the pane context menu, in order.
@@ -1201,6 +1210,7 @@ impl TerminalApp {
             last_session: None,
             session_path,
             persist_session,
+            window_bg_mode: 0,
             last_input: Instant::now(),
             closed_tabs: Vec::new(),
             keys,
@@ -1730,6 +1740,7 @@ impl TerminalApp {
                     .font_fallbacks(self.config.font.fallbacks.clone())
                     .font_size(px(self.config.font.size * self.zoom))
                     .ligatures(self.config.font.ligatures)
+                    .transparent_background(self.config.window.opacity < 0.999)
                     .highlights(highlights),
             )
     }
@@ -2289,6 +2300,19 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn step_opacity(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (self.config.window.opacity + delta).clamp(0.2, 1.0);
+        self.config.window.opacity = (next * 100.0).round() / 100.0;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn toggle_window_blur(&mut self, cx: &mut Context<Self>) {
+        self.config.window.blur = !self.config.window.blur;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn step_profile(&mut self, delta: isize, cx: &mut Context<Self>) {
         let names = aspi_k_config::profile_names(&self.config);
         let count = names.len() as isize + 1;
@@ -2705,6 +2729,82 @@ impl TerminalApp {
                                 "Allowed"
                             } else {
                                 "Blocked"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Window opacity")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("opacity-dec")
+                                    .role(Role::Button)
+                                    .aria_label("Decrease window opacity")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.step_opacity(-0.05, cx);
+                                    }))
+                                    .child("◀"),
+                            )
+                            .child(div().text_color(rgb(0x00c8_d3e0)).child(SharedString::from(
+                                format!("{:.0}%", self.config.window.opacity * 100.0),
+                            )))
+                            .child(
+                                div()
+                                    .id("opacity-inc")
+                                    .role(Role::Button)
+                                    .aria_label("Increase window opacity")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.step_opacity(0.05, cx);
+                                    }))
+                                    .child("▶"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Window blur")
+                    .child(
+                        div()
+                            .id("window-blur-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Window blur")
+                            .aria_toggled(Toggled::from(self.config.window.blur))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_window_blur(cx);
+                            }))
+                            .child(if self.config.window.blur {
+                                "Enabled"
+                            } else {
+                                "Disabled"
                             }),
                     ),
             )
@@ -4956,6 +5056,25 @@ impl Render for TerminalApp {
         }
         let window_size = window.window_bounds().get_bounds().size;
         let band = px(RESIZE_BAND);
+        let opacity = self.config.window.opacity.clamp(0.2, 1.0);
+        let bg_mode = if opacity < 0.999 {
+            if self.config.window.blur { 2 } else { 1 }
+        } else {
+            0
+        };
+        if self.window_bg_mode != bg_mode {
+            self.window_bg_mode = bg_mode;
+            window.set_background_appearance(match bg_mode {
+                0 => WindowBackgroundAppearance::Opaque,
+                2 => WindowBackgroundAppearance::Blurred,
+                _ => WindowBackgroundAppearance::Transparent,
+            });
+        }
+        let backdrop = if opacity < 0.999 {
+            bg_hsla(self.palette.background.to_u32(), opacity)
+        } else {
+            bg_hsla(BG, 1.0)
+        };
 
         div()
             .id("window-shell")
@@ -5002,7 +5121,7 @@ impl Render for TerminalApp {
                     .flex()
                     .flex_col()
                     .size_full()
-                    .bg(rgb(BG))
+                    .bg(backdrop)
                     .when(client, |div| div.p(shadow).rounded(px(8.0)))
                     .on_mouse_down(
                         MouseButton::Left,
