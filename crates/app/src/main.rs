@@ -843,6 +843,9 @@ enum Command {
     ImportProfiles,
     ResetConfig,
     OpenConfigFolder,
+    CopyConfigPath,
+    OpenLayoutsFolder,
+    CopyLayoutsPath,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -2269,6 +2272,12 @@ impl TerminalApp {
         items.push(("Export profiles…".to_string(), Command::ExportProfiles));
         items.push(("Import profiles…".to_string(), Command::ImportProfiles));
         items.push(("Open config folder".to_string(), Command::OpenConfigFolder));
+        items.push(("Copy config path".to_string(), Command::CopyConfigPath));
+        items.push((
+            "Open layouts folder".to_string(),
+            Command::OpenLayoutsFolder,
+        ));
+        items.push(("Copy layouts path".to_string(), Command::CopyLayoutsPath));
         items.push((
             "Reset configuration to defaults…".to_string(),
             Command::ResetConfig,
@@ -2431,6 +2440,25 @@ impl TerminalApp {
                 if let Some(parent) = self.config_path.parent() {
                     open_external(&parent.display().to_string());
                 }
+                cx.notify();
+            }
+            Command::CopyConfigPath => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    self.config_path.display().to_string(),
+                ));
+                cx.notify();
+            }
+            Command::OpenLayoutsFolder => {
+                let layouts = session::layouts_path();
+                if let Some(parent) = layouts.parent() {
+                    open_external(&parent.display().to_string());
+                }
+                cx.notify();
+            }
+            Command::CopyLayoutsPath => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    session::layouts_path().display().to_string(),
+                ));
                 cx.notify();
             }
             Command::ResetConfig => {

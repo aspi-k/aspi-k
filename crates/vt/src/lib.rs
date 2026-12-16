@@ -1673,6 +1673,33 @@ mod tests {
     }
 
     #[test]
+    fn sgr_dim_and_hidden_are_preserved() {
+        let mut t = Terminal::new(6, 2, 0);
+        t.feed(b"\x1b[2;8mH\x1b[0mN");
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        let hidden = snap.cell(0, 0).unwrap();
+        assert!(hidden.style.dim);
+        assert!(hidden.style.hidden);
+        assert_eq!(hidden.ch, ' ', "hidden cells are blanked");
+        let normal = snap.cell(0, 1).unwrap();
+        assert!(!normal.style.dim);
+        assert!(!normal.style.hidden);
+    }
+
+    #[test]
+    fn sgr_reset_attributes_clear_underline_and_strike() {
+        let mut t = Terminal::new(8, 2, 0);
+        t.feed(b"\x1b[1;3;4;9mA\x1b[22;23;24;29mB");
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        let a = snap.cell(0, 0).unwrap();
+        assert!(a.style.bold && a.style.italic && a.style.underline && a.style.strikethrough);
+        let b = snap.cell(0, 1).unwrap();
+        assert!(!b.style.bold && !b.style.italic && !b.style.underline && !b.style.strikethrough);
+    }
+
+    #[test]
     fn sgr_bold_and_italic_become_flags() {
         let mut t = term();
         t.feed(b"\x1b[1;3mX\x1b[0mY");

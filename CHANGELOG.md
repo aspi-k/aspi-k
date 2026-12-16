@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Config/layouts path actions**: palette entries “Copy config path”, “Open
+  layouts folder” and “Copy layouts path”. Added VT tests for SGR dim/hidden and
+  SGR attribute resets (22/23/24/29).
 - **Focus reporting (DECSET 1004)**: `Terminal::focus_reporting()` reports mode
   1004; window focus in/out subscriptions send `ESC[I` / `ESC[O` to the active
   pane when enabled; tested mode toggle.
