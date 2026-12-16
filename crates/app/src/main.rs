@@ -874,6 +874,7 @@ struct SearchState {
     query: String,
     matches: Vec<SearchMatch>,
     current: usize,
+    case_sensitive: bool,
 }
 
 /// A tab: a tree of panes, one of which has focus.
@@ -5221,12 +5222,12 @@ impl TerminalApp {
     /// Run the query against the active tab and jump to the first hit.
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette;
-        let query = match &self.search {
-            Some(state) => state.query.clone(),
+        let (query, case_sensitive) = match &self.search {
+            Some(state) => (state.query.clone(), state.case_sensitive),
             None => return,
         };
         let tab = self.active_mut();
-        let matches = tab.term.search(&query);
+        let matches = tab.term.search_with_case(&query, case_sensitive);
         if let Some(first) = matches.first() {
             tab.term.scroll_to_line(first.line);
         }
@@ -5368,6 +5369,7 @@ impl TerminalApp {
                     query: String::new(),
                     matches: Vec::new(),
                     current: 0,
+                    case_sensitive: false,
                 });
                 cx.notify();
             }
@@ -6262,6 +6264,13 @@ impl TerminalApp {
 
         // The search box owns the keyboard while it is open.
         if self.search.is_some() {
+            if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("i") {
+                if let Some(state) = &mut self.search {
+                    state.case_sensitive = !state.case_sensitive;
+                }
+                self.run_search(cx);
+                return;
+            }
             match event.keystroke.key.as_str() {
                 "escape" => {
                     let palette = self.palette;
@@ -7187,16 +7196,22 @@ impl Render for TerminalApp {
                 shell.child(self.render_picker(selected, cx))
             })
             .when_some(
-                self.search
-                    .as_ref()
-                    .map(|s| (s.query.clone(), s.matches.len(), s.current)),
-                |shell, (query, total, current)| {
+                self.search.as_ref().map(|s| {
+                    (
+                        s.query.clone(),
+                        s.matches.len(),
+                        s.current,
+                        s.case_sensitive,
+                    )
+                }),
+                |shell, (query, total, current, case_sensitive)| {
+                    let mode = if case_sensitive { " [Aa]" } else { "" };
                     let label = if query.is_empty() {
-                        "Find: ".to_string()
+                        format!("Find{mode}: ")
                     } else if total == 0 {
-                        format!("Find: {query}  (no matches)")
+                        format!("Find{mode}: {query}  (no matches)")
                     } else {
-                        format!("Find: {query}  ({}/{total})", current + 1)
+                        format!("Find{mode}: {query}  ({}/{total})", current + 1)
                     };
                     shell.child(
                         div()

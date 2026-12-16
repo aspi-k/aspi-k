@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Search case toggle**: `Terminal::search_with_case(query, case_sensitive)`; Find
+  overlay shows `[Aa]` when active and `Ctrl+I` toggles case sensitivity while
+  typing (re-runs search); default remains case-insensitive.
 - **Config/layouts path actions**: palette entries “Copy config path”, “Open
   layouts folder” and “Copy layouts path”. Added VT tests for SGR dim/hidden and
   SGR attribute resets (22/23/24/29).

@@ -1418,7 +1418,17 @@ impl Terminal {
     /// search and is not what a terminal user expects from `Ctrl+F` on a command.
     #[must_use]
     pub fn search(&self, query: &str) -> Vec<SearchMatch> {
-        let needle = query.to_lowercase();
+        self.search_with_case(query, false)
+    }
+
+    /// Search the buffer, optionally case-sensitively.
+    #[must_use]
+    pub fn search_with_case(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
+        let needle = if case_sensitive {
+            query.to_string()
+        } else {
+            query.to_lowercase()
+        };
         if needle.is_empty() {
             return Vec::new();
         }
@@ -1439,13 +1449,17 @@ impl Terminal {
                 })
                 .collect();
             let text = text.trim_end();
-            let lowered = text.to_lowercase();
+            let haystack = if case_sensitive {
+                text.to_string()
+            } else {
+                text.to_lowercase()
+            };
             let mut from = 0;
-            while let Some(pos) = lowered[from..].find(&needle) {
-                // Byte offsets in the lowercased string are not cell offsets; count
+            while let Some(pos) = haystack[from..].find(&needle) {
+                // Byte offsets in the normalized string are not cell offsets; count
                 // characters from the start of the line instead.
                 let byte_index = from + pos;
-                let col = lowered[..byte_index].chars().count();
+                let col = haystack[..byte_index].chars().count();
                 matches.push(SearchMatch {
                     line,
                     col,
@@ -1962,6 +1976,16 @@ mod tests {
             found.iter().any(|m| m.line >= 0),
             "screen match expected: {found:?}"
         );
+    }
+
+    #[test]
+    fn search_can_be_case_sensitive() {
+        let mut t = Terminal::new(20, 3, 10);
+        t.feed(b"Hello hello\r\n");
+        assert_eq!(t.search_with_case("Hello", true).len(), 1);
+        assert_eq!(t.search_with_case("hello", true).len(), 1);
+        assert_eq!(t.search_with_case("HELLO", true).len(), 0);
+        assert_eq!(t.search("HELLO").len(), 2);
     }
 
     #[test]
