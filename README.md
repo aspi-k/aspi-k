@@ -59,7 +59,7 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
   prompt/output anchors, exit code; palette can copy last command/output or
   scroll to output), **ligature toggle** (`[font] ligatures`), **visual bell**
-  indicator on tabs; **AccessKit accessibility** exposing each terminal as
+  indicator on tabs, clear scrollback with OSC 8/133 anchor rebasing; **AccessKit accessibility** exposing each terminal as
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
@@ -178,7 +178,8 @@ Defaults (all except `Alt+1..9` and overlay/search editing keys can be remapped 
 | `profile_picker` | `Ctrl+Shift+P` | `command_palette` | `Ctrl+Shift+Space` |
 | `zoom_in` / `zoom_out` / `zoom_reset` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `prompt_up` / `prompt_down` | `Alt+Shift+Up/Down` |
 | `settings` | `Ctrl+,` | `reopen_tab` | `Ctrl+Shift+R` |
-| `pane_maximize` | `Ctrl+Shift+M` | `duplicate_tab` | unbound |
+| `pane_maximize` | `Ctrl+Shift+M` | `clear_scrollback` | `Ctrl+Shift+K` |
+| `duplicate_tab` | unbound | `rename_tab` | unbound |
 
 Mouse: drag a tab to reorder · drag a split divider to resize · drag the right-edge
 scrollbar · Ctrl+click a hyperlink · right-click a pane for Split/Close/New Tab ·

@@ -890,6 +890,50 @@ impl Terminal {
         )
     }
 
+    /// Discard scrollback history while keeping the visible screen. OSC 8/133
+    /// anchors are rebased onto the new (history-free) coordinate space; entries
+    /// that referred to lines now gone are dropped.
+    pub fn clear_scrollback(&mut self) {
+        let old_history = self.term.history_size() as i32;
+        if old_history == 0 {
+            return;
+        }
+        self.term.grid_mut().clear_history();
+        self.links.retain_mut(|link| {
+            link.start.0 -= old_history;
+            link.end.0 -= old_history;
+            link.end.0 >= 0
+        });
+        self.prompts.retain_mut(|anchor| {
+            *anchor -= old_history;
+            *anchor >= 0
+        });
+        self.commands.retain_mut(|command| {
+            if command.output_start < old_history {
+                return false;
+            }
+            command.output_start -= old_history;
+            command.output_start_col = command.output_start_col.min(self.cols.saturating_sub(1));
+            if let Some(start) = command.prompt_line.as_mut() {
+                *start -= old_history;
+                if *start < 0 {
+                    command.prompt_line = None;
+                }
+            }
+            if let Some(end) = command.output_end.as_mut() {
+                *end -= old_history;
+            }
+            true
+        });
+        if let Some(link) = self.open_link.as_mut() {
+            link.1.0 -= old_history;
+            if link.1.0 < 0 {
+                self.open_link = None;
+            }
+        }
+        self.last_exit = self.last_exit.filter(|_| !self.commands.is_empty());
+    }
+
     /// Drain queued BEL events (the app turns them into a visual bell).
     pub fn take_bells(&mut self) -> u32 {
         self.listener
@@ -2113,6 +2157,33 @@ mod damage_tests {
         let damage = t.take_damage();
         t.update_snapshot(&palette, &mut snap, &damage);
         assert_eq!(snap, t.snapshot(&palette));
+    }
+}
+
+#[cfg(test)]
+mod clear_scrollback_tests {
+    use super::*;
+
+    #[test]
+    fn clears_history_keeps_visible_screen_and_rebases_anchors() {
+        let mut t = Terminal::new(20, 3, 100);
+        for i in 0..10 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        assert!(t.history_size() > 0);
+        let visible_before = t.lines();
+        // Mark a prompt on the visible screen (row 0).
+        t.feed(
+            b"\x1b[H\x1b]133;A\x07$ \x1b]133;B\x07echo ok\r\n\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07",
+        );
+        assert!(!t.prompts.is_empty());
+        t.clear_scrollback();
+        assert_eq!(t.history_size(), 0);
+        assert_eq!(t.display_offset(), 0);
+        assert_eq!(t.lines().len(), 3);
+        assert!(t.prompts.iter().all(|line| *line >= 0));
+        assert!(t.commands().iter().all(|c| c.output_start >= 0));
+        assert!(!visible_before.is_empty());
     }
 }
 

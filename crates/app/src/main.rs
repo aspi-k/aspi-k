@@ -787,6 +787,7 @@ enum Command {
     GrowPane,
     ShrinkPane,
     RotateSplit,
+    ClearScrollback,
     CopyLastCmd,
     CopyLastOutput,
     ScrollToLastCommandOutput,
@@ -2001,6 +2002,7 @@ impl TerminalApp {
         items.push(("Minimize window".to_string(), Command::WindowMinimize));
         items.push(("Maximize / restore window".to_string(), Command::WindowZoom));
         items.push(("Toggle fullscreen".to_string(), Command::WindowFullscreen));
+        items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Open settings".to_string(), Command::Settings));
@@ -2050,6 +2052,7 @@ impl TerminalApp {
             Command::GrowPane => self.resize_focused_pane(0.05, cx),
             Command::ShrinkPane => self.resize_focused_pane(-0.05, cx),
             Command::RotateSplit => self.rotate_focused_split(cx),
+            Command::ClearScrollback => self.clear_scrollback(cx),
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
                     && !command.command.is_empty()
@@ -2584,6 +2587,17 @@ impl TerminalApp {
             }
             cx.notify();
         }
+    }
+
+    fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.clear_scrollback();
+        tab.refresh(&palette);
+        if stats_enabled() {
+            eprintln!("aspi-k: cleared scrollback");
+        }
+        cx.notify();
     }
 
     fn duplicate_profile(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -4585,6 +4599,7 @@ impl TerminalApp {
             "grow_pane" => self.resize_focused_pane(0.05, cx),
             "shrink_pane" => self.resize_focused_pane(-0.05, cx),
             "rotate_split" => self.rotate_focused_split(cx),
+            "clear_scrollback" => self.clear_scrollback(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {

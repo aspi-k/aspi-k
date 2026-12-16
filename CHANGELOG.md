@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Clear scrollback**: `Terminal::clear_scrollback()` purges history while
+  keeping the visible screen and rebasing/dropping OSC 8 links, OSC 133 prompts
+  and command blocks; palette action + `clear_scrollback` bound to `Ctrl+Shift+K`
+  by default.
 - **Split manipulation**: `SplitTree::rotate_parent` toggles the focused pane's
   parent split between horizontal/vertical; `SplitTree::resize_pane` grows/shrinks
   the focused pane's share (clamped 8–92%); palette entries plus bindable
