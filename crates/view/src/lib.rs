@@ -35,7 +35,8 @@ use aspi_k_vt::{CursorShape, Damage, Palette, Rgb, Snapshot, Style as CellStyle}
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, Font, FontFeatures, FontStyle, FontWeight,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels,
-    ResizeEdge, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
+    ResizeEdge, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, point,
+    px, relative, size,
 };
 
 /// Font size in logical pixels. M3 makes this configurable.
@@ -666,8 +667,15 @@ impl TerminalView {
                 font: self.run_font(&run.style),
                 color: to_hsla(run.style.fg),
                 background_color: None,
-                underline: None,
-                strikethrough: None,
+                underline: run.style.underline.then_some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(to_hsla(run.style.fg)),
+                    wavy: false,
+                }),
+                strikethrough: run.style.strikethrough.then_some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(to_hsla(run.style.fg)),
+                }),
             };
             let inked_cells = text.chars().count() as u64;
             let key = RowKey::new(

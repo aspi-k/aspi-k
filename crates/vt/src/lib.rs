@@ -1171,7 +1171,7 @@ impl Terminal {
                 bg,
                 bold: flags.contains(Flags::BOLD),
                 italic: flags.contains(Flags::ITALIC),
-                underline: flags.contains(Flags::UNDERLINE),
+                underline: flags.intersects(Flags::ALL_UNDERLINES),
                 strikethrough: flags.contains(Flags::STRIKEOUT),
                 dim: flags.contains(Flags::DIM),
                 hidden: flags.contains(Flags::HIDDEN),
@@ -2322,6 +2322,24 @@ mod reset_and_mode_tests {
         let lines = t.lines();
         assert_eq!(lines[0], "abc");
         assert_eq!(lines[1], "你");
+    }
+
+    #[test]
+    fn combining_mark_does_not_advance_cursor() {
+        let mut t = Terminal::new(6, 2, 0);
+        t.feed("e\u{301}x".as_bytes());
+        assert_eq!(t.cursor().1, 2);
+        assert_eq!(t.lines()[0].chars().next(), Some('e'));
+    }
+
+    #[test]
+    fn sgr_colon_underline_style_sets_underline() {
+        let mut t = Terminal::new(6, 2, 0);
+        t.feed(b"\x1b[4:3mU\x1b[0mN");
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        assert!(snap.cell(0, 0).unwrap().style.underline);
+        assert!(!snap.cell(0, 1).unwrap().style.underline);
     }
 
     #[test]
