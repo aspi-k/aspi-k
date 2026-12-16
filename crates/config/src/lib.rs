@@ -228,6 +228,8 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("minimize_window", ""),
         ("maximize_window", ""),
         ("toggle_fullscreen", ""),
+        ("swap_pane_next", ""),
+        ("swap_pane_prev", ""),
         ("pane_maximize", "ctrl-shift-m"),
     ]
     .into_iter()

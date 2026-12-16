@@ -68,7 +68,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   row cache reuses prepared runs for unchanged rows.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
-  pane focus navigation/maximize, reopen closed tab, duplicate tab, middle-click
+  pane focus navigation/maximize/swap with neighbours, reopen closed tab,
+  duplicate tab, middle-click
   tab close, right-click tab menu (Rename / Duplicate / New Tab / Close), rename
   tab (palette, persisted in session/layouts), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
@@ -84,7 +85,7 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Settings panel** — tabbed editor (General / Profiles / Appearance / Layouts /
   Keys): theme/font size/family/fallbacks, theme import and colour overrides with
   validation, palette preview swatches, monospace font family picker, profile
-  CRUD (shell or SSH target, args, cwd, env, default, delete), saved layouts list
+  CRUD (shell or SSH target, args, cwd, env, default, duplicate, delete), saved layouts list
   with Load / Default / Rename / Delete / Save-as, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
   profile/layout, clipboard-read / ligatures / window-opacity / window-blur

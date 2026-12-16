@@ -65,6 +65,11 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Pane swap + profile duplicate**: swap focused pane with its visual neighbour
+  via palette entries or bindable `swap_pane_next` / `swap_pane_prev` actions
+  (leaf positions swap while pane ids/contents stay intact; `SplitTree::swap_leaves`
+  tested); Settings → Profiles rows have a Duplicate button creating
+  `name-copy`, `name-copy-2`, … profiles.
 - **Layouts settings page**: new Settings → Layouts tab lists saved layouts with
   Load / Set Default / Rename / Delete, Save current layout as…, and a reset to
   “last session” launch behavior.

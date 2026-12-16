@@ -186,6 +186,16 @@ impl SplitTree {
         self.leaves().contains(&id)
     }
 
+    /// Swap the visual positions of panes `a` and `b`, keeping their ids and
+    /// contents intact. Returns false if either id is missing or they are equal.
+    pub fn swap_leaves(&mut self, a: usize, b: usize) -> bool {
+        if a == b || !self.contains(a) || !self.contains(b) {
+            return false;
+        }
+        swap_in(&mut self.root, a, b);
+        true
+    }
+
     /// The pane after (or before) `id` in visual order, wrapping around.
     #[must_use]
     pub fn neighbour(&self, id: usize, forward: bool) -> Option<usize> {
@@ -200,6 +210,22 @@ impl SplitTree {
             (index + leaves.len() - 1) % leaves.len()
         };
         Some(leaves[next])
+    }
+}
+
+fn swap_in(node: &mut Node, a: usize, b: usize) {
+    match node {
+        Node::Leaf(id) => {
+            if *id == a {
+                *id = b;
+            } else if *id == b {
+                *id = a;
+            }
+        }
+        Node::Split { first, second, .. } => {
+            swap_in(first, a, b);
+            swap_in(second, a, b);
+        }
     }
 }
 
@@ -539,5 +565,22 @@ mod rebalance_on_close_tests {
                 "unequal after close: {got:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod swap_tests {
+    use super::*;
+
+    #[test]
+    fn swap_leaves_swaps_visual_order_and_rejects_unknown() {
+        let mut tree = SplitTree::new();
+        let one = tree.split(0, Direction::Horizontal).unwrap();
+        let two = tree.split(one, Direction::Horizontal).unwrap();
+        assert_eq!(tree.leaves(), vec![0, one, two]);
+        assert!(tree.swap_leaves(0, two));
+        assert_eq!(tree.leaves(), vec![two, one, 0]);
+        assert!(!tree.swap_leaves(0, 99));
+        assert!(!tree.swap_leaves(one, one));
     }
 }

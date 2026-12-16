@@ -782,6 +782,8 @@ enum Command {
     ChooseFont,
     DuplicateTab,
     TogglePaneMaximize,
+    SwapPaneNext,
+    SwapPanePrev,
     CopyLastCmd,
     CopyLastOutput,
     ScrollToLastCommandOutput,
@@ -1917,6 +1919,10 @@ impl TerminalApp {
             "Toggle pane maximize".to_string(),
             Command::TogglePaneMaximize,
         ));
+        if self.active_tab().tree.len() > 1 {
+            items.push(("Swap pane with next".to_string(), Command::SwapPaneNext));
+            items.push(("Swap pane with previous".to_string(), Command::SwapPanePrev));
+        }
         items.extend([
             (
                 "Save profile from this tab…".to_string(),
@@ -2033,6 +2039,8 @@ impl TerminalApp {
                 self.active_tab_mut().toggle_maximize();
                 cx.notify();
             }
+            Command::SwapPaneNext => self.swap_focused_pane(true, cx),
+            Command::SwapPanePrev => self.swap_focused_pane(false, cx),
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
                     && !command.command.is_empty()
@@ -2529,6 +2537,38 @@ impl TerminalApp {
     fn toggle_clipboard_read(&mut self, cx: &mut Context<Self>) {
         self.config.clipboard_read = !self.config.clipboard_read;
         self.persist_config();
+        cx.notify();
+    }
+
+    fn swap_focused_pane(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let focused = tab.focused;
+        if let Some(other) = tab.tree.neighbour(focused, forward)
+            && tab.tree.swap_leaves(focused, other)
+        {
+            tab.maximized = None;
+            if stats_enabled() {
+                eprintln!("aspi-k split: swapped pane {focused} with {other}");
+            }
+            cx.notify();
+        }
+    }
+
+    fn duplicate_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.config.profiles.get(name).cloned() else {
+            return;
+        };
+        let mut candidate = format!("{name}-copy");
+        let mut n = 2;
+        while self.config.profiles.contains_key(&candidate) {
+            candidate = format!("{name}-copy-{n}");
+            n += 1;
+        }
+        self.config.profiles.insert(candidate.clone(), profile);
+        self.persist_config();
+        if stats_enabled() {
+            eprintln!("aspi-k profile: duplicated {name:?} -> {candidate:?}");
+        }
         cx.notify();
     }
 
@@ -3233,6 +3273,7 @@ impl TerminalApp {
                 let edit_name = name.clone();
                 let default_for = name.clone();
                 let delete_name = name.clone();
+                let duplicate_name = name.clone();
                 div()
                     .id(SharedString::from(format!("profile-row-{index}")))
                     .flex()
@@ -3281,6 +3322,22 @@ impl TerminalApp {
                                                 this.open_profile_form(Some(edit_name.clone()), cx);
                                             }))
                                             .child("Edit"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "profile-duplicate-{index}"
+                                            )))
+                                            .role(Role::Button)
+                                            .aria_label(format!("Duplicate profile {name}"))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                this.duplicate_profile(&duplicate_name, cx);
+                                            }))
+                                            .child("Duplicate"),
                                     )
                                     .when(!is_default, |row| {
                                         row.child(
@@ -4491,6 +4548,8 @@ impl TerminalApp {
                 self.active_tab_mut().toggle_maximize();
                 cx.notify();
             }
+            "swap_pane_next" => self.swap_focused_pane(true, cx),
+            "swap_pane_prev" => self.swap_focused_pane(false, cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {
