@@ -65,6 +65,11 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Reset/copy screen + conformance tests**: `Terminal::reset()` performs a full
+  RIS reset (grid, scrollback, modes, OSC palette/tap state, title, bells,
+  clipboard queues); palette action + bindable `reset_terminal`. Palette action
+  `copy_screen` copies the visible screen text. Added tests for DECOM origin
+  mode, IRM insert mode, and alt-screen cursor/text restore.
 - **Select all + conformance tests**: `Terminal::select_all()` selects the whole
   buffer (scrollback + visible screen); palette action + `select_all` bound to
   `Ctrl+Shift+A`. Added VT tests for DECAWM overwrite behaviour, DECSTBM scroll

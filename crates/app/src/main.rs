@@ -789,6 +789,8 @@ enum Command {
     RotateSplit,
     ClearScrollback,
     SelectAll,
+    ResetTerminal,
+    CopyScreen,
     CopyLastCmd,
     CopyLastOutput,
     ScrollToLastCommandOutput,
@@ -2004,6 +2006,8 @@ impl TerminalApp {
         items.push(("Maximize / restore window".to_string(), Command::WindowZoom));
         items.push(("Toggle fullscreen".to_string(), Command::WindowFullscreen));
         items.push(("Select all".to_string(), Command::SelectAll));
+        items.push(("Copy visible screen".to_string(), Command::CopyScreen));
+        items.push(("Reset terminal".to_string(), Command::ResetTerminal));
         items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
@@ -2056,6 +2060,8 @@ impl TerminalApp {
             Command::RotateSplit => self.rotate_focused_split(cx),
             Command::ClearScrollback => self.clear_scrollback(cx),
             Command::SelectAll => self.select_all(cx),
+            Command::ResetTerminal => self.reset_terminal(cx),
+            Command::CopyScreen => self.copy_screen(cx),
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
                     && !command.command.is_empty()
@@ -2608,6 +2614,26 @@ impl TerminalApp {
         let tab = self.active_mut();
         tab.term.select_all();
         tab.refresh(&palette);
+        cx.notify();
+    }
+
+    fn reset_terminal(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.reset();
+        tab.refresh_full(&palette);
+        tab.bell = false;
+        if stats_enabled() {
+            eprintln!("aspi-k: reset terminal");
+        }
+        cx.notify();
+    }
+
+    fn copy_screen(&mut self, cx: &mut Context<Self>) {
+        let text = self.active().term.text();
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
         cx.notify();
     }
 
@@ -4612,6 +4638,8 @@ impl TerminalApp {
             "rotate_split" => self.rotate_focused_split(cx),
             "clear_scrollback" => self.clear_scrollback(cx),
             "select_all" => self.select_all(cx),
+            "reset_terminal" => self.reset_terminal(cx),
+            "copy_screen" => self.copy_screen(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {

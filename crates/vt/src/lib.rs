@@ -890,6 +890,33 @@ impl Terminal {
         )
     }
 
+    /// Full terminal reset (RIS): clears screen, scrollback, modes, palette
+    /// overrides, selection, and all OSC-tap state (links/prompts/commands/cwd/
+    /// progress/title/clipboard requests).
+    pub fn reset(&mut self) {
+        self.processor.advance(&mut self.term, b"\x1bc");
+        self.osc_state = OscState::Ground;
+        self.osc_buf.clear();
+        self.open_link = None;
+        self.links.clear();
+        self.prompts.clear();
+        self.last_exit = None;
+        self.cwd = None;
+        self.progress = None;
+        self.command_start = None;
+        self.commands.clear();
+        self.clipboard_stores.clear();
+        self.clipboard_loads.clear();
+        self.term.grid_mut().clear_history();
+        self.term.reset_damage();
+        if let Ok(mut title) = self.listener.title.lock() {
+            *title = None;
+        }
+        if let Ok(mut bells) = self.listener.bells.lock() {
+            *bells = 0;
+        }
+    }
+
     /// Discard scrollback history while keeping the visible screen. OSC 8/133
     /// anchors are rebased onto the new (history-free) coordinate space; entries
     /// that referred to lines now gone are dropped.
@@ -2226,6 +2253,68 @@ mod dec_mode_tests {
         assert_eq!(t.lines()[1], "fghij");
         t.resize(10, 3);
         assert_eq!(t.lines()[0], "abcdefghij");
+    }
+}
+
+#[cfg(test)]
+mod reset_and_mode_tests {
+    use super::*;
+
+    #[test]
+    fn reset_clears_grid_scrollback_modes_and_osc_state() {
+        let mut t = Terminal::new(20, 4, 100);
+        t.feed(b"\x1b]2;title\x07\x1b]7;file://host/tmp\x07\x1b]9;4;1;50\x07");
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07");
+        t.feed(b"\x1b]8;;https://example.com\x07link\x1b]8;;\x07\r\n");
+        t.feed(b"\x1b[1;31mred\x1b[0m\r\n");
+        t.feed(b"more\r\nlines\r\n");
+        t.feed(b"\x1b[?2004h\x1b[>1u");
+        assert!(t.history_size() > 0);
+        assert!(t.title().is_some());
+        assert!(t.cwd().is_some());
+        assert!(t.progress().is_some());
+        assert!(t.bracketed_paste());
+        assert_eq!(t.kitty_keyboard_flags(), 1);
+
+        t.reset();
+        assert_eq!(t.history_size(), 0);
+        assert!(t.lines().iter().all(|line| line.is_empty()));
+        assert_eq!(t.title(), None);
+        assert_eq!(t.cwd(), None);
+        assert_eq!(t.progress(), None);
+        assert_eq!(t.last_exit_code(), None);
+        assert!(t.hyperlinks().is_empty());
+        assert!(t.prompt_lines().is_empty());
+        assert!(t.commands().is_empty());
+        assert!(!t.bracketed_paste());
+        assert_eq!(t.kitty_keyboard_flags(), 0);
+        assert!(t.selection_text().is_none());
+    }
+
+    #[test]
+    fn origin_mode_positions_inside_scroll_region() {
+        let mut t = Terminal::new(10, 5, 0);
+        t.feed(b"\x1b[2;4r\x1b[?6h\x1b[1;1HX");
+        let lines = t.lines();
+        assert_eq!(lines[1], "X");
+        assert_eq!(lines[0], "");
+    }
+
+    #[test]
+    fn insert_mode_shifts_line_right() {
+        let mut t = Terminal::new(10, 2, 0);
+        t.feed(b"ABC\x1b[H\x1b[4hX");
+        assert_eq!(t.lines()[0], "XABC");
+    }
+
+    #[test]
+    fn alternate_screen_restores_cursor_and_text() {
+        let mut t = Terminal::new(10, 3, 0);
+        t.feed(b"abc\r\n\x1b[2;3Hmain\x1b[?1049hALT\x1b[?1049l");
+        let lines = t.lines();
+        assert_eq!(lines[0], "abc");
+        assert_eq!(lines[1], "  main");
+        assert_eq!(t.cursor(), (1, 6));
     }
 }
 

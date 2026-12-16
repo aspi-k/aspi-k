@@ -75,8 +75,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   tab (palette, persisted in session/layouts), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings, layouts (load/set default/rename/delete),
-  reload config / open config file, font picker, window minimize/maximize/
-  fullscreen actions.
+  reload config / open config file, copy visible screen, reset terminal, font
+  picker, window minimize/maximize/fullscreen actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
   hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
   **iTerm2 `.colorschemes`**, **Windows Terminal JSON**, and **base16**,
