@@ -994,6 +994,10 @@ struct TerminalApp {
     persist_session: bool,
     /// Last applied platform window background mode (0 opaque, 1 transparent, 2 blurred).
     window_bg_mode: u8,
+    /// Latest observed window geometry, persisted with the session.
+    window_geometry: Option<session::WindowGeometry>,
+    /// Geometry last written to disk, so saves skip unchanged geometry.
+    last_geometry: Option<session::WindowGeometry>,
     /// Timestamp of the last user input, so the poll loop stays on the fast
     /// cadence briefly after typing.
     last_input: Instant,
@@ -1086,6 +1090,21 @@ fn bg_hsla(color: u32, alpha: f32) -> gpui::Hsla {
     color
 }
 
+/// Convert saved geometry into GPUI `WindowBounds`. Returns `None` if nothing was
+/// saved so callers can fall back to a centered default.
+fn saved_window_bounds(geometry: Option<&session::WindowGeometry>) -> Option<WindowBounds> {
+    let geometry = geometry?;
+    let bounds = Bounds {
+        origin: gpui::point(px(geometry.x), px(geometry.y)),
+        size: size(px(geometry.width), px(geometry.height)),
+    };
+    Some(if geometry.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
+}
+
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
 /// Items in the tab context menu, in order.
@@ -1125,10 +1144,13 @@ impl TerminalApp {
 
     /// Open another window with its own tabs, sharing config on disk.
     fn open_new_window(&mut self, cx: &mut Context<Self>) {
-        let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
+        let primary_geometry = session::load_with_bounds(&session::default_path()).1;
+        let primary_bounds = saved_window_bounds(primary_geometry.as_ref()).unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(900.0), px(560.0)), cx))
+        });
         let opening = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(primary_bounds),
                 window_background: WindowBackgroundAppearance::Opaque,
                 window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
@@ -1180,7 +1202,7 @@ impl TerminalApp {
                 restored_from = "default layout";
             }
             if restored.is_empty() {
-                restored = session::load(&session::default_path());
+                restored = session::load_with_bounds(&session::default_path()).0;
             }
         }
         let tabs: Vec<Tab> = if restored.is_empty() {
@@ -1225,6 +1247,8 @@ impl TerminalApp {
             session_path,
             persist_session,
             window_bg_mode: 0,
+            window_geometry: None,
+            last_geometry: None,
             last_input: Instant::now(),
             closed_tabs: Vec::new(),
             keys,
@@ -1251,12 +1275,17 @@ impl TerminalApp {
     /// Persist this window's session immediately (window close, poll task).
     fn save_session(&mut self) {
         let text = self.session_text();
-        if self.last_session.as_deref() == Some(text.as_str()) {
+        if self.last_session.as_deref() == Some(text.as_str())
+            && self.last_geometry == self.window_geometry
+        {
             return;
         }
         let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
-        match session::save(&self.session_path, &nodes) {
-            Ok(()) => self.last_session = Some(text),
+        match session::save_with_bounds(&self.session_path, &nodes, self.window_geometry.as_ref()) {
+            Ok(()) => {
+                self.last_session = Some(text);
+                self.last_geometry = self.window_geometry;
+            }
             Err(err) => eprintln!("aspi-k: could not save session: {err}"),
         }
     }
@@ -4252,7 +4281,11 @@ impl TerminalApp {
         if self.tabs.is_empty() {
             if self.persist_session {
                 // Last tab closed deliberately: start fresh next time.
-                let _ = session::save(&self.session_path, &[]);
+                let _ = session::save_with_bounds(
+                    &self.session_path,
+                    &[],
+                    self.window_geometry.as_ref(),
+                );
                 cx.quit();
             } else {
                 // Secondary windows do not own the saved session; keep the app
@@ -5313,7 +5346,20 @@ impl Render for TerminalApp {
         } else {
             window.set_client_inset(px(0.0));
         }
-        let window_size = window.window_bounds().get_bounds().size;
+        let window_bounds = window.window_bounds();
+        let maximized_window = matches!(window_bounds, WindowBounds::Maximized(_));
+        let bounds = window_bounds.get_bounds();
+        let window_size = bounds.size;
+        let geometry = session::WindowGeometry {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width).max(320.0),
+            height: f32::from(bounds.size.height).max(240.0),
+            maximized: maximized_window,
+        };
+        if self.window_geometry != Some(geometry) {
+            self.window_geometry = Some(geometry);
+        }
         let band = px(RESIZE_BAND);
         let opacity = self.config.window.opacity.clamp(0.2, 1.0);
         let bg_mode = if opacity < 0.999 {
@@ -5856,11 +5902,13 @@ fn main() {
         );
 
         // Reopen saved secondary windows alongside the primary one.
-        for (path, tabs) in session::load_window_sessions() {
-            let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
+        for (path, tabs, geometry) in session::load_window_sessions() {
+            let bounds = saved_window_bounds(geometry.as_ref()).unwrap_or_else(|| {
+                WindowBounds::Windowed(Bounds::centered(None, size(px(900.0), px(560.0)), cx))
+            });
             let opening = cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(bounds),
                     window_background: WindowBackgroundAppearance::Opaque,
                     window_decorations: Some(WindowDecorations::Client),
                     ..Default::default()

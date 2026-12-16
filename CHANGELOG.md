@@ -61,6 +61,10 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Window geometry persistence**: session files now store an optional leading
+  `window x y w h maximized` line; primary and secondary windows open at their
+  saved size/position/maximized state where supported (Wayland may ignore
+  position), with backward-compatible parsing of old session files.
 - **Font picker**: Appearance → Font → Choose… opens a keyboard/mouse
   `ListBox` of installed monospace-ish families (plus the current family) from
   GPUI's font list; also available from the command palette (`Choose font…`).

@@ -23,6 +23,97 @@ pub fn default_path() -> PathBuf {
     aspi_k_config::default_path().with_file_name("session")
 }
 
+/// Persisted window geometry (logical pixels) plus maximized state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl WindowGeometry {
+    fn encode_line(&self) -> String {
+        format!(
+            "window {:.1} {:.1} {:.1} {:.1} {}\n",
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            u8::from(self.maximized)
+        )
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.split_whitespace();
+        if parts.next()? != "window" {
+            return None;
+        }
+        let x: f32 = parts.next()?.parse().ok()?;
+        let y: f32 = parts.next()?.parse().ok()?;
+        let width: f32 = parts.next()?.parse().ok()?;
+        let height: f32 = parts.next()?.parse().ok()?;
+        let maximized = matches!(parts.next(), Some("1"));
+        if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
+            return None;
+        }
+        Some(Self {
+            x,
+            y,
+            width: width.max(320.0),
+            height: height.max(240.0),
+            maximized,
+        })
+    }
+}
+
+/// Encode tabs with optional window geometry as a leading `window` line.
+#[must_use]
+pub fn encode_with_bounds(tabs: &[SessionNode], geometry: Option<&WindowGeometry>) -> String {
+    let mut out = String::new();
+    if let Some(geometry) = geometry {
+        out.push_str(&geometry.encode_line());
+    }
+    out.push_str(&encode(tabs));
+    out
+}
+
+/// Decode tabs and optional window geometry. Old files without a `window` line
+/// return `None` geometry.
+#[must_use]
+pub fn decode_with_bounds(text: &str) -> (Vec<SessionNode>, Option<WindowGeometry>) {
+    let geometry = text.lines().find_map(WindowGeometry::parse);
+    (decode(text), geometry)
+}
+
+/// Read a session file with its optional window geometry.
+#[must_use]
+pub fn load_with_bounds(path: &Path) -> (Vec<SessionNode>, Option<WindowGeometry>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => decode_with_bounds(&text),
+        Err(_) => (Vec::new(), None),
+    }
+}
+
+/// Write tabs and optional window geometry.
+///
+/// # Errors
+///
+/// Returns a message suitable for showing to the user.
+pub fn save_with_bounds(
+    path: &Path,
+    tabs: &[SessionNode],
+    geometry: Option<&WindowGeometry>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, encode_with_bounds(tabs, geometry))
+        .map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
 /// Directory holding one session file per secondary window.
 #[must_use]
 pub fn windows_dir() -> PathBuf {
@@ -50,7 +141,7 @@ pub fn next_window_path() -> PathBuf {
 
 /// Read all saved secondary window layouts, sorted by file name.
 #[must_use]
-pub fn load_window_sessions() -> Vec<(PathBuf, Vec<SessionNode>)> {
+pub fn load_window_sessions() -> Vec<(PathBuf, Vec<SessionNode>, Option<WindowGeometry>)> {
     let dir = windows_dir();
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
@@ -64,8 +155,8 @@ pub fn load_window_sessions() -> Vec<(PathBuf, Vec<SessionNode>)> {
     paths
         .into_iter()
         .filter_map(|path| {
-            let tabs = load(&path);
-            (!tabs.is_empty()).then_some((path, tabs))
+            let (tabs, geometry) = load_with_bounds(&path);
+            (!tabs.is_empty()).then_some((path, tabs, geometry))
         })
         .collect()
 }
@@ -343,29 +434,6 @@ pub fn save_layouts(path: &Path, entries: &[(String, Vec<SessionNode>)]) -> Resu
         .map_err(|err| format!("could not write {}: {err}", path.display()))
 }
 
-/// Read the session file, if any. Errors (including a missing file) are empty.
-#[must_use]
-pub fn load(path: &Path) -> Vec<SessionNode> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => decode(&text),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Write the session file.
-///
-/// # Errors
-///
-/// Returns a message suitable for showing to the user.
-pub fn save(path: &Path, tabs: &[SessionNode]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-    }
-    std::fs::write(path, encode(tabs))
-        .map_err(|err| format!("could not write {}: {err}", path.display()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +483,37 @@ mod tests {
         assert_eq!(decode(&encode(&tabs)), tabs);
         let old = "tab (leaf - \"/tmp\")\n";
         assert_eq!(decode(old), vec![leaf(None, Some("/tmp"))]);
+    }
+
+    #[test]
+    fn window_geometry_round_trips_and_old_sessions_have_none() {
+        let tabs = vec![leaf(None, Some("/tmp"))];
+        let geometry = WindowGeometry {
+            x: 100.5,
+            y: 80.0,
+            width: 900.0,
+            height: 560.0,
+            maximized: true,
+        };
+        let text = encode_with_bounds(&tabs, Some(&geometry));
+        assert!(text.starts_with("window "));
+        let (decoded, decoded_geometry) = decode_with_bounds(&text);
+        assert_eq!(decoded, tabs);
+        let geometry = decoded_geometry.unwrap();
+        assert_eq!(geometry.width, 900.0);
+        assert!(geometry.maximized);
+
+        let old = encode(&tabs);
+        let (decoded, geometry) = decode_with_bounds(&old);
+        assert_eq!(decoded, tabs);
+        assert!(geometry.is_none());
+
+        // Tiny or malformed geometry is clamped or ignored.
+        let tiny = decode_with_bounds("window 0 0 10 10 0\ntab (leaf - -)\n")
+            .1
+            .unwrap();
+        assert_eq!((tiny.width, tiny.height), (320.0, 240.0));
+        assert!(decode_with_bounds("window nan 0 500 400 0\n").1.is_none());
     }
 
     #[test]
