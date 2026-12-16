@@ -682,6 +682,19 @@ impl Pane {
     }
 }
 
+/// Destructive actions awaiting confirmation.
+#[derive(Debug, Clone)]
+enum ConfirmAction {
+    ResetConfig,
+    OverwriteLayout(String),
+}
+
+#[derive(Debug, Clone)]
+struct ConfirmPrompt {
+    action: ConfirmAction,
+    message: String,
+}
+
 /// Export/import configuration prompt mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConfigIoKind {
@@ -828,6 +841,8 @@ enum Command {
     ImportLayouts,
     ExportProfiles,
     ImportProfiles,
+    ResetConfig,
+    OpenConfigFolder,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1148,6 +1163,8 @@ struct TerminalApp {
     rename_layout_prompt: Option<(String, String)>,
     /// Export/import config path prompt.
     config_io_prompt: Option<ConfigIoPrompt>,
+    /// Destructive-action confirmation dialog.
+    confirm: Option<ConfirmPrompt>,
     /// Monospace font family picker overlay.
     font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
@@ -1391,6 +1408,7 @@ impl TerminalApp {
             rename_tab_prompt: None,
             rename_layout_prompt: None,
             config_io_prompt: None,
+            confirm: None,
             font_picker: None,
             divider_drag: None,
         };
@@ -1578,6 +1596,25 @@ impl TerminalApp {
             value: String::new(),
             error: None,
         });
+        cx.notify();
+    }
+
+    fn confirm_accept(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.confirm.take() else {
+            return;
+        };
+        match prompt.action {
+            ConfirmAction::ResetConfig => {
+                self.apply_config(Config::default(), cx);
+                self.persist_config();
+                if stats_enabled() {
+                    eprintln!("aspi-k config: reset to defaults");
+                }
+            }
+            ConfirmAction::OverwriteLayout(name) => {
+                self.save_layout_named(&name, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -2228,6 +2265,11 @@ impl TerminalApp {
         items.push(("Import layouts…".to_string(), Command::ImportLayouts));
         items.push(("Export profiles…".to_string(), Command::ExportProfiles));
         items.push(("Import profiles…".to_string(), Command::ImportProfiles));
+        items.push(("Open config folder".to_string(), Command::OpenConfigFolder));
+        items.push((
+            "Reset configuration to defaults…".to_string(),
+            Command::ResetConfig,
+        ));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Clear selection".to_string(), Command::ClearSelection));
@@ -2381,6 +2423,19 @@ impl TerminalApp {
             }
             Command::ImportProfiles => {
                 self.open_config_io_prompt(ConfigIoKind::ProfilesImport, cx);
+            }
+            Command::OpenConfigFolder => {
+                if let Some(parent) = self.config_path.parent() {
+                    open_external(&parent.display().to_string());
+                }
+                cx.notify();
+            }
+            Command::ResetConfig => {
+                self.confirm = Some(ConfirmPrompt {
+                    action: ConfirmAction::ResetConfig,
+                    message: "Reset configuration to defaults? This clears profiles, key overrides, theme/font/window settings and writes config.toml.".to_string(),
+                });
+                cx.notify();
             }
             Command::WindowMinimize => {
                 window.minimize_window();
@@ -2717,6 +2772,68 @@ impl TerminalApp {
                     .px_3()
                     .text_color(rgb(0x0093_a4bb))
                     .child("Enter saves · Esc cancels · tabs, splits, profiles and cwd are kept"),
+            )
+    }
+
+    fn render_confirm(&self, prompt: &ConfirmPrompt, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("confirm-dialog")
+            .role(Role::AlertDialog)
+            .aria_label("Confirm action")
+            .occlude()
+            .absolute()
+            .top(px(180.0))
+            .left(px(140.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w(px(420.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(SharedString::from(prompt.message.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("confirm-cancel")
+                            .role(Role::Button)
+                            .aria_label("Cancel")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .id("confirm-ok")
+                            .role(Role::Button)
+                            .aria_label("Confirm")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(0x005c_2626))
+                            .hover(|s| s.bg(rgb(0x007a_3030)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.confirm_accept(cx)))
+                            .child("Confirm"),
+                    ),
             )
     }
 
@@ -3676,6 +3793,26 @@ impl TerminalApp {
                                 this.open_config_io_prompt(ConfigIoKind::Import, cx);
                             }))
                             .child("Import config…"),
+                    )
+                    .child(
+                        div()
+                            .id("config-reset")
+                            .role(Role::Button)
+                            .aria_label("Reset configuration to defaults")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x004a_1f24)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.confirm = Some(ConfirmPrompt {
+                                    action: ConfirmAction::ResetConfig,
+                                    message: "Reset configuration to defaults? This clears profiles, key overrides, theme/font/window settings and writes config.toml.".to_string(),
+                                });
+                                cx.notify();
+                            }))
+                            .child("Reset…"),
                     ),
             )
             .child(
@@ -5647,6 +5784,19 @@ impl TerminalApp {
             return;
         }
 
+        // A confirmation dialog owns the keyboard while open.
+        if self.confirm.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.confirm = None;
+                    cx.notify();
+                }
+                "enter" => self.confirm_accept(cx),
+                _ => {}
+            }
+            return;
+        }
+
         // The config export/import path prompt owns the keyboard while open.
         if self.config_io_prompt.is_some() {
             let key = event.keystroke.key.as_str();
@@ -5894,7 +6044,17 @@ impl TerminalApp {
                         .trim()
                         .to_string();
                     if !name.is_empty() {
-                        self.save_layout_named(&name, cx);
+                        let exists = session::load_layouts(&session::layouts_path())
+                            .iter()
+                            .any(|(existing, _)| existing == &name);
+                        if exists {
+                            self.confirm = Some(ConfirmPrompt {
+                                action: ConfirmAction::OverwriteLayout(name.clone()),
+                                message: format!("Overwrite saved layout \"{name}\"?"),
+                            });
+                        } else {
+                            self.save_layout_named(&name, cx);
+                        }
                     }
                     cx.notify();
                     return;
@@ -6845,6 +7005,9 @@ impl Render for TerminalApp {
             })
             .when_some(self.key_capture.clone(), |shell, action| {
                 shell.child(self.render_key_capture(&action))
+            })
+            .when_some(self.confirm.clone(), |shell, prompt| {
+                shell.child(self.render_confirm(&prompt, cx))
             })
             .when_some(self.tab_menu, |shell, (tab, selected, x, y)| {
                 let rows: Vec<_> = TAB_MENU_ITEMS

@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Confirmations + config folder**: generic `AlertDialog` confirmation flow
+  (Enter/Esc or Cancel/Confirm buttons) used for “Reset configuration to
+  defaults…” (palette + Settings → General) and overwriting an existing layout
+  when saving; palette “Open config folder” action opens the config directory.
 - **Profile export/import**: `config::export_profiles` writes a compact
   config-compatible `[profiles.<name>]` TOML file and `import_profiles` reads it
   back with strict schema checks; palette + Settings → Profiles buttons; imported
