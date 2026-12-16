@@ -1402,7 +1402,7 @@ impl TerminalApp {
                     .child(button("prev", "◀", -delta))
                     .child(
                         div()
-                            .text_color(rgb(0x00c8_d3e0))
+                            .text_color(rgb(0x00e8_eff8))
                             .child(SharedString::from(value)),
                     )
                     .child(button("next", "▶", delta)),
@@ -1442,12 +1442,19 @@ impl TerminalApp {
             .p_2()
             .min_w(px(320.0))
             .rounded(px(8.0))
-            .bg(rgb(0x0013_1a24))
+            .bg(rgb(0x001a_2432))
             .border_1()
-            .border_color(rgb(0x002a_3442))
+            .border_color(rgb(0x0040_5068))
             .font_family(FONT)
             .text_sm()
-            .child(div().px_3().py_1().text_color(rgb(DIM)).child("Settings"))
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Settings"),
+            )
             .child(
                 div()
                     .flex()
@@ -2442,8 +2449,15 @@ impl Render for TerminalApp {
                             .text_color(rgb(DIM))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _event: &MouseDownEvent, _window, _cx| {
-                                    this.should_move = true;
+                                cx.listener(|this, event: &MouseDownEvent, window, _cx| {
+                                    if event.click_count == 2 {
+                                        // Double-click the titlebar: toggle maximize
+                                        // (Wayland/X11) or zoom (macOS).
+                                        this.should_move = false;
+                                        window.zoom_window();
+                                    } else {
+                                        this.should_move = true;
+                                    }
                                 }),
                             )
                             .on_mouse_up(
