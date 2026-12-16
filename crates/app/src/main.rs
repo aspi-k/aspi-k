@@ -2772,6 +2772,11 @@ impl Render for TerminalApp {
         let decorations = window.window_decorations();
         let shadow = px(SHADOW_INSET);
         let client = matches!(decorations, Decorations::Client { .. });
+        // Resize zones belong to client-side decorations and only when the window
+        // is a normal floating one: maximized/fullscreen content reaches the edges
+        // and the invisible zones would sit on the gear/close buttons and the
+        // terminal's right band.
+        let resizable = client && !window.is_maximized() && !window.is_fullscreen();
         if client {
             window.set_client_inset(shadow);
         } else {
@@ -2795,6 +2800,12 @@ impl Render for TerminalApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|_this, event: &MouseDownEvent, window, _cx| {
+                            if !matches!(window.window_decorations(), Decorations::Client { .. })
+                                || window.is_maximized()
+                                || window.is_fullscreen()
+                            {
+                                return;
+                            }
                             let size = window.window_bounds().get_bounds().size;
                             if let Some(edge) =
                                 aspi_k_view::edge_at(event.position, size, RESIZE_BAND)
@@ -3003,70 +3014,73 @@ impl Render for TerminalApp {
                     )
                 },
             )
-            .child(zone(
-                ResizeEdge::Top,
-                px(0.0),
-                px(0.0),
-                window_size.width,
-                band,
-                CursorStyle::ResizeUpDown,
-            ))
-            .child(zone(
-                ResizeEdge::Bottom,
-                px(0.0),
-                window_size.height - band,
-                window_size.width,
-                band,
-                CursorStyle::ResizeUpDown,
-            ))
-            .child(zone(
-                ResizeEdge::Left,
-                px(0.0),
-                px(0.0),
-                band,
-                window_size.height,
-                CursorStyle::ResizeLeftRight,
-            ))
-            .child(zone(
-                ResizeEdge::Right,
-                window_size.width - band,
-                px(0.0),
-                band,
-                window_size.height,
-                CursorStyle::ResizeLeftRight,
-            ))
-            .child(zone(
-                ResizeEdge::TopLeft,
-                px(0.0),
-                px(0.0),
-                band,
-                band,
-                CursorStyle::ResizeUpLeftDownRight,
-            ))
-            .child(zone(
-                ResizeEdge::TopRight,
-                window_size.width - band,
-                px(0.0),
-                band,
-                band,
-                CursorStyle::ResizeUpRightDownLeft,
-            ))
-            .child(zone(
-                ResizeEdge::BottomLeft,
-                px(0.0),
-                window_size.height - band,
-                band,
-                band,
-                CursorStyle::ResizeUpLeftDownRight,
-            ))
-            .child(zone(
-                ResizeEdge::BottomRight,
-                window_size.width - band,
-                window_size.height - band,
-                band,
-                band,
-                CursorStyle::ResizeUpRightDownLeft,
-            ))
+            .when(resizable, |shell| {
+                shell
+                    .child(zone(
+                        ResizeEdge::Top,
+                        px(0.0),
+                        px(0.0),
+                        window_size.width,
+                        band,
+                        CursorStyle::ResizeUpDown,
+                    ))
+                    .child(zone(
+                        ResizeEdge::Bottom,
+                        px(0.0),
+                        window_size.height - band,
+                        window_size.width,
+                        band,
+                        CursorStyle::ResizeUpDown,
+                    ))
+                    .child(zone(
+                        ResizeEdge::Left,
+                        px(0.0),
+                        px(0.0),
+                        band,
+                        window_size.height,
+                        CursorStyle::ResizeLeftRight,
+                    ))
+                    .child(zone(
+                        ResizeEdge::Right,
+                        window_size.width - band,
+                        px(0.0),
+                        band,
+                        window_size.height,
+                        CursorStyle::ResizeLeftRight,
+                    ))
+                    .child(zone(
+                        ResizeEdge::TopLeft,
+                        px(0.0),
+                        px(0.0),
+                        band,
+                        band,
+                        CursorStyle::ResizeUpLeftDownRight,
+                    ))
+                    .child(zone(
+                        ResizeEdge::TopRight,
+                        window_size.width - band,
+                        px(0.0),
+                        band,
+                        band,
+                        CursorStyle::ResizeUpRightDownLeft,
+                    ))
+                    .child(zone(
+                        ResizeEdge::BottomLeft,
+                        px(0.0),
+                        window_size.height - band,
+                        band,
+                        band,
+                        CursorStyle::ResizeUpLeftDownRight,
+                    ))
+                    .child(zone(
+                        ResizeEdge::BottomRight,
+                        window_size.width - band,
+                        window_size.height - band,
+                        band,
+                        band,
+                        CursorStyle::ResizeUpRightDownLeft,
+                    ))
+            })
     }
 }
 
