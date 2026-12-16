@@ -682,6 +682,20 @@ impl Pane {
     }
 }
 
+/// Export/import configuration prompt mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigIoKind {
+    Export,
+    Import,
+}
+
+#[derive(Debug, Clone)]
+struct ConfigIoPrompt {
+    kind: ConfigIoKind,
+    value: String,
+    error: Option<String>,
+}
+
 /// Monospace font family picker state.
 #[derive(Debug, Clone)]
 struct FontPickerState {
@@ -802,6 +816,8 @@ enum Command {
     DeleteLayout(String),
     ReloadConfig,
     OpenConfigFile,
+    ExportConfig,
+    ImportConfig,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1120,6 +1136,8 @@ struct TerminalApp {
     rename_tab_prompt: Option<(usize, String)>,
     /// Rename-layout prompt: (old name, edited name).
     rename_layout_prompt: Option<(String, String)>,
+    /// Export/import config path prompt.
+    config_io_prompt: Option<ConfigIoPrompt>,
     /// Monospace font family picker overlay.
     font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
@@ -1362,6 +1380,7 @@ impl TerminalApp {
             profile_prompt: None,
             rename_tab_prompt: None,
             rename_layout_prompt: None,
+            config_io_prompt: None,
             font_picker: None,
             divider_drag: None,
         };
@@ -1541,6 +1560,72 @@ impl TerminalApp {
             eprintln!("aspi-k: config reloaded");
         }
         cx.notify();
+    }
+
+    fn open_config_io_prompt(&mut self, kind: ConfigIoKind, cx: &mut Context<Self>) {
+        self.config_io_prompt = Some(ConfigIoPrompt {
+            kind,
+            value: String::new(),
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn submit_config_io_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(mut prompt) = self.config_io_prompt.take() else {
+            return;
+        };
+        let raw = prompt.value.trim().to_string();
+        if raw.is_empty() {
+            prompt.error = Some("Path cannot be empty".to_string());
+            self.config_io_prompt = Some(prompt);
+            cx.notify();
+            return;
+        }
+        let path = std::path::PathBuf::from(expand_tilde(&raw));
+        match prompt.kind {
+            ConfigIoKind::Export => match aspi_k_config::save(&path, &self.config) {
+                Ok(()) => {
+                    if stats_enabled() {
+                        eprintln!("aspi-k config: exported to {}", path.display());
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    prompt.error = Some(err);
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                }
+            },
+            ConfigIoKind::Import => {
+                if !path.is_file() {
+                    prompt.error = Some(format!("file not found: {raw}"));
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match aspi_k_config::load(&path) {
+                    Ok(config) => {
+                        if let Err(err) = aspi_k_config::resolve_theme(&config) {
+                            prompt.error = Some(format!("theme: {err}"));
+                            self.config_io_prompt = Some(prompt);
+                            cx.notify();
+                            return;
+                        }
+                        self.apply_config(config, cx);
+                        self.persist_config();
+                        if stats_enabled() {
+                            eprintln!("aspi-k config: imported from {}", path.display());
+                        }
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+        }
     }
 
     /// Re-read the config now (command palette / manual action).
@@ -2009,6 +2094,8 @@ impl TerminalApp {
         items.push(("Copy visible screen".to_string(), Command::CopyScreen));
         items.push(("Reset terminal".to_string(), Command::ResetTerminal));
         items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
+        items.push(("Export configuration…".to_string(), Command::ExportConfig));
+        items.push(("Import configuration…".to_string(), Command::ImportConfig));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Open settings".to_string(), Command::Settings));
@@ -2114,6 +2201,22 @@ impl TerminalApp {
             Command::ReloadConfig => self.reload_config_now(cx),
             Command::OpenConfigFile => {
                 open_external(&self.config_path.display().to_string());
+                cx.notify();
+            }
+            Command::ExportConfig => {
+                self.config_io_prompt = Some(ConfigIoPrompt {
+                    kind: ConfigIoKind::Export,
+                    value: String::new(),
+                    error: None,
+                });
+                cx.notify();
+            }
+            Command::ImportConfig => {
+                self.config_io_prompt = Some(ConfigIoPrompt {
+                    kind: ConfigIoKind::Import,
+                    value: String::new(),
+                    error: None,
+                });
                 cx.notify();
             }
             Command::WindowMinimize => {
@@ -2452,6 +2555,70 @@ impl TerminalApp {
                     .text_color(rgb(0x0093_a4bb))
                     .child("Enter saves · Esc cancels · tabs, splits, profiles and cwd are kept"),
             )
+    }
+
+    fn render_config_io_prompt(&self) -> impl IntoElement {
+        let prompt = match &self.config_io_prompt {
+            Some(prompt) => prompt,
+            None => return div().into_any_element(),
+        };
+        let title = match prompt.kind {
+            ConfigIoKind::Export => "Export configuration to",
+            ConfigIoKind::Import => "Import configuration from",
+        };
+        let mut body = div()
+            .id("config-io-prompt")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .occlude()
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(420.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{}", prompt.value))),
+            );
+        if let Some(err) = &prompt.error {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        }
+        body.child(
+            div()
+                .px_3()
+                .text_color(rgb(0x0093_a4bb))
+                .child("Enter confirms · ~ expands to home · Esc cancels"),
+        )
+        .into_any_element()
     }
 
     fn render_rename_layout_prompt(&self) -> impl IntoElement {
@@ -3293,6 +3460,47 @@ impl TerminalApp {
                                     }))
                                     .child("Open config"),
                             ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("config-export")
+                            .role(Role::Button)
+                            .aria_label("Export configuration")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::Export, cx);
+                            }))
+                            .child("Export config…"),
+                    )
+                    .child(
+                        div()
+                            .id("config-import")
+                            .role(Role::Button)
+                            .aria_label("Import configuration")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::Import, cx);
+                            }))
+                            .child("Import config…"),
                     ),
             )
             .child(
@@ -5185,6 +5393,58 @@ impl TerminalApp {
             return;
         }
 
+        // The config export/import path prompt owns the keyboard while open.
+        if self.config_io_prompt.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.config_io_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.submit_config_io_prompt(cx);
+                    return;
+                }
+                "backspace" => {
+                    if let Some(prompt) = &mut self.config_io_prompt {
+                        prompt.value.pop();
+                        prompt.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|c| {
+                        if c.chars().count() == 1 {
+                            c.chars().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let mut it = key.chars();
+                        match (it.next(), it.next()) {
+                            (Some(c), None) => Some(c),
+                            _ => None,
+                        }
+                    })
+                && let Some(prompt) = &mut self.config_io_prompt
+            {
+                prompt.value.push(ch);
+                prompt.error = None;
+                cx.notify();
+            }
+            return;
+        }
+
         // The rename-layout prompt owns the keyboard while open.
         if self.rename_layout_prompt.is_some() {
             let key = event.keystroke.key.as_str();
@@ -6307,6 +6567,9 @@ impl Render for TerminalApp {
             })
             .when(self.layout_prompt.is_some(), |shell| {
                 shell.child(self.render_layout_prompt())
+            })
+            .when(self.config_io_prompt.is_some(), |shell| {
+                shell.child(self.render_config_io_prompt())
             })
             .when(self.rename_layout_prompt.is_some(), |shell| {
                 shell.child(self.render_rename_layout_prompt())

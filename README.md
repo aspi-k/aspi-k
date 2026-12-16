@@ -75,7 +75,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   tab (palette, persisted in session/layouts), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings, layouts (load/set default/rename/delete),
-  reload config / open config file, copy visible screen, reset terminal, font
+  reload config / open config file / export / import configuration, copy visible
+  screen, reset terminal, font
   picker, window minimize/maximize/fullscreen actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
   hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
@@ -92,7 +93,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   profile/layout, clipboard-read / ligatures / window-opacity / window-blur
   controls, live form validation warnings (duplicate profile name, bad
   env/args/ANSI/hex, missing or unparsable theme import, empty font family),
-  open config file, config error display; writes through to `config.toml`.
+  open config file, export/import configuration to/from a path, config error
+  display; writes through to `config.toml`.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress

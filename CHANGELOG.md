@@ -65,6 +65,11 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Config export/import**: palette actions and Settings → General buttons
+  "Export config…" / "Import config…" open a path prompt (`~` expansions);
+  export writes current config via `config::save`, import validates file
+  existence, TOML parsing and theme resolution before applying + persisting to
+  the live config path; errors show inline in the prompt.
 - **Palette swatch editing**: clicking any palette preview swatch (bg/fg/cursor/
   selection/ANSI) opens the theme editor with the matching field focused; label
   text now reads “Edit … #hex”. Added DECSC/DECRC and HTS tab-stop VT tests.
