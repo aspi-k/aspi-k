@@ -63,7 +63,11 @@ via `git-cliff` and hand-curated before release.
 - **Keys editor**: duplicate chord warnings in the Keys page.
 - **Settings live validation**: open profile/font/theme forms show amber inline
   warnings before saving — duplicate profile names, unterminated/escaped args,
-  malformed env/ANSI lists, empty font family, and missing theme import files.
+  malformed env/ANSI lists, invalid hex colors, empty font family, and missing
+  or unparsable theme import files.
+- **Window actions**: command palette entries for minimize window, maximize/
+  restore (zoom) window, and toggle fullscreen; bindable `minimize_window`,
+  `maximize_window` and `toggle_fullscreen` actions (unbound by default).
 - **Palette/config actions**: command palette can load, set default, **rename**
   and delete saved layouts (rename/delete update `default_layout` when needed;
   renaming onto an existing name replaces it in place), reload configuration

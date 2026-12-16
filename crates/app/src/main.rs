@@ -230,11 +230,39 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
         }
         FormKind::Theme => {
             let import = field(0);
-            if !import.is_empty() && !std::path::Path::new(&expand_tilde(import)).is_file() {
-                return Some(format!("theme import file not found: {import}"));
+            if !import.is_empty() {
+                let path = expand_tilde(import);
+                let path = std::path::Path::new(&path);
+                if !path.is_file() {
+                    return Some(format!("theme import file not found: {import}"));
+                }
+                if let Err(err) = aspi_k_themes::import(path) {
+                    return Some(format!("theme import: {err}"));
+                }
             }
-            if let Err(err) = parse_ansi_list(field(5)) {
-                return Some(err);
+            for (index, label) in [
+                (1, "foreground"),
+                (2, "background"),
+                (3, "cursor"),
+                (4, "selection"),
+            ] {
+                let value = field(index);
+                if !value.is_empty()
+                    && let Err(err) = aspi_k_themes::parse_hex(value)
+                {
+                    return Some(format!("{label}: {err}"));
+                }
+            }
+            match parse_ansi_list(field(5)) {
+                Err(err) => return Some(err),
+                Ok(Some(colors)) => {
+                    for (i, color) in colors.iter().enumerate() {
+                        if let Err(err) = aspi_k_themes::parse_hex(color) {
+                            return Some(format!("ANSI[{i}]: {err}"));
+                        }
+                    }
+                }
+                Ok(None) => {}
             }
             None
         }
@@ -764,6 +792,9 @@ enum Command {
     DeleteLayout(String),
     ReloadConfig,
     OpenConfigFile,
+    WindowMinimize,
+    WindowZoom,
+    WindowFullscreen,
     Tab(usize),
     Profile(Option<String>),
     Split(split::Direction),
@@ -1954,6 +1985,9 @@ impl TerminalApp {
                 Command::ScrollToLastCommandOutput,
             ));
         }
+        items.push(("Minimize window".to_string(), Command::WindowMinimize));
+        items.push(("Maximize / restore window".to_string(), Command::WindowZoom));
+        items.push(("Toggle fullscreen".to_string(), Command::WindowFullscreen));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Open settings".to_string(), Command::Settings));
@@ -1973,7 +2007,7 @@ impl TerminalApp {
             .collect()
     }
 
-    fn run_command(&mut self, cx: &mut Context<Self>) {
+    fn run_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.commands.take() else {
             return;
         };
@@ -2070,6 +2104,18 @@ impl TerminalApp {
                 open_external(&self.config_path.display().to_string());
                 cx.notify();
             }
+            Command::WindowMinimize => {
+                window.minimize_window();
+                cx.notify();
+            }
+            Command::WindowZoom => {
+                window.zoom_window();
+                cx.notify();
+            }
+            Command::WindowFullscreen => {
+                window.toggle_fullscreen();
+                cx.notify();
+            }
             Command::Tab(index) => self.switch_tab(index, cx),
             Command::Profile(name) => self.open_tab_with_profile(name.as_deref(), cx),
             Command::Split(direction) => {
@@ -2123,11 +2169,11 @@ impl TerminalApp {
                     }))
                     .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
                     .cursor(CursorStyle::PointingHand)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                    .on_click(cx.listener(move |this, _event, window, cx| {
                         if let Some(state) = &mut this.commands {
                             state.selected = index;
                         }
-                        this.run_command(cx);
+                        this.run_command(window, cx);
                     }))
                     .child(SharedString::from(label.clone()))
             })
@@ -4191,7 +4237,7 @@ impl TerminalApp {
     }
 
     /// Run a named action from the keymap. Returns false for unknown names.
-    fn run_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+    fn run_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match action {
             "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
@@ -4301,6 +4347,18 @@ impl TerminalApp {
                     tab.refresh(&palette);
                     cx.notify();
                 }
+            }
+            "minimize_window" => {
+                window.minimize_window();
+                cx.notify();
+            }
+            "maximize_window" => {
+                window.zoom_window();
+                cx.notify();
+            }
+            "toggle_fullscreen" => {
+                window.toggle_fullscreen();
+                cx.notify();
             }
             "settings" => {
                 self.settings_open = !self.settings_open;
@@ -4541,7 +4599,7 @@ impl TerminalApp {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
 
         // Waiting for a shortcut to bind: the next non-modifier key wins.
@@ -4959,7 +5017,7 @@ impl TerminalApp {
                     return;
                 }
                 "enter" => {
-                    self.run_command(cx);
+                    self.run_command(window, cx);
                     return;
                 }
                 "backspace" => {
@@ -5071,7 +5129,7 @@ impl TerminalApp {
 
         // Configured keymap (defaults + [keys] overrides) owns every bound chord.
         if let Some(action) = self.keymap_action(&event.keystroke)
-            && self.run_action(&action, cx)
+            && self.run_action(&action, window, cx)
         {
             return;
         }
@@ -5702,8 +5760,8 @@ impl Render for TerminalApp {
                         }),
                     )
                     .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                        this.on_key(event, cx);
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.on_key(event, window, cx);
                     }))
                     .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
                         this.on_key_up(event, cx);
@@ -6599,6 +6657,42 @@ mod keymap_tests {
             error: None,
         };
         assert!(form_warning(&theme, &config).unwrap().contains("not found"));
+
+        // Existing but unparsable import file is reported live.
+        let tmp =
+            std::env::temp_dir().join(format!("aspi-k-bad-theme-{}.conf", std::process::id()));
+        std::fs::write(&tmp, "not a real kitty theme\n").unwrap();
+        let mut bad_import = theme.clone();
+        bad_import.fields[0].value = tmp.display().to_string();
+        bad_import.fields[5].value = String::new();
+        assert!(
+            form_warning(&bad_import, &config)
+                .unwrap()
+                .starts_with("theme import:")
+        );
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut bad_hex = theme.clone();
+        bad_hex.fields[0].value = String::new();
+        bad_hex.fields[1].value = "#zzz".into();
+        bad_hex.fields[5].value = String::new();
+        assert!(
+            form_warning(&bad_hex, &config)
+                .unwrap()
+                .contains("foreground")
+        );
+
+        let mut bad_ansi = theme;
+        bad_ansi.fields[0].value = String::new();
+        bad_ansi.fields[5].value = (0..16)
+            .map(|i| format!("#{i:02x}zzzz"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            form_warning(&bad_ansi, &config)
+                .unwrap()
+                .contains("ANSI[0]")
+        );
     }
 
     #[test]
