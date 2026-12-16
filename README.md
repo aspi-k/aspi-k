@@ -65,15 +65,16 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   row cache reuses prepared runs for unchanged rows.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
-  pane focus navigation/maximize, reopen closed tab, duplicate tab, profile picker
-  for new tabs.
+  pane focus navigation/maximize, reopen closed tab, duplicate tab, middle-click
+  tab close, profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings, layouts and window actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
   hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
   **iTerm2 `.colorschemes`**, **Windows Terminal JSON**, and **base16**,
-  configurable keymap, profiles (shell or **SSH** target, args, cwd, env), "save
-  current shell as profile" (saves SSH panes as SSH profiles).
+  configurable keymap, profiles (shell or **SSH** target, args with shell-style
+  quoting, cwd, env), "save current shell as profile" (saves SSH panes as SSH
+  profiles).
 - **Settings panel** — tabbed editor for appearance, profiles, keybindings and
   general options: theme/font size/family/fallbacks, theme import and colour
   overrides with validation, profile CRUD (shell or SSH target, args, cwd, env,
@@ -86,7 +87,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   badge.
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
   per-pane cwd), **named layouts** saved and loaded from the palette, a selectable
-  default layout, multi-window (`Ctrl+Shift+N`).
+  default layout, multi-window (`Ctrl+Shift+N`, only the primary window persists
+  the saved session so extra windows do not clobber it).
 - **Window chrome** — client-side titlebar with drag, double-click maximize/zoom,
   resize from all edges when floating, close button.
 

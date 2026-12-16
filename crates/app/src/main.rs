@@ -131,6 +131,60 @@ fn parse_ssh_target(target: &str) -> (String, Option<String>) {
     (target.to_string(), None)
 }
 
+/// Parse a shell-like argument string, honouring single/double quotes and
+/// backslash escapes. Used by the profile editor for `args` fields.
+fn parse_arg_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '"' | '\'' => {
+                    in_token = true;
+                    quote = Some(ch);
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                c => {
+                    in_token = true;
+                    current.push(c);
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return Err("unterminated quote in args".to_string());
+    }
+    if in_token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
 /// Human summary of a profile's command for the picker/settings lists.
 fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
     let mut summary = if profile.is_ssh() {
@@ -876,6 +930,9 @@ struct TerminalApp {
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
+    /// Only the primary window owns/restores `session`; secondary windows must
+    /// not clobber it with their own layout.
+    persist_session: bool,
     /// Timestamp of the last user input, so the poll loop stays on the fast
     /// cadence briefly after typing.
     last_input: Instant,
@@ -962,12 +1019,12 @@ const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New T
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, true)
+        Self::build(cx, true, true)
     }
 
-    /// A fresh window: same config, no session restore.
+    /// A fresh window: same config, no session restore or session ownership.
     fn new_window(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, false)
+        Self::build(cx, false, false)
     }
 
     /// Open another window with its own tabs, sharing config on disk.
@@ -998,7 +1055,7 @@ impl TerminalApp {
         }
     }
 
-    fn build(cx: &mut Context<Self>, restore_session: bool) -> Self {
+    fn build(cx: &mut Context<Self>, restore_session: bool, persist_session: bool) -> Self {
         let config_path = aspi_k_config::default_path();
         let (config, config_error) = match aspi_k_config::load(&config_path) {
             Ok(config) => (config, None),
@@ -1014,7 +1071,7 @@ impl TerminalApp {
         let config_mtime = aspi_k_config::modified(&config_path);
         let mut restored: Vec<session::SessionNode> = Vec::new();
         let mut restored_from = "last session";
-        if restore_session {
+        if restore_session && persist_session {
             if let Some(name) = config.default_layout.clone()
                 && let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
                     .into_iter()
@@ -1065,6 +1122,7 @@ impl TerminalApp {
             key_capture: None,
             commands: None,
             last_session: None,
+            persist_session,
             last_input: Instant::now(),
             closed_tabs: Vec::new(),
             keys,
@@ -1088,6 +1146,9 @@ impl TerminalApp {
 
     /// Persist the session immediately (window close, poll task).
     fn save_session(&mut self) {
+        if !self.persist_session {
+            return;
+        }
         let text = self.session_text();
         if self.last_session.as_deref() == Some(text.as_str()) {
             return;
@@ -2331,8 +2392,7 @@ impl TerminalApp {
                     Err(format!("A profile named {name:?} already exists"))
                 } else {
                     let shell = value(1);
-                    let args: Vec<String> =
-                        value(3).split_whitespace().map(str::to_string).collect();
+                    let args = parse_arg_list(&value(3))?;
                     let cwd = value(4);
                     let env = parse_env_list(&value(5))?;
                     if let Some(old) = original
@@ -3167,7 +3227,7 @@ impl TerminalApp {
                 "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16"
             }
             FormKind::Profile { .. } => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Env: KEY=VALUE, KEY2=VALUE2 · SSH target overrides shell"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target overrides shell"
             }
             FormKind::Font => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
@@ -3658,9 +3718,17 @@ impl TerminalApp {
         }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
-            // Last tab closed deliberately: start fresh next time.
-            let _ = session::save(&session::default_path(), &[]);
-            cx.quit();
+            if self.persist_session {
+                // Last tab closed deliberately: start fresh next time.
+                let _ = session::save(&session::default_path(), &[]);
+                cx.quit();
+            } else {
+                // Secondary windows do not own the saved session; keep the app
+                // alive with a fresh tab instead of quitting all windows.
+                self.tabs.push(Tab::new(&self.palette, &self.config));
+                self.active = 0;
+                cx.notify();
+            }
             return;
         }
         if self.active >= self.tabs.len() {
@@ -4402,6 +4470,13 @@ impl TerminalApp {
                             cx.stop_propagation();
                             this.tab_drag = Some(index);
                             this.tab_dragged = false;
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(index, cx);
                         }),
                     )
                     .on_mouse_move(
@@ -5284,6 +5359,24 @@ mod keymap_tests {
             TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
             Some(b"\x1b[97;1;97u".as_slice())
         );
+    }
+
+    #[test]
+    fn arg_list_supports_quotes_and_escapes() {
+        assert_eq!(
+            parse_arg_list("-l --flag value").unwrap(),
+            vec!["-l", "--flag", "value"]
+        );
+        assert_eq!(
+            parse_arg_list("-o \"ProxyCommand=ssh -W %h:%p jump\"").unwrap(),
+            vec!["-o", "ProxyCommand=ssh -W %h:%p jump"]
+        );
+        assert_eq!(
+            parse_arg_list("'hello world' \"\"").unwrap(),
+            vec!["hello world", ""]
+        );
+        assert_eq!(parse_arg_list("a\\ b").unwrap(), vec!["a b"]);
+        assert!(parse_arg_list("\"unterminated").is_err());
     }
 
     #[test]

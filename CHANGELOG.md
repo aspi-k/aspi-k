@@ -34,7 +34,10 @@ via `git-cliff` and hand-curated before release.
   Appearance toggle); reopen closed tab (`Ctrl+Shift+R`), duplicate tab, pane
   maximize (`Ctrl+Shift+M`); visual bell tab indicator; OSC 133 command output
   extraction (`Terminal::command_output()`) with palette entries to copy the last
-  command, copy its output, or scroll to its output.
+  command, copy its output, or scroll to its output; middle-click tab close;
+  shell-style quoted profile args in the editor; only the primary window restores
+  and writes the saved session (secondary windows no longer clobber it or quit the
+  whole app when their last tab closes).
 - **Branding**: new water buffalo application icon (`packaging/aspi-k.png`, with
   256/1024 variants and the 2048 source), wired into the desktop entry and
   deb/AppImage/DMG packaging.
