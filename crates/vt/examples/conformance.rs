@@ -20,6 +20,7 @@
 //! - `--expect TEXT` — fail unless the final screen contains TEXT
 //! - `--allow-running` — success if the child is still running at timeout (killed)
 //! - `--skip-if-missing` — exit 0 when the program is not installed
+//! - `--dump-screen` — print the final emulated screen for debugging
 
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,7 @@ struct Options {
     expect: Option<String>,
     allow_running: bool,
     skip_if_missing: bool,
+    dump_screen: bool,
 }
 
 fn decode_escapes(raw: &str) -> String {
@@ -78,6 +80,7 @@ fn parse_args() -> Result<Options, String> {
     let mut expect = None;
     let mut allow_running = false;
     let mut skip_if_missing = false;
+    let mut dump_screen = false;
     let mut program = None;
     let mut program_args = Vec::new();
     while let Some(arg) = args.next() {
@@ -107,6 +110,7 @@ fn parse_args() -> Result<Options, String> {
             "--expect" => expect = Some(args.next().ok_or("--expect needs a value")?),
             "--allow-running" => allow_running = true,
             "--skip-if-missing" => skip_if_missing = true,
+            "--dump-screen" => dump_screen = true,
             _ if arg.starts_with("--") => return Err(format!("unknown option {arg}")),
             _ => {
                 program = Some(arg);
@@ -125,6 +129,7 @@ fn parse_args() -> Result<Options, String> {
         expect,
         allow_running,
         skip_if_missing,
+        dump_screen,
     })
 }
 
@@ -210,6 +215,9 @@ fn run(opts: &Options) -> Result<(), String> {
         term.commands().len(),
         screen.lines().count()
     );
+    if opts.dump_screen {
+        println!("--- screen ---\n{screen}\n--- end screen ---");
+    }
     if received == 0 {
         return Err("child produced no output".to_string());
     }

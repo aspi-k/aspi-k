@@ -127,7 +127,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends vttest
       - name: Run vttest headlessly through aspi-k-vt
         run: |
-          cargo run -p aspi-k-vt --example conformance --             --timeout-ms 3000 --allow-running --input '1\r' -- vttest
+          cargo run -p aspi-k-vt --example conformance -- \
+            --timeout-ms 3000 --allow-running --input '1\r' \
+            --expect 'The screen should be cleared' -- vttest
       - name: Run esctest when installed
         run: |
           if command -v esctest >/dev/null 2>&1; then
