@@ -61,6 +61,9 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Settings live validation**: open profile/font/theme forms show amber inline
+  warnings before saving — duplicate profile names, unterminated/escaped args,
+  malformed env/ANSI lists, empty font family, and missing theme import files.
 - **Palette/config actions**: command palette can load, set default, **rename**
   and delete saved layouts (rename/delete update `default_layout` when needed;
   renaming onto an existing name replaces it in place), reload configuration

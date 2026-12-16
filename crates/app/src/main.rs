@@ -185,6 +185,62 @@ fn parse_arg_list(raw: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Expand a leading `~` for a theme import path preview check.
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{home}/{rest}");
+    }
+    path.to_string()
+}
+
+/// Live validation warning shown under an open settings form before Enter saves.
+fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
+    let field = |index: usize| {
+        form.fields
+            .get(index)
+            .map(|field| field.value.trim())
+            .unwrap_or("")
+    };
+    match &form.kind {
+        FormKind::Profile { original } => {
+            let name = field(0);
+            if !name.is_empty()
+                && original.as_deref() != Some(name)
+                && config.profiles.contains_key(name)
+            {
+                return Some(format!("profile {name:?} already exists"));
+            }
+            if let Err(err) = parse_arg_list(field(4)) {
+                return Some(err);
+            }
+            if let Err(err) = parse_env_list(field(6)) {
+                return Some(err);
+            }
+            None
+        }
+        FormKind::Font => {
+            let family = field(0);
+            if family.is_empty() {
+                Some("font family cannot be empty".to_string())
+            } else {
+                None
+            }
+        }
+        FormKind::Theme => {
+            let import = field(0);
+            if !import.is_empty() && !std::path::Path::new(&expand_tilde(import)).is_file() {
+                return Some(format!("theme import file not found: {import}"));
+            }
+            if let Err(err) = parse_ansi_list(field(5)) {
+                return Some(err);
+            }
+            None
+        }
+    }
+}
+
 /// Other actions currently bound to the same chord (case-insensitive).
 fn key_conflicts(
     keys: &std::collections::BTreeMap<String, String>,
@@ -3891,6 +3947,18 @@ impl TerminalApp {
                     .text_color(rgb(0x00ff_b4b4))
                     .child(SharedString::from(format!("⚠ {err}"))),
             );
+        } else if let Some(warning) = form_warning(form, &self.config) {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_3a10))
+                    .text_color(rgb(0x00fbbf24))
+                    .child(SharedString::from(format!("⚠ {warning}"))),
+            );
         }
         body.child(div().px_3().py_1().text_color(rgb(0x0093_a4bb)).child(help))
             .child(
@@ -6419,6 +6487,118 @@ mod keymap_tests {
             TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
             Some(b"\x1b[97;1;97u".as_slice())
         );
+    }
+
+    #[test]
+    fn form_warning_catches_duplicates_and_bad_fields() {
+        let mut config = Config::default();
+        config.profiles.insert("work".into(), Default::default());
+        let profile_form = |fields: Vec<&str>, original: Option<&str>| ConfigForm {
+            kind: FormKind::Profile {
+                original: original.map(str::to_string),
+            },
+            title: "Profile".into(),
+            fields: vec![
+                FormField {
+                    label: "Name",
+                    value: fields[0].into(),
+                },
+                FormField {
+                    label: "Shell",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "SSH target",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Remote command",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Args",
+                    value: fields[1].into(),
+                },
+                FormField {
+                    label: "Working dir",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Env",
+                    value: fields[2].into(),
+                },
+            ],
+            active: 0,
+            error: None,
+        };
+        assert!(
+            form_warning(&profile_form(vec!["work", "", ""], None), &config)
+                .unwrap()
+                .contains("already exists")
+        );
+        assert!(form_warning(&profile_form(vec!["work", "", ""], Some("work")), &config).is_none());
+        assert!(
+            form_warning(&profile_form(vec!["new", "\"bad", ""], None), &config)
+                .unwrap()
+                .contains("unterminated")
+        );
+        assert!(
+            form_warning(&profile_form(vec!["new", "", "NOPE"], None), &config)
+                .unwrap()
+                .contains("KEY=VALUE")
+        );
+
+        let font = ConfigForm {
+            kind: FormKind::Font,
+            title: "Font".into(),
+            fields: vec![
+                FormField {
+                    label: "Family",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Fallbacks",
+                    value: String::new(),
+                },
+            ],
+            active: 0,
+            error: None,
+        };
+        assert!(form_warning(&font, &config).is_some());
+
+        let theme = ConfigForm {
+            kind: FormKind::Theme,
+            title: "Theme".into(),
+            fields: vec![
+                FormField {
+                    label: "Import path",
+                    value: "/no/such/theme.conf".into(),
+                },
+                FormField {
+                    label: "Foreground",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Background",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Cursor",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Selection",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "ANSI",
+                    value: "#000000".into(),
+                },
+            ],
+            active: 0,
+            error: None,
+        };
+        assert!(form_warning(&theme, &config).unwrap().contains("not found"));
     }
 
     #[test]

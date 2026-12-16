@@ -85,8 +85,9 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   overrides with validation, monospace font family picker, profile CRUD (shell
   or SSH target, args, cwd, env, default, delete), keybinding rebind/unbind/reset,
   scrollback, default profile/layout, clipboard-read / ligatures / window-opacity
-  / window-blur controls, open config file, config error display; writes through
-  to `config.toml`.
+  / window-blur controls, live form validation warnings (duplicate profile name,
+  bad env/args/ANSI, missing theme import, empty font family), open config file,
+  config error display; writes through to `config.toml`.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress
