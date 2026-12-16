@@ -187,7 +187,294 @@ pub fn parse_alacritty(text: &str) -> Result<Overrides, String> {
     Ok(o)
 }
 
-/// Import a theme file: alacritty TOML (has `[colors.`) or kitty `.conf`.
+/// Parse a base16 scheme file (`base00:` .. `base0F:` YAML-ish lines).
+///
+/// Mapping: base00 background, base05 foreground, base03 bright black, base07
+/// bright white; ANSI 1-6 use base08/base0B/base0A/base0D/base0E/base0C (repeated
+/// for the bright half), ANSI 0 = base00 and ANSI 8 = base03.
+///
+/// # Errors
+///
+/// Returns a message naming a bad colour or a missing required base key.
+pub fn parse_base16(text: &str) -> Result<Overrides, String> {
+    let mut slots: [Option<Rgb>; 16] = [None; 16];
+    let mut saw_base = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim().trim_start_matches('-').to_ascii_lowercase();
+        let Some(hex_index) = key.strip_prefix("base") else {
+            continue;
+        };
+        if hex_index.len() != 2 {
+            continue;
+        }
+        let Ok(index) = usize::from_str_radix(hex_index, 16) else {
+            continue;
+        };
+        if index >= 16 {
+            continue;
+        }
+        saw_base = true;
+        let raw_value = value.trim();
+        let value = if let Some(rest) = raw_value.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("")
+        } else if let Some(rest) = raw_value.strip_prefix('\'') {
+            rest.split('\'').next().unwrap_or("")
+        } else {
+            raw_value.split_whitespace().next().unwrap_or("")
+        };
+        slots[index] = Some(parse_hex(value).map_err(|e| format!("base{index:02X}: {e}"))?);
+    }
+    if !saw_base {
+        return Err("no colours found".to_string());
+    }
+    let need = |i: usize| -> Result<Rgb, String> {
+        slots[i].ok_or_else(|| format!("base16 scheme is missing base{i:02X}"))
+    };
+    let background = need(0)?;
+    let bright_black = need(3)?;
+    let foreground = need(5)?;
+    let bright_white = need(7)?;
+    let red = need(8)?;
+    let yellow = need(0x0A)?;
+    let green = need(0x0B)?;
+    let cyan = need(0x0C)?;
+    let blue = need(0x0D)?;
+    let magenta = need(0x0E)?;
+    let selection = slots[2].unwrap_or(bright_black);
+    let ansi = [
+        background,
+        red,
+        green,
+        yellow,
+        blue,
+        magenta,
+        cyan,
+        foreground,
+        bright_black,
+        red,
+        green,
+        yellow,
+        blue,
+        magenta,
+        cyan,
+        bright_white,
+    ];
+    Ok(Overrides {
+        foreground: Some(foreground),
+        background: Some(background),
+        cursor: Some(foreground),
+        selection: Some(selection),
+        ansi: Some(ansi),
+    })
+}
+
+fn plist_component(dict: &str, name: &str) -> Option<u8> {
+    let needle = format!("<key>{name}</key>");
+    let start = dict.find(&needle)? + needle.len();
+    let rest = &dict[start..];
+    for tag in ["real", "integer", "string"] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if let Some(pos) = rest.find(&open) {
+            let after = &rest[pos + open.len()..];
+            let end = after.find(&close)?;
+            let value: f64 = after[..end].trim().parse().ok()?;
+            return Some((value.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
+    }
+    None
+}
+
+fn plist_rgb(dict: &str) -> Option<Rgb> {
+    Some(Rgb::new(
+        plist_component(dict, "Red Component")?,
+        plist_component(dict, "Green Component")?,
+        plist_component(dict, "Blue Component")?,
+    ))
+}
+
+/// Parse an iTerm2 `.colorschemes` XML plist.
+///
+/// # Errors
+///
+/// Returns a message when a recognised colour entry is malformed, or when no
+/// colours are found.
+pub fn parse_iterm2(text: &str) -> Result<Overrides, String> {
+    let mut o = Overrides::default();
+    let mut ansi: [Option<Rgb>; 16] = [None; 16];
+    let mut found = false;
+    let mut rest = text;
+    while let Some(pos) = rest.find("<key>") {
+        let after = &rest[pos + 5..];
+        let Some(end) = after.find("</key>") else {
+            break;
+        };
+        let key = after[..end].trim();
+        let tail = &after[end + 6..];
+        let Some(dict_start) = tail.find("<dict>") else {
+            rest = tail;
+            continue;
+        };
+        let after_dict = &tail[dict_start + 6..];
+        let Some(dict_end) = after_dict.find("</dict>") else {
+            break;
+        };
+        let dict = &after_dict[..dict_end];
+        let parse_target = |label: &str| -> Result<Rgb, String> {
+            plist_rgb(dict).ok_or_else(|| format!("iTerm2 {label} is missing RGB components"))
+        };
+        match key {
+            "Foreground Color" => {
+                o.foreground = Some(parse_target(key)?);
+                found = true;
+            }
+            "Background Color" => {
+                o.background = Some(parse_target(key)?);
+                found = true;
+            }
+            "Cursor Color" => {
+                o.cursor = Some(parse_target(key)?);
+                found = true;
+            }
+            "Selection Color" | "Selection Background Color" => {
+                o.selection = Some(parse_target(key)?);
+                found = true;
+            }
+            _ => {
+                if let Some(index) = key
+                    .strip_prefix("Ansi ")
+                    .and_then(|s| s.strip_suffix(" Color"))
+                    .and_then(|s| s.parse::<usize>().ok())
+                    && index < 16
+                {
+                    ansi[index] = Some(parse_target(key)?);
+                    found = true;
+                }
+            }
+        }
+        rest = &after_dict[dict_end + 7..];
+    }
+    if !found {
+        return Err("no colours found".to_string());
+    }
+    if let Some(complete) = complete_ansi(&ansi) {
+        o.ansi = Some(complete);
+    }
+    Ok(o)
+}
+
+fn wt_color(scheme: &serde_json::Value, keys: &[&str], label: &str) -> Result<Option<Rgb>, String> {
+    for key in keys {
+        match scheme.get(*key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(value)) => {
+                return parse_hex(value)
+                    .map(Some)
+                    .map_err(|e| format!("{label}: {e}"));
+            }
+            Some(other) => {
+                return Err(format!("{label}: expected a hex string, got {other}"));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Parse a Windows Terminal `scheme` object or a full `settings.json` with
+/// `"schemes": [ ... ]` (the first scheme with colours is used).
+///
+/// # Errors
+///
+/// Returns a message for invalid JSON, bad colour strings, or no colours found.
+pub fn parse_windows_terminal(text: &str) -> Result<Overrides, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(text).map_err(|err| format!("invalid JSON: {err}"))?;
+    let has_colors = |scheme: &serde_json::Value| {
+        scheme.is_object()
+            && (scheme.get("background").is_some()
+                || scheme.get("foreground").is_some()
+                || scheme.get("black").is_some()
+                || scheme.get("cursorColor").is_some())
+    };
+    let scheme = if let Some(schemes) = root.get("schemes").and_then(|v| v.as_array()) {
+        schemes
+            .iter()
+            .find(|scheme| has_colors(scheme))
+            .ok_or_else(|| "no colour scheme found in schemes".to_string())?
+    } else if let Some(schemes) = root.as_array() {
+        schemes
+            .iter()
+            .find(|scheme| has_colors(scheme))
+            .ok_or_else(|| "no colour scheme found in array".to_string())?
+    } else if has_colors(&root) {
+        &root
+    } else {
+        return Err("no colours found".to_string());
+    };
+
+    let mut o = Overrides {
+        foreground: wt_color(scheme, &["foreground"], "foreground")?,
+        background: wt_color(scheme, &["background"], "background")?,
+        cursor: wt_color(scheme, &["cursorColor", "cursor"], "cursorColor")?,
+        selection: wt_color(
+            scheme,
+            &["selectionBackground", "selection"],
+            "selectionBackground",
+        )?,
+        ansi: None,
+    };
+    const NAMES: [&str; 16] = [
+        "black",
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "purple",
+        "cyan",
+        "white",
+        "brightBlack",
+        "brightRed",
+        "brightGreen",
+        "brightYellow",
+        "brightBlue",
+        "brightPurple",
+        "brightCyan",
+        "brightWhite",
+    ];
+    let mut ansi: [Option<Rgb>; 16] = [None; 16];
+    for (index, name) in NAMES.iter().enumerate() {
+        let mut value = wt_color(scheme, &[*name], name)?;
+        if value.is_none() && *name == "purple" {
+            value = wt_color(scheme, &["magenta"], "magenta")?;
+        }
+        if value.is_none() && *name == "brightPurple" {
+            value = wt_color(scheme, &["brightMagenta"], "brightMagenta")?;
+        }
+        ansi[index] = value;
+    }
+    if let Some(complete) = complete_ansi(&ansi) {
+        o.ansi = Some(complete);
+    }
+    if o.foreground.is_none()
+        && o.background.is_none()
+        && o.cursor.is_none()
+        && o.selection.is_none()
+        && o.ansi.is_none()
+    {
+        return Err("no colours found".to_string());
+    }
+    Ok(o)
+}
+
+/// Import a theme file: alacritty TOML, kitty `.conf`, iTerm2 `.colorschemes`,
+/// Windows Terminal JSON, or base16.
 ///
 /// # Errors
 ///
@@ -195,8 +482,22 @@ pub fn parse_alacritty(text: &str) -> Result<Overrides, String> {
 pub fn import(path: &std::path::Path) -> Result<Overrides, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let trimmed = text.trim_start();
     if text.contains("[colors.") {
         parse_alacritty(&text)
+    } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        parse_windows_terminal(&text)
+    } else if text.contains("<plist")
+        || text.contains("Ansi 0 Color")
+        || text.contains("Color Space")
+    {
+        parse_iterm2(&text)
+    } else if text.lines().any(|line| {
+        let key = line.trim().split(':').next().unwrap_or("").trim();
+        let key = key.to_ascii_lowercase();
+        key.len() == 6 && key.starts_with("base") && key[4..].chars().all(|c| c.is_ascii_hexdigit())
+    }) {
+        parse_base16(&text)
     } else {
         parse_kitty(&text)
     }
@@ -452,6 +753,111 @@ mod import_tests {
         assert_eq!(o.background, Some(Rgb::new(0x28, 0x2a, 0x36)));
         assert_eq!(o.selection, Some(Rgb::new(0x44, 0x47, 0x5a)));
         assert_eq!(o.ansi.unwrap()[9], Rgb::new(0xff, 0x11, 0x11));
+    }
+
+    #[test]
+    fn iterm2_colorscheme_parses_colors_and_ansi() {
+        let text = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+    <key>Foreground Color</key>
+    <dict>
+        <key>Red Component</key><real>1</real>
+        <key>Green Component</key><real>0.5</real>
+        <key>Blue Component</key><real>0</real>
+    </dict>
+    <key>Background Color</key>
+    <dict>
+        <key>Red Component</key><real>0.1</real>
+        <key>Green Component</key><real>0.2</real>
+        <key>Blue Component</key><real>0.3</real>
+    </dict>
+    <key>Selection Color</key>
+    <dict>
+        <key>Red Component</key><real>0.4</real>
+        <key>Green Component</key><real>0.5</real>
+        <key>Blue Component</key><real>0.6</real>
+    </dict>
+    <key>Ansi 1 Color</key>
+    <dict>
+        <key>Red Component</key><real>1</real>
+        <key>Green Component</key><real>0</real>
+        <key>Blue Component</key><real>0</real>
+    </dict>
+</dict>
+</plist>"#;
+        let o = parse_iterm2(text).unwrap();
+        assert_eq!(o.foreground, Some(Rgb::new(255, 128, 0)));
+        assert_eq!(o.background, Some(Rgb::new(26, 51, 77)));
+        assert_eq!(o.selection, Some(Rgb::new(102, 128, 153)));
+        // Only one ANSI slot was present, so the 16-colour set is not complete.
+        assert!(o.ansi.is_none());
+    }
+
+    #[test]
+    fn windows_terminal_scheme_parses_json_and_ansi() {
+        let text = r##"{
+            "schemes": [
+                {
+                    "name": "Test",
+                    "background": "#101010",
+                    "foreground": "#f0f0f0",
+                    "cursorColor": "#ff0000",
+                    "selectionBackground": "#202020",
+                    "black": "#000000", "red": "#ff0000", "green": "#00ff00",
+                    "yellow": "#ffff00", "blue": "#0000ff", "purple": "#ff00ff",
+                    "cyan": "#00ffff", "white": "#ffffff",
+                    "brightBlack": "#111111", "brightRed": "#ff1111",
+                    "brightGreen": "#11ff11", "brightYellow": "#ffff11",
+                    "brightBlue": "#1111ff", "brightPurple": "#ff11ff",
+                    "brightCyan": "#11ffff", "brightWhite": "#ffffff"
+                }
+            ]
+        }"##;
+        let o = parse_windows_terminal(text).unwrap();
+        assert_eq!(o.background, Some(Rgb::new(0x10, 0x10, 0x10)));
+        assert_eq!(o.cursor, Some(Rgb::new(0xff, 0, 0)));
+        assert_eq!(o.selection, Some(Rgb::new(0x20, 0x20, 0x20)));
+        let ansi = o.ansi.expect("complete ANSI palette");
+        assert_eq!(ansi[1], Rgb::new(0xff, 0, 0));
+        assert_eq!(ansi[9], Rgb::new(0xff, 0x11, 0x11));
+    }
+
+    #[test]
+    fn base16_scheme_maps_base_keys_to_palette() {
+        let text = "\
+scheme: \"Test\"
+base00: \"#101010\"
+base01: \"#202020\"
+base02: \"#303030\"
+base03: \"#404040\"
+base04: \"#505050\"
+base05: \"#f0f0f0\"
+base06: \"#e0e0e0\"
+base07: \"#ffffff\"
+base08: \"#ff0000\"
+base09: \"#ff8000\"
+base0A: \"#ffff00\"
+base0B: \"#00ff00\"
+base0C: \"#00ffff\"
+base0D: \"#0000ff\"
+base0E: \"#ff00ff\"
+base0F: \"#800000\"
+";
+        let o = parse_base16(text).unwrap();
+        assert_eq!(o.background, Some(Rgb::new(0x10, 0x10, 0x10)));
+        assert_eq!(o.foreground, Some(Rgb::new(0xf0, 0xf0, 0xf0)));
+        let ansi = o.ansi.expect("complete ANSI palette");
+        assert_eq!(ansi[0], Rgb::new(0x10, 0x10, 0x10));
+        assert_eq!(ansi[1], Rgb::new(0xff, 0, 0));
+        assert_eq!(ansi[2], Rgb::new(0, 0xff, 0));
+        assert_eq!(ansi[3], Rgb::new(0xff, 0xff, 0));
+        assert_eq!(ansi[4], Rgb::new(0, 0, 0xff));
+        assert_eq!(ansi[5], Rgb::new(0xff, 0, 0xff));
+        assert_eq!(ansi[6], Rgb::new(0, 0xff, 0xff));
+        assert_eq!(ansi[8], Rgb::new(0x40, 0x40, 0x40));
+        assert_eq!(ansi[15], Rgb::new(0xff, 0xff, 0xff));
+        assert!(parse_base16("base00: \"#101010\"").is_err());
     }
 
     #[test]
