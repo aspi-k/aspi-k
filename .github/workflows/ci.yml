@@ -134,7 +134,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/ThomasDickey/esctest2 esctest2
           cargo run -p aspi-k-vt --example conformance -- --timeout-ms 25000 -- \
-            python3 esctest2/esctest/esctest.py \
+            python3 "$PWD/esctest2/esctest/esctest.py" \
             --expected-terminal xterm --no-print-logs --timeout 0.2 \
             --include 'test_(CUP|CUU|CUD|CUF|CUB|ED|EL|ICH|DCH|DECSC|DECRC)'
 
