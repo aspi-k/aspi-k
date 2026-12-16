@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Split manipulation**: `SplitTree::rotate_parent` toggles the focused pane's
+  parent split between horizontal/vertical; `SplitTree::resize_pane` grows/shrinks
+  the focused pane's share (clamped 8–92%); palette entries plus bindable
+  `grow_pane`, `shrink_pane`, `rotate_split` actions (unbound by default).
 - **Pane swap + profile duplicate**: swap focused pane with its visual neighbour
   via palette entries or bindable `swap_pane_next` / `swap_pane_prev` actions
   (leaf positions swap while pane ids/contents stay intact; `SplitTree::swap_leaves`

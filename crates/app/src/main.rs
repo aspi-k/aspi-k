@@ -784,6 +784,9 @@ enum Command {
     TogglePaneMaximize,
     SwapPaneNext,
     SwapPanePrev,
+    GrowPane,
+    ShrinkPane,
+    RotateSplit,
     CopyLastCmd,
     CopyLastOutput,
     ScrollToLastCommandOutput,
@@ -1922,6 +1925,9 @@ impl TerminalApp {
         if self.active_tab().tree.len() > 1 {
             items.push(("Swap pane with next".to_string(), Command::SwapPaneNext));
             items.push(("Swap pane with previous".to_string(), Command::SwapPanePrev));
+            items.push(("Grow pane".to_string(), Command::GrowPane));
+            items.push(("Shrink pane".to_string(), Command::ShrinkPane));
+            items.push(("Rotate split direction".to_string(), Command::RotateSplit));
         }
         items.extend([
             (
@@ -2041,6 +2047,9 @@ impl TerminalApp {
             }
             Command::SwapPaneNext => self.swap_focused_pane(true, cx),
             Command::SwapPanePrev => self.swap_focused_pane(false, cx),
+            Command::GrowPane => self.resize_focused_pane(0.05, cx),
+            Command::ShrinkPane => self.resize_focused_pane(-0.05, cx),
+            Command::RotateSplit => self.rotate_focused_split(cx),
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
                     && !command.command.is_empty()
@@ -2549,6 +2558,29 @@ impl TerminalApp {
             tab.maximized = None;
             if stats_enabled() {
                 eprintln!("aspi-k split: swapped pane {focused} with {other}");
+            }
+            cx.notify();
+        }
+    }
+
+    fn resize_focused_pane(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let focused = tab.focused;
+        if tab.tree.resize_pane(focused, delta) {
+            tab.maximized = None;
+            if stats_enabled() {
+                eprintln!("aspi-k split: resize pane {focused} by {delta:+.2}");
+            }
+            cx.notify();
+        }
+    }
+
+    fn rotate_focused_split(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let focused = tab.focused;
+        if tab.tree.rotate_parent(focused) {
+            if stats_enabled() {
+                eprintln!("aspi-k split: rotated split around pane {focused}");
             }
             cx.notify();
         }
@@ -4550,6 +4582,9 @@ impl TerminalApp {
             }
             "swap_pane_next" => self.swap_focused_pane(true, cx),
             "swap_pane_prev" => self.swap_focused_pane(false, cx),
+            "grow_pane" => self.resize_focused_pane(0.05, cx),
+            "shrink_pane" => self.resize_focused_pane(-0.05, cx),
+            "rotate_split" => self.rotate_focused_split(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {

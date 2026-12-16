@@ -68,7 +68,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   row cache reuses prepared runs for unchanged rows.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
-  pane focus navigation/maximize/swap with neighbours, reopen closed tab,
+  pane focus navigation/maximize/swap with neighbours/grow/shrink/rotate split,
+  reopen closed tab,
   duplicate tab, middle-click
   tab close, right-click tab menu (Rename / Duplicate / New Tab / Close), rename
   tab (palette, persisted in session/layouts), profile picker for new tabs.

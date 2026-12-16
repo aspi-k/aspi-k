@@ -186,6 +186,70 @@ impl SplitTree {
         self.leaves().contains(&id)
     }
 
+    /// Toggle Horizontal<->Vertical on the innermost split that parents `target`.
+    pub fn rotate_parent(&mut self, target: usize) -> bool {
+        fn rotate_in(node: &mut Node, target: usize) -> bool {
+            match node {
+                Node::Leaf(_) => false,
+                Node::Split {
+                    direction,
+                    first,
+                    second,
+                    ..
+                } => {
+                    if rotate_in(first, target) {
+                        return true;
+                    }
+                    if rotate_in(second, target) {
+                        return true;
+                    }
+                    if contains_in(first, target) || contains_in(second, target) {
+                        *direction = match direction {
+                            Direction::Horizontal => Direction::Vertical,
+                            Direction::Vertical => Direction::Horizontal,
+                        };
+                        return true;
+                    }
+                    false
+                }
+            }
+        }
+        rotate_in(&mut self.root, target)
+    }
+
+    /// Grow (`delta > 0`) or shrink (`delta < 0`) the focused pane by adjusting
+    /// its innermost parent split's ratio, clamped to 8%..92%.
+    pub fn resize_pane(&mut self, target: usize, delta: f32) -> bool {
+        fn resize_in(node: &mut Node, target: usize, delta: f32) -> bool {
+            match node {
+                Node::Leaf(_) => false,
+                Node::Split {
+                    ratio,
+                    first,
+                    second,
+                    ..
+                } => {
+                    if resize_in(first, target, delta) {
+                        return true;
+                    }
+                    if resize_in(second, target, delta) {
+                        return true;
+                    }
+                    if contains_in(first, target) {
+                        *ratio = (*ratio + delta).clamp(0.08, 0.92);
+                        return true;
+                    }
+                    if contains_in(second, target) {
+                        *ratio = (*ratio - delta).clamp(0.08, 0.92);
+                        return true;
+                    }
+                    false
+                }
+            }
+        }
+        resize_in(&mut self.root, target, delta)
+    }
+
     /// Swap the visual positions of panes `a` and `b`, keeping their ids and
     /// contents intact. Returns false if either id is missing or they are equal.
     pub fn swap_leaves(&mut self, a: usize, b: usize) -> bool {
@@ -582,5 +646,46 @@ mod swap_tests {
         assert_eq!(tree.leaves(), vec![two, one, 0]);
         assert!(!tree.swap_leaves(0, 99));
         assert!(!tree.swap_leaves(one, one));
+    }
+}
+
+#[cfg(test)]
+mod layout_action_tests {
+    use super::*;
+
+    #[test]
+    fn rotate_parent_toggles_innermost_split_only() {
+        let mut tree = SplitTree::new();
+        let one = tree.split(0, Direction::Horizontal).unwrap();
+        let two = tree.split(one, Direction::Vertical).unwrap();
+        assert!(tree.rotate_parent(two));
+        // Parent of `two` was the vertical split under `one`; now horizontal.
+        assert!(tree.rotate_parent(two));
+        assert!(tree.rotate_parent(0));
+        let one_pane = SplitTree::new();
+        assert!(!one_pane.clone().rotate_parent(0));
+    }
+
+    #[test]
+    fn resize_pane_grows_and_clamps() {
+        let mut tree = SplitTree::new();
+        let one = tree.split(0, Direction::Horizontal).unwrap();
+        assert!(tree.resize_pane(0, 0.1));
+        let Node::Split { ratio, .. } = tree.root() else {
+            panic!("expected split")
+        };
+        assert!((ratio - 0.6).abs() < 1e-6);
+        assert!(tree.resize_pane(one, 0.1));
+        let Node::Split { ratio, .. } = tree.root() else {
+            panic!("expected split")
+        };
+        assert!((ratio - 0.5).abs() < 1e-6);
+        for _ in 0..20 {
+            tree.resize_pane(0, 0.5);
+        }
+        let Node::Split { ratio, .. } = tree.root() else {
+            panic!("expected split")
+        };
+        assert!((ratio - 0.92).abs() < 1e-6);
     }
 }
