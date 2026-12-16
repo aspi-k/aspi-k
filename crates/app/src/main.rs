@@ -428,6 +428,19 @@ enum Command {
     Settings,
 }
 
+/// An in-progress drag of a split divider.
+struct DividerDrag {
+    tab: usize,
+    /// Path from the tab root to the split whose ratio is being dragged.
+    path: Vec<bool>,
+    direction: split::Direction,
+    /// Pointer coordinate along the drag axis when the drag started.
+    start: f32,
+    start_ratio: f32,
+    /// Full size in pixels of the split along that axis.
+    span: f32,
+}
+
 struct SearchState {
     query: String,
     matches: Vec<SearchMatch>,
@@ -642,6 +655,8 @@ struct TerminalApp {
     layout_prompt: Option<String>,
     /// Profile-name prompt while saving the focused pane's shell/cwd.
     profile_prompt: Option<String>,
+    /// Split divider being dragged, if any.
+    divider_drag: Option<DividerDrag>,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -812,6 +827,7 @@ impl TerminalApp {
             tab_dragged: false,
             layout_prompt: None,
             profile_prompt: None,
+            divider_drag: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -960,7 +976,12 @@ impl TerminalApp {
 
     /// Render a pane tree node. Leaves are terminals; splits are rows or columns
     /// whose first child takes `ratio` of the space.
-    fn render_tree(&mut self, node: &split::Node, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_tree(
+        &mut self,
+        node: &split::Node,
+        path: &[bool],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         match node {
             split::Node::Leaf(id) => self.render_pane(*id, cx).into_any_element(),
             split::Node::Split {
@@ -969,9 +990,36 @@ impl TerminalApp {
                 first,
                 second,
             } => {
-                let a = self.render_tree(first, cx);
-                let b = self.render_tree(second, cx);
+                let mut first_path = path.to_vec();
+                first_path.push(false);
+                let mut second_path = path.to_vec();
+                second_path.push(true);
+                let a = self.render_tree(first, &first_path, cx);
+                let b = self.render_tree(second, &second_path, cx);
                 let r = *ratio;
+                let drag_path = path.to_vec();
+                let drag_direction = *direction;
+                let divider = div()
+                    .flex_none()
+                    .bg(rgb(0x002a_3442))
+                    .cursor(match drag_direction {
+                        split::Direction::Horizontal => CursorStyle::ResizeLeftRight,
+                        split::Direction::Vertical => CursorStyle::ResizeUpDown,
+                    })
+                    .hover(|s| s.bg(rgb(0x0045_5a78)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            this.start_divider_drag(
+                                &drag_path,
+                                drag_direction,
+                                r,
+                                event.position,
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    );
                 match direction {
                     split::Direction::Horizontal => div()
                         .flex()
@@ -988,6 +1036,7 @@ impl TerminalApp {
                                 .h_full()
                                 .child(a),
                         )
+                        .child(divider.w(px(4.0)).h_full())
                         .child(
                             div()
                                 .flex()
@@ -995,8 +1044,6 @@ impl TerminalApp {
                                 .flex_grow(1.0 - r)
                                 .flex_basis(px(0.0))
                                 .h_full()
-                                .border_l_1()
-                                .border_color(rgb(0x002a_3442))
                                 .child(b),
                         )
                         .into_any_element(),
@@ -1015,6 +1062,7 @@ impl TerminalApp {
                                 .w_full()
                                 .child(a),
                         )
+                        .child(divider.w_full().h(px(4.0)))
                         .child(
                             div()
                                 .flex()
@@ -1022,14 +1070,65 @@ impl TerminalApp {
                                 .flex_grow(1.0 - r)
                                 .flex_basis(px(0.0))
                                 .w_full()
-                                .border_t_1()
-                                .border_color(rgb(0x002a_3442))
                                 .child(b),
                         )
                         .into_any_element(),
                 }
             }
         }
+    }
+
+    fn start_divider_drag(
+        &mut self,
+        path: &[bool],
+        direction: split::Direction,
+        ratio: f32,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.active.min(self.tabs.len().saturating_sub(1));
+        let Some(leaf) = self.tabs.get(tab).and_then(|t| t.tree.leaf_under(path)) else {
+            return;
+        };
+        let Some(geom) = self.tabs[tab].pane(leaf).layout.geometry() else {
+            return;
+        };
+        let (start, dim) = match direction {
+            split::Direction::Horizontal => (f32::from(position.x), geom.width),
+            split::Direction::Vertical => (f32::from(position.y), geom.height),
+        };
+        if dim <= 0.0 || ratio <= 0.0 {
+            return;
+        }
+        self.divider_drag = Some(DividerDrag {
+            tab,
+            path: path.to_vec(),
+            direction,
+            start,
+            start_ratio: ratio,
+            span: dim / ratio,
+        });
+        cx.notify();
+    }
+
+    fn update_divider_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = self.divider_drag.as_ref() else {
+            return;
+        };
+        let pos = match drag.direction {
+            split::Direction::Horizontal => f32::from(position.x),
+            split::Direction::Vertical => f32::from(position.y),
+        };
+        if drag.span <= 0.0 {
+            return;
+        }
+        let ratio = (drag.start_ratio + (pos - drag.start) / drag.span).clamp(0.08, 0.92);
+        let tab = drag.tab;
+        let path = drag.path.clone();
+        if let Some(tab) = self.tabs.get_mut(tab) {
+            tab.tree.set_ratio(&path, ratio);
+        }
+        cx.notify();
     }
 
     /// One pane: the terminal view plus its mouse and scroll handling. A press
@@ -1107,6 +1206,9 @@ impl TerminalApp {
             .on_mouse_move(
                 cx.listener(move |this, event: &MouseMoveEvent, _window, cx| {
                     if event.pressed_button != Some(MouseButton::Left) {
+                        return;
+                    }
+                    if this.divider_drag.is_some() {
                         return;
                     }
                     let palette = this.palette;
@@ -2789,6 +2891,41 @@ impl Render for TerminalApp {
             .id("window-shell")
             .relative()
             .size_full()
+            .child({
+                // Global mouse listeners for divider drags. Registered from an
+                // element's paint phase, which is where `window.on_mouse_event`
+                // is allowed; the canvas itself draws nothing.
+                let entity = cx.entity();
+                canvas(
+                    |_bounds, _window, _cx| {},
+                    move |_bounds, _state, window, _cx| {
+                        let move_entity = entity.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+                            if !phase.bubble() {
+                                return;
+                            }
+                            move_entity.update(cx, |app, cx| {
+                                if app.divider_drag.is_some() {
+                                    app.update_divider_drag(event.position, cx);
+                                }
+                            });
+                        });
+                        let up_entity = entity.clone();
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+                            if !phase.bubble() || event.button != MouseButton::Left {
+                                return;
+                            }
+                            up_entity.update(cx, |app, cx| {
+                                if app.divider_drag.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_full()
+            })
             .child(
                 div()
                     .id("window-backdrop")
@@ -2913,7 +3050,7 @@ impl Render for TerminalApp {
                     )
                     .child({
                         let tree = self.active_tab().tree.root().clone();
-                        self.render_tree(&tree, cx)
+                        self.render_tree(&tree, &[], cx)
                     }),
             )
             .when(self.profile_prompt.is_some(), |shell| {
