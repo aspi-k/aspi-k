@@ -416,6 +416,9 @@ struct PaletteState {
 #[derive(Clone)]
 enum Command {
     NewWindow,
+    SaveLayout,
+    LoadLayout(String),
+    DefaultLayout(Option<String>),
     Tab(usize),
     Profile(Option<String>),
     Split(split::Direction),
@@ -634,6 +637,8 @@ struct TerminalApp {
     tab_drag: Option<usize>,
     /// Set when a drag reordered tabs, so the trailing click is swallowed.
     tab_dragged: bool,
+    /// Layout-name prompt while saving the current layout.
+    layout_prompt: Option<String>,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -749,11 +754,21 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let restored = if restore_session {
-            session::load(&session::default_path())
-        } else {
-            Vec::new()
-        };
+        let mut restored: Vec<session::SessionNode> = Vec::new();
+        let mut restored_from = "last session";
+        if restore_session {
+            if let Some(name) = config.default_layout.clone()
+                && let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
+                    .into_iter()
+                    .find(|(layout, _)| layout == &name)
+            {
+                restored = nodes;
+                restored_from = "default layout";
+            }
+            if restored.is_empty() {
+                restored = session::load(&session::default_path());
+            }
+        }
         let tabs: Vec<Tab> = if restored.is_empty() {
             vec![Tab::new(&palette, &config)]
         } else {
@@ -763,7 +778,10 @@ impl TerminalApp {
                 .collect()
         };
         if stats_enabled() {
-            eprintln!("aspi-k session: restored {} tab(s)", tabs.len());
+            eprintln!(
+                "aspi-k session: restored {} tab(s) from {restored_from}",
+                tabs.len()
+            );
         }
 
         let keys = aspi_k_config::resolve_keys(&config);
@@ -789,6 +807,7 @@ impl TerminalApp {
             scrollbar_drag: false,
             tab_drag: None,
             tab_dragged: false,
+            layout_prompt: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -1149,7 +1168,24 @@ impl TerminalApp {
     /// The profile picker overlay: a centred list of profiles with one highlighted.
     /// Every entry the command palette can run, in a stable order.
     fn command_items(&self) -> Vec<(String, Command)> {
-        let mut items = vec![("New window".to_string(), Command::NewWindow)];
+        let mut items = vec![
+            ("New window".to_string(), Command::NewWindow),
+            ("Save layout as…".to_string(), Command::SaveLayout),
+        ];
+        for (name, tabs) in session::load_layouts(&session::layouts_path()) {
+            items.push((
+                format!("Layout: {name} ({} tabs)", tabs.len()),
+                Command::LoadLayout(name.clone()),
+            ));
+            items.push((
+                format!("Set default layout: {name}"),
+                Command::DefaultLayout(Some(name)),
+            ));
+        }
+        items.push((
+            "Set default layout: last session".to_string(),
+            Command::DefaultLayout(None),
+        ));
         for (index, tab) in self.tabs.iter().enumerate() {
             items.push((
                 format!("Tab {}: {}", index + 1, tab.focused().title()),
@@ -1205,6 +1241,16 @@ impl TerminalApp {
         }
         match command {
             Command::NewWindow => self.open_new_window(cx),
+            Command::SaveLayout => {
+                self.layout_prompt = Some(String::new());
+                cx.notify();
+            }
+            Command::LoadLayout(name) => self.apply_layout(&name, cx),
+            Command::DefaultLayout(name) => {
+                self.config.default_layout = name;
+                self.persist_config();
+                cx.notify();
+            }
             Command::Tab(index) => self.switch_tab(index, cx),
             Command::Profile(name) => self.open_tab_with_profile(name.as_deref(), cx),
             Command::Split(direction) => {
@@ -1336,6 +1382,116 @@ impl TerminalApp {
         self.config.font.size = (self.config.font.size + delta).clamp(6.0, 72.0);
         self.persist_config();
         self.apply_live(cx);
+    }
+
+    fn layout_names(&self) -> Vec<String> {
+        session::load_layouts(&session::layouts_path())
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    fn step_layout(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let names = self.layout_names();
+        let count = (names.len() as isize + 1).max(1);
+        let current = self
+            .config
+            .default_layout
+            .as_deref()
+            .and_then(|name| names.iter().position(|n| n == name))
+            .map_or(0, |index| index as isize + 1);
+        let next = (current + delta).rem_euclid(count);
+        self.config.default_layout = if next == 0 {
+            None
+        } else {
+            names.get(next as usize - 1).cloned()
+        };
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn save_layout_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
+        let path = session::layouts_path();
+        let mut layouts = session::load_layouts(&path);
+        if let Some(entry) = layouts.iter_mut().find(|(existing, _)| existing == name) {
+            entry.1 = nodes;
+        } else {
+            layouts.push((name.to_string(), nodes));
+        }
+        match session::save_layouts(&path, &layouts) {
+            Ok(()) => {
+                if stats_enabled() {
+                    eprintln!("aspi-k layout: saved {name:?} ({} tabs)", self.tabs.len());
+                }
+            }
+            Err(err) => eprintln!("aspi-k: could not save layout: {err}"),
+        }
+        cx.notify();
+    }
+
+    fn apply_layout(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
+            .into_iter()
+            .find(|(existing, _)| existing == name)
+        else {
+            eprintln!("aspi-k: layout {name:?} not found");
+            return;
+        };
+        if nodes.is_empty() {
+            return;
+        }
+        self.tabs = nodes
+            .iter()
+            .map(|node| Tab::from_session(&self.palette, &self.config, node))
+            .collect();
+        self.active = 0;
+        self.last_session = None;
+        self.save_session();
+        if stats_enabled() {
+            eprintln!("aspi-k layout: applied {name:?} ({} tabs)", self.tabs.len());
+        }
+        cx.notify();
+    }
+
+    fn render_layout_prompt(&self) -> impl IntoElement {
+        let query = self.layout_prompt.clone().unwrap_or_default();
+        div()
+            .id("layout-prompt")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(380.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Save current layout as"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Enter saves · Esc cancels · tabs, splits, profiles and cwd are kept"),
+            )
     }
 
     fn step_scrollback(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1560,6 +1716,19 @@ impl TerminalApp {
                     1,
                     cx,
                     Self::step_profile,
+                ),
+            )
+            .child(
+                self.stepper_row(
+                    "Default layout",
+                    "layout",
+                    self.config
+                        .default_layout
+                        .clone()
+                        .unwrap_or_else(|| "(last session)".to_string()),
+                    1,
+                    cx,
+                    Self::step_layout,
                 ),
             )
             .child(row("Profiles", profiles))
@@ -1981,6 +2150,50 @@ impl TerminalApp {
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
+
+        // The layout-name prompt owns the keyboard while open.
+        if self.layout_prompt.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.layout_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    let name = self
+                        .layout_prompt
+                        .take()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if !name.is_empty() {
+                        self.save_layout_named(&name, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some(query) = &mut self.layout_prompt {
+                        query.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = event
+                .keystroke
+                .key_char
+                .as_ref()
+                .filter(|c| c.chars().count() == 1 && !c.chars().next().unwrap().is_control())
+            {
+                if let Some(query) = &mut self.layout_prompt {
+                    query.push_str(ch);
+                }
+                cx.notify();
+            }
+            return;
+        }
 
         // The command palette owns the keyboard while open.
         if self.commands.is_some() {
@@ -2531,6 +2744,9 @@ impl Render for TerminalApp {
                         self.render_tree(&tree, cx)
                     }),
             )
+            .when(self.layout_prompt.is_some(), |shell| {
+                shell.child(self.render_layout_prompt())
+            })
             .when(self.commands.is_some(), |shell| {
                 shell.child(self.render_commands(cx))
             })

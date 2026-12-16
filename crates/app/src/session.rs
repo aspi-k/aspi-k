@@ -201,6 +201,78 @@ fn parse_opt(token: &str) -> Option<String> {
     }
 }
 
+/// Where named layouts are stored.
+#[must_use]
+pub fn layouts_path() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("layouts")
+}
+
+/// Encode named layouts: a `layout "name"` header followed by its `tab` lines.
+#[must_use]
+pub fn encode_layouts(entries: &[(String, Vec<SessionNode>)]) -> String {
+    let mut out = String::new();
+    for (name, tabs) in entries {
+        out.push_str("layout ");
+        encode_opt(Some(name), &mut out);
+        out.push('\n');
+        out.push_str(&encode(tabs));
+    }
+    out
+}
+
+/// Parse named layouts from text. Malformed lines are skipped.
+#[must_use]
+pub fn decode_layouts(text: &str) -> Vec<(String, Vec<SessionNode>)> {
+    let mut out: Vec<(String, Vec<SessionNode>)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("layout ") {
+            let tokens = tokenize(rest);
+            if let Some(name) = tokens.first() {
+                out.push((name.clone(), Vec::new()));
+            }
+            continue;
+        }
+        if trimmed == "tab" || trimmed.starts_with("tab ") {
+            let tokens = tokenize(line);
+            let mut iter = tokens.iter().peekable();
+            if iter.next().map(String::as_str) == Some("tab")
+                && let Some(node) = parse_node(&mut iter)
+                && let Some(last) = out.last_mut()
+            {
+                last.1.push(node);
+            }
+        }
+    }
+    out
+}
+
+/// Read named layouts. Missing file or unreadable file is empty.
+#[must_use]
+pub fn load_layouts(path: &Path) -> Vec<(String, Vec<SessionNode>)> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => decode_layouts(&text),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Write named layouts.
+///
+/// # Errors
+///
+/// Returns a message suitable for showing to the user.
+pub fn save_layouts(path: &Path, entries: &[(String, Vec<SessionNode>)]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, encode_layouts(entries))
+        .map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
 /// Read the session file, if any. Errors (including a missing file) are empty.
 #[must_use]
 pub fn load(path: &Path) -> Vec<SessionNode> {
@@ -267,5 +339,55 @@ mod tests {
         let tabs = decode(text);
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0], leaf(None, Some("/tmp")));
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn layouts_round_trip_with_multiple_tabs_and_splits() {
+        let entries = vec![
+            (
+                "work".to_string(),
+                vec![
+                    SessionNode::Split {
+                        direction: Direction::Vertical,
+                        ratio: 0.4,
+                        first: Box::new(SessionNode::Leaf {
+                            profile: Some("dev".into()),
+                            cwd: Some("/tmp".into()),
+                        }),
+                        second: Box::new(SessionNode::Leaf {
+                            profile: None,
+                            cwd: Some("/".into()),
+                        }),
+                    },
+                    SessionNode::Leaf {
+                        profile: None,
+                        cwd: None,
+                    },
+                ],
+            ),
+            (
+                "home".to_string(),
+                vec![SessionNode::Leaf {
+                    profile: None,
+                    cwd: Some("/home/user".into()),
+                }],
+            ),
+        ];
+        let text = encode_layouts(&entries);
+        assert_eq!(decode_layouts(&text), entries);
+    }
+
+    #[test]
+    fn malformed_layout_lines_are_skipped() {
+        let text = "layout \"a\"\ntab (leaf - \"/\")\nlayout\ntab (leaf\n";
+        let layouts = decode_layouts(text);
+        assert_eq!(layouts.len(), 1);
+        assert_eq!(layouts[0].0, "a");
+        assert_eq!(layouts[0].1.len(), 1);
     }
 }
