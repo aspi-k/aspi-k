@@ -59,8 +59,10 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
   prompt/output anchors, exit code; palette can copy last command/output or
   scroll to output), **ligature toggle** (`[font] ligatures`), **visual bell**
-  indicator on tabs; **AccessKit accessibility baseline** exposing each terminal as
-  `Role::Terminal` with its visible screen text.
+  indicator on tabs; **AccessKit accessibility** exposing each terminal as
+  `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
+  tab strip, window controls, settings tabs, switches, forms, profile/keybinding
+  buttons, command palette, profile picker and pane menu.
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
@@ -98,8 +100,7 @@ known_hosts work); **not yet:** native `russh`, SFTP, port forwarding, serial
 (M5), auto-update, signed/notarised macOS builds, deb/AppImage/dmg packages,
 sixel/inline images, full `esctest` driver integration (the `vttest` smoke
 runner is wired in CI, and the same runner accepts an `esctest` CLI when
-installed), full UI accessibility tree/labels beyond the terminal node, Windows
-testing.
+installed), Windows testing.
 
 ## Configuration
 

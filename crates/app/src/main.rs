@@ -36,7 +36,7 @@ use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, ResizeEdge, SharedString, UTF16Selection, Window,
+    MouseUpEvent, Render, ResizeEdge, Role, SharedString, Toggled, UTF16Selection, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, canvas, div,
     prelude::*, px, rgb, size,
 };
@@ -1849,6 +1849,9 @@ impl TerminalApp {
             .map(|(index, (label, _))| {
                 div()
                     .id(SharedString::from(format!("command-{index}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label.clone())
+                    .aria_selected(index == selected)
                     .px_3()
                     .py_1()
                     .rounded(px(4.0))
@@ -1871,6 +1874,8 @@ impl TerminalApp {
 
         div()
             .id("command-palette")
+            .role(Role::ListBox)
+            .aria_label("Command palette")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -2049,6 +2054,8 @@ impl TerminalApp {
         let query = self.profile_prompt.clone().unwrap_or_default();
         div()
             .id("profile-prompt")
+            .role(Role::Dialog)
+            .aria_label("Save profile as")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -2089,6 +2096,8 @@ impl TerminalApp {
         let query = self.layout_prompt.clone().unwrap_or_default();
         div()
             .id("layout-prompt")
+            .role(Role::Dialog)
+            .aria_label("Save current layout as")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -2179,6 +2188,8 @@ impl TerminalApp {
         let button = |suffix: &str, glyph: &'static str, amount: isize| {
             div()
                 .id(SharedString::from(format!("{id}-{suffix}")))
+                .role(Role::Button)
+                .aria_label(format!("{label}: {suffix}"))
                 .cursor(CursorStyle::PointingHand)
                 .px_1()
                 .hover(|s| s.bg(rgb(0x0031_3d4f)))
@@ -2528,6 +2539,9 @@ impl TerminalApp {
                     .child(
                         div()
                             .id("clipboard-read-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Clipboard read (OSC 52)")
+                            .aria_toggled(Toggled::from(self.config.clipboard_read))
                             .cursor(CursorStyle::PointingHand)
                             .px_2()
                             .py_1()
@@ -2594,6 +2608,8 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .id("config-open")
+                                    .role(Role::Button)
+                                    .aria_label("Open config file")
                                     .cursor(CursorStyle::PointingHand)
                                     .px_2()
                                     .py_1()
@@ -2628,6 +2644,8 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .id("about-source")
+                                    .role(Role::Button)
+                                    .aria_label("Source repository")
                                     .cursor(CursorStyle::PointingHand)
                                     .px_2()
                                     .py_1()
@@ -2704,6 +2722,8 @@ impl TerminalApp {
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("profile-edit-{index}")))
+                                            .role(Role::Button)
+                                            .aria_label(format!("Edit profile {name}"))
                                             .cursor(CursorStyle::PointingHand)
                                             .px_1()
                                             .rounded(px(3.0))
@@ -2719,6 +2739,10 @@ impl TerminalApp {
                                                 .id(SharedString::from(format!(
                                                     "profile-default-{index}"
                                                 )))
+                                                .role(Role::Button)
+                                                .aria_label(format!(
+                                                    "Set {name} as default profile"
+                                                ))
                                                 .cursor(CursorStyle::PointingHand)
                                                 .px_1()
                                                 .rounded(px(3.0))
@@ -2764,6 +2788,8 @@ impl TerminalApp {
             .child(
                 div()
                     .id("profile-new")
+                    .role(Role::Button)
+                    .aria_label("New profile")
                     .flex()
                     .justify_center()
                     .px_3()
@@ -2781,6 +2807,8 @@ impl TerminalApp {
             .child(
                 div()
                     .id("save-profile")
+                    .role(Role::Button)
+                    .aria_label("Save current shell as profile")
                     .flex()
                     .justify_center()
                     .px_3()
@@ -2842,6 +2870,8 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .id("font-dec")
+                                    .role(Role::Button)
+                                    .aria_label("Decrease font size")
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
@@ -2858,6 +2888,8 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .id("font-inc")
+                                    .role(Role::Button)
+                                    .aria_label("Increase font size")
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
@@ -2880,6 +2912,9 @@ impl TerminalApp {
                     .child(
                         div()
                             .id("ligatures-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Ligatures")
+                            .aria_toggled(Toggled::from(self.config.font.ligatures))
                             .cursor(CursorStyle::PointingHand)
                             .px_2()
                             .py_1()
@@ -2914,6 +2949,8 @@ impl TerminalApp {
                     .child(
                         div()
                             .id("font-edit")
+                            .role(Role::Button)
+                            .aria_label("Edit font")
                             .cursor(CursorStyle::PointingHand)
                             .px_2()
                             .py_1()
@@ -2945,6 +2982,8 @@ impl TerminalApp {
                     .child(
                         div()
                             .id("theme-edit")
+                            .role(Role::Button)
+                            .aria_label("Edit theme import and colours")
                             .cursor(CursorStyle::PointingHand)
                             .px_2()
                             .py_1()
@@ -3006,6 +3045,8 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("key-rebind-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Rebind {action}"))
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .rounded(px(3.0))
@@ -3020,6 +3061,8 @@ impl TerminalApp {
                                 row.child(
                                     div()
                                         .id(SharedString::from(format!("key-unbind-{index}")))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Unbind {action}"))
                                         .cursor(CursorStyle::PointingHand)
                                         .px_1()
                                         .rounded(px(3.0))
@@ -3034,6 +3077,8 @@ impl TerminalApp {
                                 row.child(
                                     div()
                                         .id(SharedString::from(format!("key-reset-{index}")))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Reset {action}"))
                                         .cursor(CursorStyle::PointingHand)
                                         .px_1()
                                         .rounded(px(3.0))
@@ -3073,6 +3118,9 @@ impl TerminalApp {
         .map(|(page, label)| {
             div()
                 .id(SharedString::from(format!("settings-tab-{label}")))
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(current_page == page)
                 .px_2()
                 .py_1()
                 .rounded(px(4.0))
@@ -3104,6 +3152,8 @@ impl TerminalApp {
         let mut panel =
             div()
                 .id("settings-panel")
+                .role(Role::Dialog)
+                .aria_label("Settings")
                 .occlude()
                 .absolute()
                 .top(px(56.0))
@@ -3134,7 +3184,17 @@ impl TerminalApp {
                             format!("aspi-k v{}", env!("CARGO_PKG_VERSION")),
                         ))),
                 )
-                .child(div().flex().items_center().gap_1().px_2().children(tabs));
+                .child(
+                    div()
+                        .id("settings-tabs")
+                        .role(Role::TabList)
+                        .aria_label("Settings sections")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .children(tabs),
+                );
         if let Some(err) = &self.config_error {
             panel = panel.child(
                 div()
@@ -3162,6 +3222,8 @@ impl TerminalApp {
             .child(
                 div()
                     .id("settings-close")
+                    .role(Role::Button)
+                    .aria_label("Done")
                     .flex()
                     .justify_center()
                     .px_3()
@@ -3188,6 +3250,9 @@ impl TerminalApp {
                 let active = form.active == index;
                 div()
                     .id(SharedString::from(format!("form-field-{index}")))
+                    .role(Role::TextInput)
+                    .aria_label(field.label)
+                    .aria_value(field.value.clone())
                     .flex()
                     .items_center()
                     .gap_2()
@@ -3236,6 +3301,8 @@ impl TerminalApp {
         };
         let mut body = div()
             .id("config-form")
+            .role(Role::Dialog)
+            .aria_label(form.title.clone())
             .occlude()
             .absolute()
             .top(px(90.0))
@@ -3285,6 +3352,8 @@ impl TerminalApp {
                     .child(
                         div()
                             .id("form-cancel")
+                            .role(Role::Button)
+                            .aria_label("Cancel")
                             .cursor(CursorStyle::PointingHand)
                             .px_3()
                             .py_1()
@@ -3300,6 +3369,8 @@ impl TerminalApp {
                     .child(
                         div()
                             .id("form-save")
+                            .role(Role::Button)
+                            .aria_label("Save")
                             .cursor(CursorStyle::PointingHand)
                             .px_3()
                             .py_1()
@@ -3315,6 +3386,8 @@ impl TerminalApp {
     fn render_key_capture(&self, action: &str) -> impl IntoElement {
         div()
             .id("key-capture")
+            .role(Role::Dialog)
+            .aria_label("Rebind shortcut")
             .occlude()
             .absolute()
             .top(px(170.0))
@@ -3354,6 +3427,9 @@ impl TerminalApp {
                 };
                 div()
                     .id(SharedString::from(format!("picker-{index}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.clone())
+                    .aria_selected(index == selected)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -3378,6 +3454,9 @@ impl TerminalApp {
             .collect();
 
         div()
+            .id("profile-picker")
+            .role(Role::ListBox)
+            .aria_label("Open a tab with profile")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -4454,6 +4533,9 @@ impl TerminalApp {
                 let bell = self.tabs[index].focused().bell;
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
+                    .role(Role::Tab)
+                    .aria_label(title.clone())
+                    .aria_selected(is_active)
                     .flex()
                     .items_center()
                     .gap_1()
@@ -4517,7 +4599,7 @@ impl TerminalApp {
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(SharedString::from(title)),
+                            .child(SharedString::from(title.clone())),
                     )
                     .when(exit.is_some_and(|code| code != 0), |tab| {
                         tab.child(
@@ -4567,6 +4649,8 @@ impl TerminalApp {
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-close-{index}")))
+                            .role(Role::Button)
+                            .aria_label(format!("Close tab {title}"))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -4585,28 +4669,38 @@ impl TerminalApp {
             })
             .collect();
 
-        div().flex().items_center().gap_1().children(tabs).child(
-            div()
-                .id("window-new-tab")
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(4.0))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(rgb(0x002a_3442)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
-                        cx.stop_propagation();
-                    }),
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.open_tab(cx);
-                }))
-                .child("+"),
-        )
+        div()
+            .id("tab-strip")
+            .role(Role::TabList)
+            .aria_label("Tabs")
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(tabs)
+            .child(
+                div()
+                    .id("window-new-tab")
+                    .role(Role::Button)
+                    .aria_label("New tab")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x002a_3442)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.open_tab(cx);
+                    }))
+                    .child("+"),
+            )
     }
 }
 
@@ -4753,6 +4847,8 @@ impl Render for TerminalApp {
                                     .child(
                                         div()
                                             .id("window-settings")
+                                            .role(Role::Button)
+                                            .aria_label("Settings")
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -4773,6 +4869,8 @@ impl Render for TerminalApp {
                                     .child(
                                         div()
                                             .id("window-close")
+                                            .role(Role::Button)
+                                            .aria_label("Close window")
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -4829,6 +4927,8 @@ impl Render for TerminalApp {
                         // click to it, which is why the menu looked unclickable.
                         div()
                             .id(SharedString::from(format!("menu-{index}")))
+                            .role(Role::MenuItem)
+                            .aria_label(*label)
                             .px_3()
                             .py_1()
                             .rounded(px(4.0))
@@ -4849,6 +4949,9 @@ impl Render for TerminalApp {
                     .collect();
                 shell.child(
                     div()
+                        .id("pane-menu")
+                        .role(Role::Menu)
+                        .aria_label("Pane menu")
                         .absolute()
                         .left(px(x))
                         .top(px(y))
