@@ -148,9 +148,14 @@ impl SplitTree {
         if !self.contains(id) {
             return false;
         }
+        let direction = direction_to(&self.root, id);
         if !remove_in(&mut self.root, id) {
             // The root itself was the leaf: there is no sibling to promote.
             self.root = Node::Leaf(usize::MAX);
+        } else if let Some(direction) = direction {
+            // Closing one of three equal panes should leave two equal panes,
+            // not one old third and one old two-thirds.
+            rebalance(&mut self.root, direction);
         }
         true
     }
@@ -195,6 +200,39 @@ impl SplitTree {
             (index + leaves.len() - 1) % leaves.len()
         };
         Some(leaves[next])
+    }
+}
+
+/// Direction of the split that directly parents `target` (innermost one).
+fn direction_to(node: &Node, target: usize) -> Option<Direction> {
+    match node {
+        Node::Leaf(_) => None,
+        Node::Split {
+            direction,
+            first,
+            second,
+            ..
+        } => {
+            if let Some(inner) = direction_to(first, target) {
+                return Some(inner);
+            }
+            if let Some(inner) = direction_to(second, target) {
+                return Some(inner);
+            }
+            if contains_in(first, target) || contains_in(second, target) {
+                return Some(*direction);
+            }
+            None
+        }
+    }
+}
+
+fn contains_in(node: &Node, target: usize) -> bool {
+    match node {
+        Node::Leaf(id) => *id == target,
+        Node::Split { first, second, .. } => {
+            contains_in(first, target) || contains_in(second, target)
+        }
     }
 }
 
@@ -432,5 +470,74 @@ mod equal_split_tests {
         }
         assert!(!tree.set_ratio(&[true, false], 0.5)); // leaf path, not a split
         assert!(tree.leaf_under(&[true]).is_some());
+    }
+}
+
+#[cfg(test)]
+mod rebalance_on_close_tests {
+    use super::*;
+
+    fn shares(node: &Node, size: f32, out: &mut Vec<(usize, f32)>) {
+        match node {
+            Node::Leaf(id) => out.push((*id, size)),
+            Node::Split {
+                ratio,
+                first,
+                second,
+                ..
+            } => {
+                shares(first, size * ratio, out);
+                shares(second, size * (1.0 - ratio), out);
+            }
+        }
+    }
+
+    #[test]
+    fn closing_from_three_vertical_leaves_two_equal_heights() {
+        let mut tree = SplitTree::new();
+        tree.split(0, Direction::Vertical);
+        tree.split(1, Direction::Vertical);
+        assert!(tree.remove(1));
+        let mut got = Vec::new();
+        shares(tree.root(), 1.0, &mut got);
+        got.sort_by_key(|(id, _)| *id);
+        assert_eq!(got.len(), 2);
+        for (_, size) in &got {
+            assert!((*size - 0.5).abs() < 1e-5, "unequal after close: {got:?}");
+        }
+    }
+
+    #[test]
+    fn closing_from_three_horizontal_leaves_two_equal_widths() {
+        let mut tree = SplitTree::new();
+        tree.split(0, Direction::Horizontal);
+        tree.split(1, Direction::Horizontal);
+        assert!(tree.remove(0));
+        let mut got = Vec::new();
+        shares(tree.root(), 1.0, &mut got);
+        got.sort_by_key(|(id, _)| *id);
+        assert_eq!(got.len(), 2);
+        for (_, size) in &got {
+            assert!((*size - 0.5).abs() < 1e-5, "unequal after close: {got:?}");
+        }
+    }
+
+    #[test]
+    fn closing_middle_of_four_vertical_leaves_stays_equal() {
+        let mut tree = SplitTree::new();
+        tree.split(0, Direction::Vertical);
+        tree.split(1, Direction::Vertical);
+        tree.split(2, Direction::Vertical);
+        assert!(tree.remove(2));
+        let mut got = Vec::new();
+        shares(tree.root(), 1.0, &mut got);
+        got.sort_by_key(|(id, _)| *id);
+        assert_eq!(got.len(), 3);
+        for (_, size) in &got {
+            assert!(
+                (*size - 1.0 / 3.0).abs() < 1e-5,
+                "unequal after close: {got:?}"
+            );
+        }
     }
 }
