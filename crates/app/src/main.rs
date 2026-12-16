@@ -2902,7 +2902,7 @@ impl TerminalApp {
         cx.notify();
     }
 
-    fn open_theme_form(&mut self, cx: &mut Context<Self>) {
+    fn open_theme_form(&mut self, active_field: usize, cx: &mut Context<Self>) {
         let o = &self.config.theme.overrides;
         let ansi = o
             .ansi
@@ -2939,7 +2939,7 @@ impl TerminalApp {
                         value: ansi,
                     },
                 ],
-                active: 0,
+                active: active_field.min(5),
                 error: None,
             },
             cx,
@@ -3515,53 +3515,80 @@ impl TerminalApp {
             )
     }
 
+    fn palette_swatch(
+        &self,
+        id: String,
+        label: String,
+        color: aspi_k_vt::Rgb,
+        active_field: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id(SharedString::from(id))
+            .role(Role::ColorWell)
+            .aria_label(label)
+            .cursor(CursorStyle::PointingHand)
+            .w(px(18.0))
+            .h(px(18.0))
+            .rounded(px(3.0))
+            .bg(rgb(color.to_u32()))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .hover(|s| s.border_color(rgb(0x0061_afef)))
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                this.open_theme_form(active_field, cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_settings_appearance(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let swatch = move |id: String, label: String, color: aspi_k_vt::Rgb| {
-            div()
-                .id(SharedString::from(id))
-                .role(Role::ColorWell)
-                .aria_label(label)
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded(px(3.0))
-                .bg(rgb(color.to_u32()))
-                .border_1()
-                .border_color(rgb(0x0040_5068))
-        };
         let mut swatches = vec![
-            swatch(
+            self.palette_swatch(
                 "swatch-bg".to_string(),
                 format!(
-                    "Background {}",
+                    "Edit background {}",
                     aspi_k_themes::format_hex(palette.background)
                 ),
                 palette.background,
+                2,
+                cx,
             ),
-            swatch(
+            self.palette_swatch(
                 "swatch-fg".to_string(),
                 format!(
-                    "Foreground {}",
+                    "Edit foreground {}",
                     aspi_k_themes::format_hex(palette.foreground)
                 ),
                 palette.foreground,
+                1,
+                cx,
             ),
-            swatch(
+            self.palette_swatch(
                 "swatch-cursor".to_string(),
-                format!("Cursor {}", aspi_k_themes::format_hex(palette.cursor)),
+                format!("Edit cursor {}", aspi_k_themes::format_hex(palette.cursor)),
                 palette.cursor,
+                3,
+                cx,
             ),
-            swatch(
+            self.palette_swatch(
                 "swatch-selection".to_string(),
-                format!("Selection {}", aspi_k_themes::format_hex(palette.selection)),
+                format!(
+                    "Edit selection {}",
+                    aspi_k_themes::format_hex(palette.selection)
+                ),
                 palette.selection,
+                4,
+                cx,
             ),
         ];
         for (index, color) in palette.ansi.iter().enumerate() {
-            swatches.push(swatch(
+            swatches.push(self.palette_swatch(
                 format!("swatch-ansi-{index}"),
-                format!("ANSI {index} {}", aspi_k_themes::format_hex(*color)),
+                format!("Edit ANSI {index} {}", aspi_k_themes::format_hex(*color)),
                 *color,
+                5,
+                cx,
             ));
         }
         let font = self.config.font.size;
@@ -3751,7 +3778,7 @@ impl TerminalApp {
                             .rounded(px(4.0))
                             .bg(rgb(TAB_IDLE))
                             .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                            .on_click(cx.listener(|this, _e, _w, cx| this.open_theme_form(cx)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.open_theme_form(0, cx)))
                             .child("Edit…"),
                     ),
             )
@@ -3763,6 +3790,11 @@ impl TerminalApp {
                     .px_3()
                     .py_1()
                     .child("Palette preview")
+                    .child(
+                        div()
+                            .text_color(rgb(0x0093_a4bb))
+                            .child("Click a swatch to edit its colour hex"),
+                    )
                     .child(
                         div()
                             .flex()

@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Palette swatch editing**: clicking any palette preview swatch (bg/fg/cursor/
+  selection/ANSI) opens the theme editor with the matching field focused; label
+  text now reads “Edit … #hex”. Added DECSC/DECRC and HTS tab-stop VT tests.
 - **Reset/copy screen + conformance tests**: `Terminal::reset()` performs a full
   RIS reset (grid, scrollback, modes, OSC palette/tap state, title, bells,
   clipboard queues); palette action + bindable `reset_terminal`. Palette action

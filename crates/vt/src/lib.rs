@@ -2308,6 +2308,25 @@ mod reset_and_mode_tests {
     }
 
     #[test]
+    fn save_and_restore_cursor_decsc_decrc() {
+        let mut t = Terminal::new(20, 4, 0);
+        t.feed(b"\x1b[2;4H\x1b7\x1b[1;1Hmoved\x1b8X");
+        assert_eq!(t.lines()[1], "   X");
+        assert_eq!(t.cursor(), (1, 4));
+    }
+
+    #[test]
+    fn hts_adds_custom_tab_stop() {
+        let mut t = Terminal::new(30, 2, 0);
+        t.feed(b"\t");
+        assert_eq!(t.cursor().1, 8, "default tab stop every 8 columns");
+        t.feed(b"\x1b[1G\x1b[5G\x1bH\x1b[1G\t");
+        assert_eq!(t.cursor().1, 4, "HTS tab stop at column 4");
+        t.feed(b"\x1b[3g\x1b[1G\t");
+        assert!(t.cursor().1 >= 4);
+    }
+
+    #[test]
     fn alternate_screen_restores_cursor_and_text() {
         let mut t = Terminal::new(10, 3, 0);
         t.feed(b"abc\r\n\x1b[2;3Hmain\x1b[?1049hALT\x1b[?1049l");
