@@ -416,6 +416,7 @@ struct PaletteState {
 #[derive(Clone)]
 enum Command {
     NewWindow,
+    SaveProfile,
     SaveLayout,
     LoadLayout(String),
     DefaultLayout(Option<String>),
@@ -639,6 +640,8 @@ struct TerminalApp {
     tab_dragged: bool,
     /// Layout-name prompt while saving the current layout.
     layout_prompt: Option<String>,
+    /// Profile-name prompt while saving the focused pane's shell/cwd.
+    profile_prompt: Option<String>,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -808,6 +811,7 @@ impl TerminalApp {
             tab_drag: None,
             tab_dragged: false,
             layout_prompt: None,
+            profile_prompt: None,
         };
 
         Self::spawn_poll_task(cx);
@@ -869,11 +873,15 @@ impl TerminalApp {
                             changed |= dirty;
                         }
                     }
+                    for tab in &mut app.tabs {
+                        for pane in tab.panes.values_mut() {
+                            changed |= pane.sync_grid(&palette);
+                        }
+                    }
                     let active = app.active;
                     if let Some(tab) = app.tabs.get_mut(active) {
                         let focused = tab.focused;
                         if let Some(pane) = tab.panes.get_mut(&focused) {
-                            changed |= pane.sync_grid(&palette);
                             changed |= pane.blink();
                         }
                     }
@@ -971,9 +979,19 @@ impl TerminalApp {
                         .items_stretch()
                         .flex_1()
                         .overflow_hidden()
-                        .child(div().flex_grow(r).flex_basis(px(0.0)).h_full().child(a))
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .flex_grow(r)
+                                .flex_basis(px(0.0))
+                                .h_full()
+                                .child(a),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
                                 .flex_grow(1.0 - r)
                                 .flex_basis(px(0.0))
                                 .h_full()
@@ -988,9 +1006,19 @@ impl TerminalApp {
                         .items_stretch()
                         .flex_1()
                         .overflow_hidden()
-                        .child(div().flex_grow(r).flex_basis(px(0.0)).w_full().child(a))
                         .child(
                             div()
+                                .flex()
+                                .flex_col()
+                                .flex_grow(r)
+                                .flex_basis(px(0.0))
+                                .w_full()
+                                .child(a),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
                                 .flex_grow(1.0 - r)
                                 .flex_basis(px(0.0))
                                 .w_full()
@@ -1024,13 +1052,14 @@ impl TerminalApp {
             .flex()
             .flex_col()
             .flex_1()
-            .size_full()
+            .w_full()
             .overflow_hidden()
             .when(focused, |d| d.border_1().border_color(rgb(0x0031_3d4f)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     this.active_tab_mut().focus(id);
+                    this.settings_open = false;
                     let claimed = this.active().term.mouse_reporting() != MouseReporting::Off;
                     if event.modifiers.shift || !claimed {
                         this.menu = Some((
@@ -1049,6 +1078,7 @@ impl TerminalApp {
                 cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
                     this.active_tab_mut().focus(id);
                     this.tab_drag = None;
+                    this.settings_open = false;
                     let palette = this.palette;
                     if let Some(offset) = this.active_mut().scrollbar_offset_at(event.position) {
                         this.scrollbar_drag = true;
@@ -1114,6 +1144,7 @@ impl TerminalApp {
             )
             .on_scroll(
                 cx.listener(move |this, event: &gpui::ScrollEvent, _window, cx| {
+                    this.settings_open = false;
                     let lines = match event.delta {
                         gpui::ScrollDelta::Lines(point) => (point.y / 3.0).round() as i32,
                         gpui::ScrollDelta::Pixels(point) => {
@@ -1170,6 +1201,10 @@ impl TerminalApp {
     fn command_items(&self) -> Vec<(String, Command)> {
         let mut items = vec![
             ("New window".to_string(), Command::NewWindow),
+            (
+                "Save profile from this tab…".to_string(),
+                Command::SaveProfile,
+            ),
             ("Save layout as…".to_string(), Command::SaveLayout),
         ];
         for (name, tabs) in session::load_layouts(&session::layouts_path()) {
@@ -1241,6 +1276,10 @@ impl TerminalApp {
         }
         match command {
             Command::NewWindow => self.open_new_window(cx),
+            Command::SaveProfile => {
+                self.profile_prompt = Some(String::new());
+                cx.notify();
+            }
             Command::SaveLayout => {
                 self.layout_prompt = Some(String::new());
                 cx.notify();
@@ -1454,6 +1493,64 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn save_profile_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let pane = self.active_tab().focused();
+        let shell = pane.shell.clone();
+        let cwd = pane.current_cwd();
+        let profile = aspi_k_config::Profile {
+            shell: Some(shell.clone()),
+            args: Vec::new(),
+            cwd,
+            env: std::collections::BTreeMap::new(),
+        };
+        self.config.profiles.insert(name.to_string(), profile);
+        self.persist_config();
+        if stats_enabled() {
+            eprintln!("aspi-k profile: saved {name:?} ({shell})");
+        }
+        cx.notify();
+    }
+
+    fn render_profile_prompt(&self) -> impl IntoElement {
+        let query = self.profile_prompt.clone().unwrap_or_default();
+        div()
+            .id("profile-prompt")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(380.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Save profile as"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Enter saves this tab's shell and cwd · Esc cancels"),
+            )
+    }
+
     fn render_layout_prompt(&self) -> impl IntoElement {
         let query = self.layout_prompt.clone().unwrap_or_default();
         div()
@@ -1589,6 +1686,7 @@ impl TerminalApp {
 
         div()
             .id("settings-panel")
+            .occlude()
             .absolute()
             .top(px(56.0))
             .right(px(40.0))
@@ -1733,6 +1831,24 @@ impl TerminalApp {
             )
             .child(row("Profiles", profiles))
             .child(row("Config", path))
+            .child(
+                div()
+                    .id("save-profile")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.settings_open = false;
+                        this.profile_prompt = Some(String::new());
+                        cx.notify();
+                    }))
+                    .child("Save current shell as profile…"),
+            )
             .child(
                 div()
                     .id("settings-close")
@@ -2123,6 +2239,7 @@ impl TerminalApp {
     }
 
     fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.settings_open = false;
         if index < self.tabs.len() && index != self.active {
             self.active = index;
             if stats_enabled() {
@@ -2150,6 +2267,50 @@ impl TerminalApp {
 
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
+
+        // The profile-name prompt owns the keyboard while open.
+        if self.profile_prompt.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.profile_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    let name = self
+                        .profile_prompt
+                        .take()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if !name.is_empty() {
+                        self.save_profile_named(&name, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some(query) = &mut self.profile_prompt {
+                        query.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if let Some(ch) = event
+                .keystroke
+                .key_char
+                .as_ref()
+                .filter(|c| c.chars().count() == 1 && !c.chars().next().unwrap().is_control())
+            {
+                if let Some(query) = &mut self.profile_prompt {
+                    query.push_str(ch);
+                }
+                cx.notify();
+            }
+            return;
+        }
 
         // The layout-name prompt owns the keyboard while open.
         if self.layout_prompt.is_some() {
@@ -2744,6 +2905,9 @@ impl Render for TerminalApp {
                         self.render_tree(&tree, cx)
                     }),
             )
+            .when(self.profile_prompt.is_some(), |shell| {
+                shell.child(self.render_profile_prompt())
+            })
             .when(self.layout_prompt.is_some(), |shell| {
                 shell.child(self.render_layout_prompt())
             })
