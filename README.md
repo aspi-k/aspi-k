@@ -81,11 +81,11 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   "save current shell as profile" (saves SSH panes as SSH profiles).
 - **Settings panel** — tabbed editor for appearance, profiles, keybindings and
   general options: theme/font size/family/fallbacks, theme import and colour
-  overrides with validation, profile CRUD (shell or SSH target, args, cwd, env,
-  default, delete), keybinding rebind/unbind/reset, scrollback, default
-  profile/layout, clipboard-read / ligatures / window-opacity / window-blur
-  controls, open config file, config error display; writes through to
-  `config.toml`.
+  overrides with validation, monospace font family picker, profile CRUD (shell
+  or SSH target, args, cwd, env, default, delete), keybinding rebind/unbind/reset,
+  scrollback, default profile/layout, clipboard-read / ligatures / window-opacity
+  / window-blur controls, open config file, config error display; writes through
+  to `config.toml`.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress

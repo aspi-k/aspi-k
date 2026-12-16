@@ -598,7 +598,13 @@ impl Pane {
     }
 }
 
-/// State of the incremental search box.
+/// Monospace font family picker state.
+#[derive(Debug, Clone)]
+struct FontPickerState {
+    names: Vec<String>,
+    selected: usize,
+}
+
 /// Command palette state: query text and highlighted row.
 struct PaletteState {
     query: String,
@@ -688,6 +694,7 @@ enum Command {
     NewWindow,
     ReopenTab,
     RenameTab,
+    ChooseFont,
     DuplicateTab,
     TogglePaneMaximize,
     CopyLastCmd,
@@ -1006,6 +1013,8 @@ struct TerminalApp {
     profile_prompt: Option<String>,
     /// Rename-tab prompt: target tab index + title text.
     rename_tab_prompt: Option<(usize, String)>,
+    /// Monospace font family picker overlay.
+    font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
     divider_drag: Option<DividerDrag>,
 }
@@ -1225,6 +1234,7 @@ impl TerminalApp {
             layout_prompt: None,
             profile_prompt: None,
             rename_tab_prompt: None,
+            font_picker: None,
             divider_drag: None,
         };
 
@@ -1758,6 +1768,7 @@ impl TerminalApp {
             items.push(("Reopen closed tab".to_string(), Command::ReopenTab));
         }
         items.push(("Rename current tab…".to_string(), Command::RenameTab));
+        items.push(("Choose font…".to_string(), Command::ChooseFont));
         items.push(("Duplicate tab".to_string(), Command::DuplicateTab));
         items.push((
             "Toggle pane maximize".to_string(),
@@ -1860,6 +1871,7 @@ impl TerminalApp {
                 let index = self.active;
                 self.open_rename_tab_prompt(index, cx);
             }
+            Command::ChooseFont => self.open_font_picker(cx),
             Command::DuplicateTab => self.duplicate_tab(cx),
             Command::TogglePaneMaximize => {
                 self.active_tab_mut().toggle_maximize();
@@ -2499,6 +2511,45 @@ impl TerminalApp {
             },
             cx,
         );
+    }
+
+    fn open_font_picker(&mut self, cx: &mut Context<Self>) {
+        let all = cx.text_system().all_font_names();
+        let mut names: Vec<String> = all
+            .into_iter()
+            .filter(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.contains("mono")
+                    || lower.contains("code")
+                    || lower.contains("courier")
+                    || lower.contains("consolas")
+                    || lower.contains("menlo")
+                    || lower.contains("monaco")
+                    || lower.contains("fixed")
+                    || lower.contains("terminal")
+                    || lower.contains("hack")
+                    || lower.contains("cascadia")
+            })
+            .collect();
+        let current = self.config.font.family.clone();
+        if !names.iter().any(|name| name == &current) {
+            names.push(current.clone());
+        }
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+        let selected = names.iter().position(|name| name == &current).unwrap_or(0);
+        self.font_picker = Some(FontPickerState { names, selected });
+        cx.notify();
+    }
+
+    fn apply_font_picker(&mut self, name: String, cx: &mut Context<Self>) {
+        self.config.font.family = name;
+        self.font_picker = None;
+        self.persist_config();
+        cx.notify();
     }
 
     fn open_theme_form(&mut self, cx: &mut Context<Self>) {
@@ -3197,17 +3248,41 @@ impl TerminalApp {
                     )
                     .child(
                         div()
-                            .id("font-edit")
-                            .role(Role::Button)
-                            .aria_label("Edit font")
-                            .cursor(CursorStyle::PointingHand)
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(TAB_IDLE))
-                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                            .on_click(cx.listener(|this, _e, _w, cx| this.open_font_form(cx)))
-                            .child("Edit…"),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("font-choose")
+                                    .role(Role::Button)
+                                    .aria_label("Choose font family")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.open_font_picker(cx);
+                                    }))
+                                    .child("Choose…"),
+                            )
+                            .child(
+                                div()
+                                    .id("font-edit")
+                                    .role(Role::Button)
+                                    .aria_label("Edit font")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.open_font_form(cx)),
+                                    )
+                                    .child("Edit…"),
+                            ),
                     ),
             )
             .child(
@@ -3500,6 +3575,79 @@ impl TerminalApp {
                         cx.notify();
                     }))
                     .child("Done"),
+            )
+    }
+
+    fn render_font_picker(
+        &self,
+        picker: &FontPickerState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let total = picker.names.len();
+        let window_size = 12_usize;
+        let start = picker
+            .selected
+            .saturating_sub(window_size / 2)
+            .min(total.saturating_sub(window_size));
+        let end = (start + window_size).min(total);
+        let rows: Vec<_> = (start..end)
+            .map(|index| {
+                let name = picker.names[index].clone();
+                let selected = index == picker.selected;
+                div()
+                    .id(SharedString::from(format!("font-pick-{index}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.clone())
+                    .aria_selected(selected)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if selected { 0x0031_3d4f } else { TAB_IDLE }))
+                    .text_color(rgb(if selected { 0x00ff_ffff } else { DIM }))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0026_3345)))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.apply_font_picker(name.clone(), cx);
+                    }))
+                    .child(SharedString::from(picker.names[index].clone()))
+            })
+            .collect();
+        div()
+            .id("font-picker")
+            .role(Role::ListBox)
+            .aria_label("Choose font family")
+            .occlude()
+            .absolute()
+            .top(px(110.0))
+            .left(px(150.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(360.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child(SharedString::from(format!(
+                        "Font family ({}/{total})",
+                        picker.selected + 1
+                    ))),
+            )
+            .children(rows)
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("↑↓ choose · Enter applies · Esc cancels"),
             )
     }
 
@@ -4300,6 +4448,46 @@ impl TerminalApp {
                     }
                     cx.notify();
                 }
+            }
+            return;
+        }
+
+        // The font picker owns the keyboard while open.
+        if self.font_picker.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.font_picker = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    let chosen = self
+                        .font_picker
+                        .as_ref()
+                        .and_then(|picker| picker.names.get(picker.selected).cloned());
+                    if let Some(name) = chosen {
+                        self.apply_font_picker(name, cx);
+                    }
+                    return;
+                }
+                "up" => {
+                    if let Some(picker) = &mut self.font_picker {
+                        let count = picker.names.len().max(1);
+                        picker.selected = (picker.selected + count - 1) % count;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "down" => {
+                    if let Some(picker) = &mut self.font_picker {
+                        let count = picker.names.len().max(1);
+                        picker.selected = (picker.selected + 1) % count;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
             }
             return;
         }
@@ -5350,6 +5538,9 @@ impl Render for TerminalApp {
             })
             .when_some(self.form.clone(), |shell, form| {
                 shell.child(self.render_form(&form, cx))
+            })
+            .when_some(self.font_picker.clone(), |shell, picker| {
+                shell.child(self.render_font_picker(&picker, cx))
             })
             .when_some(self.key_capture.clone(), |shell, action| {
                 shell.child(self.render_key_capture(&action))
