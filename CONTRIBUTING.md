@@ -31,6 +31,11 @@ cargo install cargo-deny cargo-audit git-cliff
 
 # Build and run
 cargo run -p aspi-k
+
+# The checks CI runs
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
 ```
 
 > **GPU requirement.** GPUI needs Metal on macOS and Vulkan (or a working XWayland)
@@ -42,16 +47,18 @@ cargo run -p aspi-k
    enforced in review and, where possible, in `deny.toml`. The whole point is that
    the terminal core is headless-testable.
 2. **Every source file starts with** `// SPDX-License-Identifier: AGPL-3.0-or-later`.
-   `reuse lint` runs in CI.
+   The SPDX header check runs in CI.
 3. **No `unsafe` in `vt` or `pty`.** Both crates carry `#![forbid(unsafe_code)]`.
    `view` may use `unsafe` only with a `// SAFETY:` comment and reviewer sign-off.
-4. **Formatting and lints are CI gates:** `cargo fmt --check` and
-   `cargo clippy --workspace --all-targets -- -D warnings`.
-5. **Tests are required** for behavioural changes: `insta` snapshot tests for VT
-   parsing, unit tests for grid/scrollback/selection, and a manual check in `vim`,
-   `tmux`, and `htop` for anything touching the emulator.
-6. **Performance claims need a benchmark.** `criterion` benches live in `benches/`.
-   Use the vtebench-style workloads.
+4. **Formatting and lints are CI gates:** `cargo fmt --all --check` and
+   `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+5. **Tests are required** for behavioural changes: unit and snapshot-style
+   assertions in `vt` for parsing/modes/OSC, unit tests for the split tree, config,
+   themes and session formats, and a manual check in `vim`, `tmux`, and `htop` for
+   anything touching the emulator.
+6. **Performance claims need a measurement.** Use
+   `cargo run --release -p aspi-k-vt --example bench` (feed MiB/s and snapshot
+   ms/frame) and `ASPI_STATS=1` for frame timings.
 
 ## Commit messages
 
@@ -65,8 +72,8 @@ perf(view): cache shaped lines per dirty row
 docs: correct CLA link
 ```
 
-Scopes in use: `vt`, `pty`, `view`, `ui`, `app`, `config`, `themes`, `ssh`, `docs`,
-`ci`, `deps`.
+Scopes in use: `vt`, `pty`, `view`, `app`, `split`, `session`, `config`, `themes`,
+`ssh`, `docs`, `ci`, `deps`.
 
 ## Pull requests
 
