@@ -1,0 +1,26 @@
+[workspace]
+members = ["cargo:."]
+
+# Config for 'dist' (cargo-dist). See https://axodotdev.github.io/cargo-dist
+[dist]
+# The preferred dist version to use in CI (Cargo.toml SemVer syntax)
+cargo-dist-version = "0.34.0"
+# CI backends to support
+ci = "github"
+# Extra build steps (Linux GPUI/wayland/x11 system libraries)
+github-build-setup = "../build-setup.yml"
+# The installers to generate for each app
+installers = ["shell"]
+# Target platforms to build apps for (Rust target-triple syntax).
+# Windows is untested, so it is intentionally not a release target yet.
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"]
+# Path that installers should place binaries in
+install-path = "CARGO_HOME"
+# Where to host releases
+hosting = "github"
+# Whether to install an updater program (auto-update comes later; see ROADMAP M5)
+install-updater = false
+
+# macOS signing is not enabled yet. To turn it on, set `macos-sign = true`
+# above and add the CODESIGN_CERTIFICATE, CODESIGN_CERTIFICATE_PASSWORD and
+# CODESIGN_IDENTITY secrets to the repository (see CONTRIBUTING.md).

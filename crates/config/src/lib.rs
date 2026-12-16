@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub font: Font,
     pub theme: Theme,
+    pub window: WindowStyle,
     /// Lines of scrollback kept per terminal.
     pub scrollback: usize,
     /// Shell to spawn. `None` means `$SHELL`, then `/bin/bash`, then `/bin/sh`.
@@ -30,6 +31,9 @@ pub struct Config {
     pub shell: Option<String>,
     /// Named launch profiles: a shell plus args, working directory and environment.
     pub profiles: BTreeMap<String, Profile>,
+    /// User-chosen profile order (names; unknown names are ignored). Missing
+    /// names are appended sorted by `profile_names`.
+    pub profile_order: Vec<String>,
     /// Which profile new tabs use. `None` falls back to the `default` profile if it
     /// exists, then to the top-level `shell`.
     pub default_profile: Option<String>,
@@ -39,6 +43,9 @@ pub struct Config {
     /// Name of a saved layout to open at launch instead of the last session.
     /// `None` restores the last session. See `session::layouts_path`.
     pub default_layout: Option<String>,
+    /// Allow programs to read the system clipboard via OSC 52 (`52;c;?`).
+    /// Writes (OSC 52 store) are always allowed; reads are opt-in.
+    pub clipboard_read: bool,
 }
 
 impl Default for Config {
@@ -46,13 +53,128 @@ impl Default for Config {
         Self {
             font: Font::default(),
             theme: Theme::default(),
+            window: WindowStyle::default(),
             scrollback: 10_000,
             shell: None,
             profiles: BTreeMap::new(),
+            profile_order: Vec::new(),
             default_profile: None,
             keys: BTreeMap::new(),
             default_layout: None,
+            clipboard_read: false,
         }
+    }
+}
+
+impl Config {
+    /// Clamp/clean values loaded from a hand-edited file so invalid numbers or
+    /// blank names cannot break the app.
+    pub fn normalize(&mut self) {
+        let size = if self.font.size.is_finite() {
+            self.font.size.clamp(6.0, 72.0)
+        } else {
+            14.0
+        };
+        self.font.size = size;
+        let family = self.font.family.trim();
+        self.font.family = if family.is_empty() {
+            "DejaVu Sans Mono".to_string()
+        } else {
+            family.to_string()
+        };
+        self.font.fallbacks = self
+            .font
+            .fallbacks
+            .iter()
+            .map(|fallback| fallback.trim())
+            .filter(|fallback| !fallback.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.scrollback = self.scrollback.min(100_000);
+        self.window.opacity = if self.window.opacity.is_finite() {
+            self.window.opacity.clamp(0.2, 1.0)
+        } else {
+            1.0
+        };
+        if let Some(hotkey) = self.window.hotkey.take() {
+            let hotkey = hotkey.trim();
+            self.window.hotkey = if hotkey.is_empty() {
+                None
+            } else {
+                Some(hotkey.to_string())
+            };
+        }
+        if self
+            .shell
+            .as_deref()
+            .is_some_and(|shell| shell.trim().is_empty())
+        {
+            self.shell = None;
+        }
+        if self
+            .default_profile
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            self.default_profile = None;
+        }
+        if self
+            .default_layout
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            self.default_layout = None;
+        }
+        for profile in self.profiles.values_mut() {
+            for slot in [
+                &mut profile.shell,
+                &mut profile.ssh,
+                &mut profile.remote_command,
+                &mut profile.serial,
+                &mut profile.group,
+            ] {
+                if let Some(value) = slot.take() {
+                    let value = value.trim();
+                    *slot = if value.is_empty() {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                }
+            }
+            if let Some(baud) = profile.baud {
+                if baud == 0 {
+                    profile.baud = None;
+                } else {
+                    profile.baud = Some(baud.clamp(300, 4_000_000));
+                }
+            }
+            profile.forwards = profile
+                .forwards
+                .iter()
+                .map(|spec| spec.trim())
+                .filter(|spec| !spec.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut order = Vec::new();
+        for name in self.profile_order.drain(..) {
+            let name = name.trim().to_string();
+            if !name.is_empty()
+                && name != "default"
+                && self.profiles.contains_key(&name)
+                && seen.insert(name.clone())
+            {
+                order.push(name);
+            }
+        }
+        for name in self.profiles.keys() {
+            if name != "default" && seen.insert(name.clone()) {
+                order.push(name.clone());
+            }
+        }
+        self.profile_order = order;
     }
 }
 
@@ -64,7 +186,25 @@ impl Default for Config {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
+    /// Local shell to spawn. Ignored when `ssh` is set.
     pub shell: Option<String>,
+    /// SSH destination (`[user@]host[:port]`) launched through the system `ssh`.
+    /// When set, this profile is an SSH connection instead of a local shell.
+    pub ssh: Option<String>,
+    /// Optional command run on the remote host after connecting (e.g. `tmux attach`).
+    /// Only used when `ssh` is set.
+    pub remote_command: Option<String>,
+    /// Serial device path (e.g. `/dev/ttyUSB0` or `COM3`). When set this profile
+    /// opens a raw serial port instead of a pty/ssh session.
+    pub serial: Option<String>,
+    /// Baud rate for a serial profile (defaults to 115200).
+    pub baud: Option<u32>,
+    /// SSH port-forwarding specs used by the background tunnel manager.
+    /// Each entry is `L <spec>`, `R <spec>` or `D <port>` (e.g. `L 8080:localhost:80`).
+    pub forwards: Vec<String>,
+    /// Optional grouping label for the connection picker/settings list.
+    pub group: Option<String>,
+    /// Local shell arguments, or extra `ssh` options when `ssh` is set.
     pub args: Vec<String>,
     /// Working directory. A leading `~` is expanded to `$HOME`.
     pub cwd: Option<String>,
@@ -73,6 +213,22 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// True when this profile opens a serial device.
+    #[must_use]
+    pub fn is_serial(&self) -> bool {
+        self.serial
+            .as_deref()
+            .is_some_and(|device| !device.trim().is_empty())
+    }
+
+    /// True when this profile launches a remote SSH session via system `ssh`.
+    #[must_use]
+    pub fn is_ssh(&self) -> bool {
+        self.ssh
+            .as_deref()
+            .is_some_and(|target| !target.trim().is_empty())
+    }
+
     /// Expand a leading `~` in `cwd` against `$HOME`.
     #[must_use]
     pub fn resolved_cwd(&self) -> Option<PathBuf> {
@@ -97,6 +253,9 @@ pub struct Font {
     pub family: String,
     /// Point size in logical pixels.
     pub size: f32,
+    /// Enable OpenType ligatures/contextual alternates (`calt`) when the font
+    /// provides them. Disable for strict one-glyph-per-cell rendering.
+    pub ligatures: bool,
     /// Families shaped for glyphs the primary family lacks (emoji, symbols,
     /// powerline, CJK...). Tried in order.
     pub fallbacks: Vec<String>,
@@ -107,11 +266,37 @@ impl Default for Font {
         Self {
             family: "DejaVu Sans Mono".to_string(),
             size: 14.0,
+            ligatures: true,
             fallbacks: vec![
                 "Noto Color Emoji".to_string(),
                 "Symbols Nerd Font".to_string(),
                 "DejaVu Sans".to_string(),
             ],
+        }
+    }
+}
+
+/// `[window]` section: compositor transparency/blur support.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowStyle {
+    /// Background opacity in `0.2..=1.0` (1.0 = opaque). Values outside the range
+    /// are clamped by the app.
+    pub opacity: f32,
+    /// Ask the compositor to blur content behind a translucent window
+    /// (`WindowBackgroundAppearance::Blurred`); compositor support varies.
+    pub blur: bool,
+    /// Optional global hotkey to toggle the window (global-hotkey syntax, e.g.
+    /// `ctrl+Backquote` or `Super+Space`). Applied at startup; Linux is X11-only.
+    pub hotkey: Option<String>,
+}
+
+impl Default for WindowStyle {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            blur: false,
+            hotkey: None,
         }
     }
 }
@@ -174,7 +359,25 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("zoom_reset", "ctrl-0"),
         ("prompt_up", "alt-shift-up"),
         ("prompt_down", "alt-shift-down"),
-        ("settings", ""),
+        ("settings", "ctrl-,"),
+        ("reopen_tab", "ctrl-shift-r"),
+        ("duplicate_tab", ""),
+        ("rename_tab", ""),
+        ("minimize_window", ""),
+        ("maximize_window", ""),
+        ("toggle_fullscreen", ""),
+        ("swap_pane_next", ""),
+        ("swap_pane_prev", ""),
+        ("grow_pane", ""),
+        ("shrink_pane", ""),
+        ("rotate_split", ""),
+        ("clear_scrollback", "ctrl-shift-k"),
+        ("select_all", "ctrl-shift-a"),
+        ("reset_terminal", ""),
+        ("copy_screen", ""),
+        ("clear_selection", ""),
+        ("copy_current_line", ""),
+        ("pane_maximize", "ctrl-shift-m"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -197,9 +400,28 @@ pub fn resolve_keys(config: &Config) -> BTreeMap<String, String> {
     keys
 }
 
-/// Where the config file lives, honouring `XDG_CONFIG_HOME`.
+static CONFIG_PATH_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
+    std::sync::OnceLock::new();
+
+/// Override the config file path (used by `--config`). Session, layouts and
+/// per-window save files derive their directory from this path.
+pub fn set_config_path_override(path: PathBuf) {
+    let slot = CONFIG_PATH_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(path);
+    }
+}
+
+/// Where the config file lives, honouring `ASPI_CONFIG` override then
+/// `XDG_CONFIG_HOME`.
 #[must_use]
 pub fn default_path() -> PathBuf {
+    if let Some(slot) = CONFIG_PATH_OVERRIDE.get()
+        && let Ok(guard) = slot.lock()
+        && let Some(path) = guard.as_ref()
+    {
+        return path.clone();
+    }
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
         && !dir.is_empty()
     {
@@ -220,10 +442,51 @@ pub fn default_path() -> PathBuf {
 /// Returns a message suitable for showing to the user.
 pub fn load(path: &Path) -> Result<Config, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
+        Ok(text) => parse(&text).map(|mut config| {
+            config.normalize();
+            config
+        }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(err) => Err(format!("could not read {}: {err}", path.display())),
     }
+}
+
+/// Write only the profiles section to `path` as a config-compatible TOML file
+/// (`[profiles.<name>]`), creating parent directories if needed.
+///
+/// # Errors
+///
+/// Returns a message when serialising or writing fails.
+pub fn export_profiles(path: &Path, profiles: &BTreeMap<String, Profile>) -> Result<(), String> {
+    let profiles_value = toml::Value::try_from(profiles)
+        .map_err(|err| format!("could not serialise profiles: {err}"))?;
+    let mut root = toml::map::Map::new();
+    root.insert("profiles".to_string(), profiles_value);
+    let mut text = toml::to_string_pretty(&toml::Value::Table(root))
+        .map_err(|err| format!("could not serialise profiles: {err}"))?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+/// Read profiles from a config-compatible TOML file. Unknown keys/fields are
+/// rejected by the same strict rules as `config.toml`.
+///
+/// # Errors
+///
+/// Returns a message when reading or parsing fails.
+pub fn import_profiles(path: &Path) -> Result<BTreeMap<String, Profile>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let config = parse(&text)?;
+    Ok(config.profiles)
 }
 
 /// Write `config` to `path` as TOML, creating parent directories if needed.
@@ -305,8 +568,14 @@ pub fn profile_named(config: &Config, name: Option<&str>) -> Profile {
 #[must_use]
 pub fn profile_names(config: &Config) -> Vec<String> {
     let mut names = vec!["default".to_string()];
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &config.profile_order {
+        if name != "default" && config.profiles.contains_key(name) && seen.insert(name.clone()) {
+            names.push(name.clone());
+        }
+    }
     for name in config.profiles.keys() {
-        if name != "default" {
+        if name != "default" && seen.insert(name.clone()) {
             names.push(name.clone());
         }
     }
@@ -468,6 +737,23 @@ mod tests {
     }
 
     #[test]
+    fn profile_order_is_respected_and_normalized() {
+        let cfg = parse(
+            "profile_order = [\"mail\", \"work\"]\n[profiles.work]\nshell = \"/bin/zsh\"\n[profiles.mail]\nshell = \"/bin/sh\"\n[profiles.extra]\nshell = \"/bin/dash\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            profile_names(&cfg),
+            vec!["default", "mail", "work", "extra"]
+        );
+
+        let mut cfg = cfg;
+        cfg.profile_order = vec!["work".into(), "missing".into(), "work".into()];
+        cfg.normalize();
+        assert_eq!(cfg.profile_order, vec!["work", "extra", "mail"]);
+    }
+
+    #[test]
     fn profile_named_falls_back_when_unknown() {
         let cfg = parse("shell = \"/bin/dash\"\n").unwrap();
         assert_eq!(
@@ -562,6 +848,43 @@ mod tests {
 }
 
 #[cfg(test)]
+mod profile_io_tests {
+    use super::*;
+
+    #[test]
+    fn export_import_profiles_round_trips() {
+        let mut profiles = BTreeMap::new();
+        profiles.insert(
+            "work".to_string(),
+            Profile {
+                shell: Some("/bin/zsh".to_string()),
+                ssh: None,
+                remote_command: None,
+                args: vec!["-l".to_string()],
+                cwd: Some("~/projects".to_string()),
+                env: BTreeMap::from([("EDITOR".to_string(), "nvim".to_string())]),
+                ..Profile::default()
+            },
+        );
+        profiles.insert(
+            "prod".to_string(),
+            Profile {
+                ssh: Some("deploy@example.com:2222".to_string()),
+                remote_command: Some("tmux attach".to_string()),
+                ..Default::default()
+            },
+        );
+        let dir = std::env::temp_dir().join(format!("aspi-k-profiles-{}", std::process::id()));
+        let path = dir.join("profiles.toml");
+        export_profiles(&path, &profiles).expect("export");
+        let text = std::fs::read_to_string(&path).expect("read export");
+        assert!(text.contains("[profiles.work]"), "{text}");
+        assert_eq!(import_profiles(&path).unwrap(), profiles);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
 mod save_tests {
     use super::*;
 
@@ -575,9 +898,12 @@ mod save_tests {
             "work".into(),
             Profile {
                 shell: Some("/bin/zsh".into()),
+                ssh: None,
+                remote_command: None,
                 args: vec!["-l".into()],
                 cwd: Some("/tmp".into()),
                 env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
+                ..Profile::default()
             },
         );
         let dir = std::env::temp_dir().join(format!("aspi-k-config-{}", std::process::id()));
@@ -595,6 +921,85 @@ mod key_tests {
     use super::*;
 
     #[test]
+    fn ssh_profiles_parse_and_default_to_none() {
+        let cfg = parse(
+            "[profiles.prod]\nssh = \"deploy@example.com:2222\"\nargs = [\"-o\", \"ServerAliveInterval=30\"]",
+        )
+        .unwrap();
+        let profile = cfg.profiles.get("prod").unwrap();
+        assert_eq!(profile.ssh.as_deref(), Some("deploy@example.com:2222"));
+        assert!(profile.is_ssh());
+        assert_eq!(profile.args, vec!["-o", "ServerAliveInterval=30"]);
+        assert!(profile.remote_command.is_none());
+
+        let with_cmd =
+            parse("[profiles.tmux]\nssh = \"dev@box\"\nremote_command = \"tmux attach\"").unwrap();
+        assert_eq!(
+            with_cmd.profiles["tmux"].remote_command.as_deref(),
+            Some("tmux attach")
+        );
+        assert!(!Profile::default().is_ssh());
+
+        // Old config without `ssh` still parses.
+        let old = parse("[profiles.local]\nshell = \"/bin/bash\"").unwrap();
+        assert!(old.profiles["local"].ssh.is_none());
+        assert!(!old.profiles["local"].is_ssh());
+    }
+
+    #[test]
+    fn normalize_clamps_and_cleans_invalid_values() {
+        let mut config = Config::default();
+        config.font.size = 500.0;
+        config.font.family = "  ".into();
+        config.font.fallbacks = vec!["  ".into(), " Mono ".into(), "Emoji".into()];
+        config.scrollback = 999_999;
+        config.window.opacity = 3.0;
+        config.shell = Some("   ".into());
+        config.default_profile = Some(" ".into());
+        config.default_layout = Some("".into());
+        config.normalize();
+        assert_eq!(config.font.size, 72.0);
+        assert_eq!(config.font.family, "DejaVu Sans Mono");
+        assert_eq!(config.font.fallbacks, vec!["Mono", "Emoji"]);
+        assert_eq!(config.scrollback, 100_000);
+        assert_eq!(config.window.opacity, 1.0);
+        assert_eq!(config.shell, None);
+        assert_eq!(config.default_profile, None);
+        assert_eq!(config.default_layout, None);
+        config.font.size = f32::NAN;
+        config.window.opacity = f32::NAN;
+        config.normalize();
+        assert_eq!(config.font.size, 14.0);
+        assert_eq!(config.window.opacity, 1.0);
+    }
+
+    #[test]
+    fn window_style_defaults_and_parses() {
+        let default = Config::default();
+        assert_eq!(default.window.opacity, 1.0);
+        assert!(!default.window.blur);
+        let cfg = parse("[window]\nopacity = 0.85\nblur = true").unwrap();
+        assert_eq!(cfg.window.opacity, 0.85);
+        assert!(cfg.window.blur);
+    }
+
+    #[test]
+    fn font_ligatures_default_on_and_parse() {
+        assert!(Font::default().ligatures);
+        let cfg = parse("[font]\nligatures = false").unwrap();
+        assert!(!cfg.font.ligatures);
+        let cfg = parse("[font]\nfamily = \"Mono\"").unwrap();
+        assert!(cfg.font.ligatures, "old configs keep ligatures enabled");
+    }
+
+    #[test]
+    fn clipboard_read_defaults_off_and_parses() {
+        assert!(!Config::default().clipboard_read);
+        let cfg = parse("clipboard_read = true").unwrap();
+        assert!(cfg.clipboard_read);
+    }
+
+    #[test]
     fn keys_default_override_and_unbind() {
         let mut config = Config::default();
         config.keys.insert("new_tab".into(), "alt-n".into());
@@ -603,6 +1008,7 @@ mod key_tests {
         assert_eq!(keys.get("new_tab").map(String::as_str), Some("alt-n"));
         assert!(!keys.contains_key("copy"));
         assert_eq!(keys.get("search").map(String::as_str), Some("ctrl-shift-f"));
+        assert_eq!(keys.get("settings").map(String::as_str), Some("ctrl-,"));
     }
 }
 
@@ -629,5 +1035,35 @@ mod import_tests {
         assert_eq!(palette.background, aspi_k_vt::Rgb::new(1, 2, 3));
         assert_eq!(palette.foreground, aspi_k_vt::Rgb::new(0x0a, 0x0b, 0x0c));
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn serial_and_tunnel_profile_fields_round_trip_and_normalize() {
+        let text = r#"
+[profiles.board]
+serial = "  /dev/ttyUSB0  "
+baud = 100
+forwards = ["  L 8080:localhost:80  ", " ", "D 1080"]
+group = "  lab  "
+"#;
+        let mut config = parse(text).expect("parse");
+        config.normalize();
+        let profile = &config.profiles["board"];
+        assert_eq!(profile.serial.as_deref(), Some("/dev/ttyUSB0"));
+        assert_eq!(profile.baud, Some(300));
+        assert_eq!(profile.forwards, vec!["L 8080:localhost:80", "D 1080"]);
+        assert_eq!(profile.group.as_deref(), Some("lab"));
+        assert!(profile.is_serial());
+
+        let mut blank = parse("[profiles.x]\nserial = \"\"\ngroup = \" \"\n").unwrap();
+        blank.normalize();
+        assert!(blank.profiles["x"].serial.is_none());
+        assert!(blank.profiles["x"].group.is_none());
+        assert!(!blank.profiles["x"].is_serial());
     }
 }

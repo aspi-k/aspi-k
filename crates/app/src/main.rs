@@ -9,7 +9,7 @@
 //! # Threading and repaint model
 //!
 //! The pty reader runs on its own thread and pushes chunks into an `mpsc` channel.
-//! One task on the app's background executor ticks every [`POLL_INTERVAL`], drains
+//! One task on the app's background executor ticks every [`POLL_ACTIVE_INTERVAL`], drains
 //! every tab, resizes and blinks the active one, and calls `cx.notify()` at most
 //! once per tick — never once per byte (invariant I2). Bounded per tick (I7), so a
 //! firehose producer cannot starve the renderer.
@@ -31,13 +31,14 @@ use std::time::{Duration, Instant};
 
 use aspi_k_config::Config;
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
-use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
+use aspi_k_view::{LayoutWatcher, RowCache, ShapedCache, TerminalView};
 use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
-    ResizeEdge, SharedString, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, ResizeEdge, Role, SharedString, Subscription, Toggled, UTF16Selection,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, canvas,
+    div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -52,8 +53,14 @@ const TAB_IDLE: u32 = 0x0010_1620;
 /// Monospace family. M3 replaces this with a user-configured font + fallback chain.
 const FONT: &str = "DejaVu Sans Mono";
 
-/// How often we drain pty channels. One frame at 120 Hz is 8.3 ms.
-const POLL_INTERVAL: Duration = Duration::from_millis(8);
+/// Active drain cadence: one frame at 120 Hz is 8.3 ms.
+const POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(8);
+/// Idle cadence after a short quiet period (cuts wakeups/CPU while still fast).
+const POLL_IDLE_INTERVAL: Duration = Duration::from_millis(40);
+/// Stay on the active cadence for this long after pty output or user input.
+const POLL_BACKOFF_AFTER: Duration = Duration::from_millis(800);
+/// Session persistence cadence (time-based, not per tick).
+const SESSION_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Width of the client-side decoration shadow inset, in pixels.
 const SHADOW_INSET: f32 = 8.0;
@@ -66,6 +73,9 @@ const MAX_CHUNKS_PER_TICK: usize = 64;
 const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 
 /// Grid size used for the very first frame, before layout has been measured.
+/// Set by the single-instance Unix-socket listener when `aspi-k --toggle` runs.
+static TOGGLE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const COLS: u16 = 100;
 const ROWS: u16 = 30;
 
@@ -98,6 +108,772 @@ fn display_title(raw: &str) -> String {
     out
 }
 
+/// Split an SSH destination `[user@]host[:port]` into the argument handed to
+/// `ssh` and an optional port (`-p`). Handles bracketed IPv6 literals.
+fn parse_ssh_target(target: &str) -> (String, Option<String>) {
+    let target = target.trim();
+    if let Some(rest) = target.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let host = format!("[{}]", &rest[..end]);
+        let after = &rest[end + 1..];
+        let port = after
+            .strip_prefix(':')
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string);
+        return (host, port);
+    }
+    if let Some((host, port)) = target.rsplit_once(':')
+        && !host.contains(':')
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        return (host.to_string(), Some(port.to_string()));
+    }
+    (target.to_string(), None)
+}
+
+/// Parse a shell-like argument string, honouring single/double quotes and
+/// backslash escapes. Used by the profile editor for `args` fields.
+fn parse_arg_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '"' | '\'' => {
+                    in_token = true;
+                    quote = Some(ch);
+                }
+                '\\' => {
+                    in_token = true;
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                c => {
+                    in_token = true;
+                    current.push(c);
+                }
+            },
+        }
+    }
+    if quote.is_some() {
+        return Err("unterminated quote in args".to_string());
+    }
+    if in_token {
+        args.push(current);
+    }
+    Ok(args)
+}
+
+/// Expand a leading `~` for a theme import path preview check.
+fn expand_tilde(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return format!("{home}/{rest}");
+    }
+    path.to_string()
+}
+
+/// Live validation warning shown under an open settings form before Enter saves.
+fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
+    let field = |index: usize| {
+        form.fields
+            .get(index)
+            .map(|field| field.value.trim())
+            .unwrap_or("")
+    };
+    match &form.kind {
+        FormKind::Profile { original } => {
+            let name = field(0);
+            if !name.is_empty()
+                && original.as_deref() != Some(name)
+                && config.profiles.contains_key(name)
+            {
+                return Some(format!("profile {name:?} already exists"));
+            }
+            if let Err(err) = parse_arg_list(field(4)) {
+                return Some(err);
+            }
+            if let Err(err) = parse_env_list(field(6)) {
+                return Some(err);
+            }
+            if !field(2).is_empty() && !field(7).is_empty() {
+                return Some("set either SSH target or serial device, not both".to_string());
+            }
+            if !field(8).is_empty() && field(8).parse::<u32>().is_err() {
+                return Some("baud must be a positive integer".to_string());
+            }
+            if field(8).parse::<u32>().is_ok_and(|baud| baud == 0) {
+                return Some("baud must be greater than zero".to_string());
+            }
+            if let Err(err) = parse_forward_specs(field(9)) {
+                return Some(err);
+            }
+            None
+        }
+        FormKind::Transfer { .. } => {
+            if field(0).is_empty() {
+                Some("local path cannot be empty".to_string())
+            } else if field(1).is_empty() {
+                Some("remote path cannot be empty".to_string())
+            } else {
+                None
+            }
+        }
+        FormKind::Hotkey => {
+            let chord = field(0);
+            if chord.is_empty() {
+                None
+            } else if let Err(err) = chord.parse::<global_hotkey::hotkey::HotKey>() {
+                Some(format!("invalid global hotkey: {err}"))
+            } else {
+                None
+            }
+        }
+        FormKind::Font => {
+            let family = field(0);
+            if family.is_empty() {
+                Some("font family cannot be empty".to_string())
+            } else {
+                None
+            }
+        }
+        FormKind::Theme => {
+            let import = field(0);
+            if !import.is_empty() {
+                let path = expand_tilde(import);
+                let path = std::path::Path::new(&path);
+                if !path.is_file() {
+                    return Some(format!("theme import file not found: {import}"));
+                }
+                if let Err(err) = aspi_k_themes::import(path) {
+                    return Some(format!("theme import: {err}"));
+                }
+            }
+            for (index, label) in [
+                (1, "foreground"),
+                (2, "background"),
+                (3, "cursor"),
+                (4, "selection"),
+            ] {
+                let value = field(index);
+                if !value.is_empty()
+                    && let Err(err) = aspi_k_themes::parse_hex(value)
+                {
+                    return Some(format!("{label}: {err}"));
+                }
+            }
+            match parse_ansi_list(field(5)) {
+                Err(err) => return Some(err),
+                Ok(Some(colors)) => {
+                    for (i, color) in colors.iter().enumerate() {
+                        if let Err(err) = aspi_k_themes::parse_hex(color) {
+                            return Some(format!("ANSI[{i}]: {err}"));
+                        }
+                    }
+                }
+                Ok(None) => {}
+            }
+            None
+        }
+    }
+}
+
+/// Other actions currently bound to the same chord (case-insensitive).
+fn key_conflicts(
+    keys: &std::collections::BTreeMap<String, String>,
+    action: &str,
+    chord: &str,
+) -> Vec<String> {
+    keys.iter()
+        .filter(|(other, bound)| other.as_str() != action && bound.eq_ignore_ascii_case(chord))
+        .map(|(other, _)| other.clone())
+        .collect()
+}
+
+/// Process-wide background tunnel manager entry. Killed when the window closes.
+struct TunnelProcess {
+    child: std::process::Child,
+}
+
+impl Drop for TunnelProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UpdateInfo {
+    tag: String,
+    asset_name: String,
+    asset_url: String,
+    checksum: Option<String>,
+}
+
+#[derive(Debug)]
+enum UpdateOutcome {
+    Checked(Result<Option<UpdateInfo>, String>),
+    Installed(Result<String, String>),
+}
+
+fn update_target_triple() -> Option<&'static str> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        Some("x86_64-unknown-linux-gnu")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some("x86_64-apple-darwin")
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some("aarch64-apple-darwin")
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    {
+        None
+    }
+}
+
+fn update_asset_name() -> Option<String> {
+    update_target_triple().map(|triple| format!("aspi-k-{triple}.tar.xz"))
+}
+
+/// Parse a GitHub release payload and pick the matching aspi-k archive asset.
+fn parse_release_for_asset(json: &str, asset_name: &str) -> Result<UpdateInfo, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid release JSON: {err}"))?;
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "release JSON has no tag_name".to_string())?;
+    let assets = value
+        .get("assets")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("release {tag} has no assets list"))?;
+    let asset = assets
+        .iter()
+        .find(|asset| asset.get("name").and_then(serde_json::Value::as_str) == Some(asset_name))
+        .ok_or_else(|| format!("release {tag} has no asset {asset_name}"))?;
+    let asset_url = asset
+        .get("browser_download_url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| format!("asset {asset_name} has no download URL"))?
+        .to_string();
+    let checksum = asset
+        .get("digest")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .map(|digest| digest.trim().to_ascii_lowercase())
+        .filter(|digest| digest.len() == 64);
+    Ok(UpdateInfo {
+        tag,
+        asset_name: asset_name.to_string(),
+        asset_url,
+        checksum,
+    })
+}
+
+fn parse_checksum_text(text: &str) -> Option<String> {
+    let first = text.split_whitespace().next()?;
+    let lower = first.to_ascii_lowercase();
+    (lower.len() == 64 && lower.chars().all(|c| c.is_ascii_hexdigit())).then_some(lower)
+}
+
+fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn run_capture(program: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .map_err(|err| format!("could not run {program}: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{program} exited with {}: {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn find_file_named(root: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().and_then(|n| n.to_str()) == Some(name) && path.is_file() {
+            return Some(path);
+        }
+        if path.is_dir() {
+            dirs.push(path);
+        }
+    }
+    dirs.into_iter().find_map(|dir| find_file_named(&dir, name))
+}
+
+/// Download, verify (SHA-256), extract and atomically replace the running binary.
+fn install_update(info: &UpdateInfo) -> Result<String, String> {
+    let tmp = std::env::temp_dir().join(format!("aspi-k-update-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)
+        .map_err(|err| format!("could not create {}: {err}", tmp.display()))?;
+    let result = (|| -> Result<String, String> {
+        let archive = tmp.join(&info.asset_name);
+        let archive_arg = archive.to_string_lossy().into_owned();
+        run_capture(
+            "curl",
+            &[
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-o",
+                &archive_arg,
+                &info.asset_url,
+            ],
+        )?;
+        let expected = match &info.checksum {
+            Some(checksum) => checksum.clone(),
+            None => {
+                let checksum_url = format!("{}.sha256", info.asset_url);
+                let text = run_capture("curl", &["-fsSL", "--max-time", "15", &checksum_url])?;
+                parse_checksum_text(&String::from_utf8_lossy(&text))
+                    .ok_or_else(|| "could not parse release checksum".to_string())?
+            }
+        };
+        let actual = sha256_file(&archive)?;
+        if actual != expected {
+            return Err(format!(
+                "checksum mismatch for {}: expected {expected}, got {actual}",
+                info.asset_name
+            ));
+        }
+        let extract = tmp.join("extract");
+        std::fs::create_dir_all(&extract)
+            .map_err(|err| format!("could not create {}: {err}", extract.display()))?;
+        let archive_arg = archive.to_string_lossy().into_owned();
+        let extract_arg = extract.to_string_lossy().into_owned();
+        run_capture("tar", &["-xJf", &archive_arg, "-C", &extract_arg])?;
+        let binary = find_file_named(&extract, "aspi-k")
+            .ok_or_else(|| "release archive has no aspi-k binary".to_string())?;
+        let current = std::env::current_exe()
+            .map_err(|err| format!("could not locate running executable: {err}"))?;
+        let staged = current.with_file_name(format!(".aspi-k-update-{}", std::process::id()));
+        let _ = std::fs::remove_file(&staged);
+        std::fs::copy(&binary, &staged)
+            .map_err(|err| format!("could not stage update at {}: {err}", staged.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                .map_err(|err| format!("could not chmod staged update: {err}"))?;
+        }
+        std::fs::rename(&staged, &current).map_err(|err| {
+            let _ = std::fs::remove_file(&staged);
+            format!("could not replace {}: {err}", current.display())
+        })?;
+        Ok(format!("Installed {} — restart aspi-k to use it", info.tag))
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
+/// Parse `tag_name` from a GitHub release JSON response.
+#[cfg(test)]
+fn latest_release_tag(json: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid release JSON: {err}"))?;
+    value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "release JSON has no tag_name".to_string())
+}
+
+fn instance_socket_path() -> std::path::PathBuf {
+    let config = aspi_k_config::default_path();
+    config
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("aspi-k.sock")
+}
+
+#[cfg(unix)]
+fn start_instance_listener() {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    let path = instance_socket_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&path);
+    match UnixListener::bind(&path) {
+        Ok(listener) => {
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut buf = [0_u8; 32];
+                    if let Ok(n) = stream.read(&mut buf)
+                        && n > 0
+                        && String::from_utf8_lossy(&buf[..n]).trim() == "toggle"
+                    {
+                        TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+        Err(err) => eprintln!("aspi-k: could not bind {}: {err}", path.display()),
+    }
+}
+
+#[cfg(not(unix))]
+fn start_instance_listener() {}
+
+#[cfg(unix)]
+fn send_instance_toggle() -> bool {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let path = instance_socket_path();
+    match UnixStream::connect(&path) {
+        Ok(mut stream) => match stream.write_all(b"toggle\n") {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("aspi-k: could not toggle running instance: {err}");
+                false
+            }
+        },
+        Err(err) => {
+            eprintln!("aspi-k: no running instance at {}: {err}", path.display());
+            false
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn send_instance_toggle() -> bool {
+    eprintln!("aspi-k: --toggle is only supported on Unix");
+    false
+}
+
+/// Arguments for plain `ssh` invocations (args/options + port + destination).
+fn ssh_base_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
+    let target = profile.ssh.as_deref()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let (destination, port) = parse_ssh_target(target);
+    let mut args = profile.args.clone();
+    if let Some(port) = port {
+        args.push("-p".to_string());
+        args.push(port);
+    }
+    args.push(destination);
+    Some(args)
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Shell expression for a remote path, preserving leading `~` expansion.
+fn remote_path_expr(path: &str) -> String {
+    let path = path.trim();
+    if path == "~" || path == "~/" {
+        return "\"$HOME\"".to_string();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return format!("~/{}", shell_quote(rest));
+    }
+    shell_quote(path)
+}
+
+/// Copy a single file to/from an SSH host over the system `ssh` binary.
+fn sftp_transfer(
+    profile: &aspi_k_config::Profile,
+    upload: bool,
+    local: &std::path::Path,
+    remote: &str,
+) -> Result<String, String> {
+    let args = ssh_base_args(profile).ok_or_else(|| "profile has no SSH target".to_string())?;
+    let remote_expr = remote_path_expr(remote);
+    if upload {
+        let remote_cmd = format!("cat > {remote_expr}");
+        let file = std::fs::File::open(local)
+            .map_err(|err| format!("could not open {}: {err}", local.display()))?;
+        let output = std::process::Command::new("ssh")
+            .args(&args)
+            .arg(remote_cmd)
+            .stdin(std::process::Stdio::from(file))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|err| format!("could not run ssh: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "ssh upload failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(format!("Uploaded {} to {remote}", local.display()))
+    } else {
+        let remote_cmd = format!("cat -- {remote_expr}");
+        if let Some(parent) = local.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+        }
+        let file = std::fs::File::create(local)
+            .map_err(|err| format!("could not create {}: {err}", local.display()))?;
+        let output = std::process::Command::new("ssh")
+            .args(&args)
+            .arg(remote_cmd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(file))
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|err| format!("could not run ssh: {err}"))?;
+        if !output.status.success() {
+            let _ = std::fs::remove_file(local);
+            return Err(format!(
+                "ssh download failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(format!("Downloaded {remote} to {}", local.display()))
+    }
+}
+
+/// Minimal Linux StatusNotifierItem tray icon (left click toggles the window).
+#[cfg(target_os = "linux")]
+fn start_tray() {
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::OwnedObjectPath;
+
+    struct TrayItem;
+
+    #[zbus::interface(name = "org.kde.StatusNotifierItem")]
+    impl TrayItem {
+        #[zbus(property)]
+        fn id(&self) -> &str {
+            "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn title(&self) -> &str {
+            "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn status(&self) -> &str {
+            "Active"
+        }
+
+        #[zbus(property)]
+        fn category(&self) -> &str {
+            "ApplicationStatus"
+        }
+
+        #[zbus(property)]
+        fn icon_name(&self) -> &str {
+            "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn item_is_menu(&self) -> bool {
+            false
+        }
+
+        #[zbus(property)]
+        fn menu(&self) -> OwnedObjectPath {
+            "/StatusNotifierItem/Menu"
+                .try_into()
+                .unwrap_or_else(|_| OwnedObjectPath::default())
+        }
+
+        fn activate(&self, _x: i32, _y: i32) {
+            TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn secondary_activate(&self, _x: i32, _y: i32) {}
+
+        fn context_menu(&self, _x: i32, _y: i32) {}
+    }
+
+    std::thread::spawn(|| {
+        let result = (|| -> Result<(), String> {
+            let connection = Connection::session().map_err(|err| err.to_string())?;
+            connection
+                .object_server()
+                .at("/StatusNotifierItem", TrayItem)
+                .map_err(|err| err.to_string())?;
+            let watcher = Proxy::new(
+                &connection,
+                "org.kde.StatusNotifierWatcher",
+                "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher",
+            )
+            .map_err(|err| err.to_string())?;
+            let service = connection
+                .unique_name()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "org.kde.StatusNotifierItem".to_string());
+            let _: () = watcher
+                .call("RegisterStatusNotifierItem", &(service.as_str(),))
+                .map_err(|err| err.to_string())?;
+            if stats_enabled() {
+                eprintln!("aspi-k: tray icon registered");
+            }
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        })();
+        if let Err(err) = result
+            && stats_enabled()
+        {
+            eprintln!("aspi-k: tray unavailable: {err}");
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_tray() {}
+
+/// Register the configured global hotkey (if any) and bridge presses to the
+/// single-instance toggle flag. The returned manager must be kept alive.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
+    use global_hotkey::GlobalHotKeyEvent;
+    use global_hotkey::hotkey::HotKey;
+    let config = aspi_k_config::load(&aspi_k_config::default_path()).ok()?;
+    let chord = config.window.hotkey?;
+    let hotkey: HotKey = match chord.parse() {
+        Ok(hotkey) => hotkey,
+        Err(err) => {
+            eprintln!("aspi-k: invalid global hotkey {chord:?}: {err}");
+            return None;
+        }
+    };
+    let manager = match global_hotkey::GlobalHotKeyManager::new() {
+        Ok(manager) => manager,
+        Err(err) => {
+            eprintln!("aspi-k: global hotkey unavailable: {err}");
+            return None;
+        }
+    };
+    if let Err(err) = manager.register(hotkey) {
+        eprintln!("aspi-k: could not register global hotkey {chord:?}: {err}");
+        return None;
+    }
+    if stats_enabled() {
+        eprintln!("aspi-k: registered global hotkey {chord:?}");
+    }
+    std::thread::spawn(move || {
+        let receiver = GlobalHotKeyEvent::receiver();
+        while let Ok(event) = receiver.recv() {
+            if event.state() == global_hotkey::HotKeyState::Pressed {
+                TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    Some(manager)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn start_global_hotkey() {}
+
+/// Human summary of a profile's command for the picker/settings lists.
+fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
+    let mut summary = if profile.is_serial() {
+        format!(
+            "serial {} @ {} baud",
+            profile.serial.as_deref().unwrap_or_default().trim(),
+            profile.baud.unwrap_or(115200)
+        )
+    } else if profile.is_ssh() {
+        format!("ssh {}", profile.ssh.as_deref().unwrap_or_default().trim())
+    } else {
+        profile
+            .shell
+            .clone()
+            .unwrap_or_else(|| "(default shell)".to_string())
+    };
+    if !profile.args.is_empty() {
+        summary.push(' ');
+        summary.push_str(&profile.args.join(" "));
+    }
+    if let Some(command) = &profile.remote_command
+        && !command.trim().is_empty()
+    {
+        summary.push_str(" · ");
+        summary.push_str(command.trim());
+    }
+    if !profile.forwards.is_empty() {
+        summary.push_str(&format!(" · {} tunnel(s)", profile.forwards.len()));
+    }
+    summary
+}
+
 // ---------------------------------------------------------------------------
 // Tab — one terminal
 // ---------------------------------------------------------------------------
@@ -113,8 +889,17 @@ struct Pane {
     snapshot: Arc<Snapshot>,
     layout: LayoutWatcher,
     cache: ShapedCache,
+    rows: RowCache,
     exit: Option<Exit>,
     shell: String,
+    /// Visual bell indicator until the tab is focused.
+    bell: bool,
+    /// SSH destination for panes spawned with an SSH profile.
+    ssh_target: Option<String>,
+    /// Open serial port for serial profiles (no pty).
+    serial: Option<serial2::SerialPort>,
+    serial_device: Option<String>,
+    serial_baud: Option<u32>,
     /// Title shown in the tab strip: the application's OSC 0/2 title when set,
     /// otherwise the shell's name.
     display_title: String,
@@ -124,6 +909,29 @@ struct Pane {
     profile: Option<String>,
     /// Working directory requested at spawn (profile cwd or restored cwd).
     spawn_cwd: Option<std::path::PathBuf>,
+}
+
+fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            match port.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    eprintln!("aspi-k: serial read failed: {err}");
+                    break;
+                }
+            }
+        }
+    });
+    rx
 }
 
 impl Pane {
@@ -138,22 +946,110 @@ impl Pane {
         cwd: Option<&std::path::Path>,
     ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
-        let shell = profile
+        if let Some(device) = profile
+            .serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|device| !device.is_empty())
+            .map(str::to_string)
+        {
+            let baud = profile.baud.unwrap_or(115200);
+            let (serial, rx) = match serial2::SerialPort::open(&device, baud) {
+                Ok(port) => match port.try_clone() {
+                    Ok(reader) => (Some(port), spawn_serial_reader(reader)),
+                    Err(err) => {
+                        eprintln!("aspi-k: could not clone serial reader for {device}: {err}");
+                        let (_tx, rx) = std::sync::mpsc::channel();
+                        (Some(port), rx)
+                    }
+                },
+                Err(err) => {
+                    eprintln!("aspi-k: could not open serial {device} at {baud} baud: {err}");
+                    let (_tx, rx) = std::sync::mpsc::channel();
+                    (None, rx)
+                }
+            };
+            let term = Terminal::new(COLS, ROWS, config.scrollback);
+            let snapshot = Arc::new(term.snapshot(palette));
+            let display_title = display_title(&device);
+            return Self {
+                pty: None,
+                serial,
+                rx,
+                term,
+                snapshot,
+                layout: LayoutWatcher::new(),
+                cache: ShapedCache::new(),
+                rows: RowCache::new(),
+                exit: None,
+                shell: format!("serial {device}"),
+                bell: false,
+                ssh_target: None,
+                serial_device: Some(device),
+                serial_baud: Some(baud),
+                display_title,
+                cursor_on: true,
+                last_blink: Instant::now(),
+                profile: profile_name.map(str::to_string),
+                spawn_cwd: None,
+            };
+        }
+        let local_shell = profile
             .shell
             .as_ref()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(default_shell);
-        let shell_name = shell.display().to_string();
+        let shell_name = local_shell.display().to_string();
+        let ssh_target = profile
+            .ssh
+            .as_deref()
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+            .map(str::to_string);
 
-        let mut pty_config = PtyConfig::new(shell_name.clone());
-        for arg in &profile.args {
+        let (program, args, initial_title) = if let Some(target) = &ssh_target {
+            let (destination, port) = parse_ssh_target(target);
+            let mut args = profile.args.clone();
+            if let Some(port) = port {
+                args.push("-p".to_string());
+                args.push(port);
+            }
+            args.push(destination);
+            if let Some(command) = profile
+                .remote_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|cmd| !cmd.is_empty())
+            {
+                args.push(command.to_string());
+            }
+            ("ssh".to_string(), args, target.clone())
+        } else {
+            (
+                shell_name.clone(),
+                profile.args.clone(),
+                shell_name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&shell_name)
+                    .to_string(),
+            )
+        };
+
+        let mut pty_config = PtyConfig::new(program.clone());
+        for arg in &args {
             pty_config = pty_config.with_arg(arg.clone());
         }
-        // A restored cwd wins over the profile's, but only if it still exists.
-        let spawn_cwd = cwd
-            .filter(|path| path.is_dir())
-            .map(std::path::Path::to_path_buf)
-            .or_else(|| profile.resolved_cwd());
+        // A restored cwd wins over the profile's for local shells, if it exists.
+        // SSH profiles keep only their configured local working directory; a
+        // remote OSC 7 cwd is not a valid path on this machine.
+        let spawn_cwd = if ssh_target.is_some() {
+            profile.resolved_cwd()
+        } else {
+            cwd.filter(|path| path.is_dir())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| profile.resolved_cwd())
+        };
         if let Some(cwd) = &spawn_cwd {
             pty_config = pty_config.with_cwd(cwd.clone());
         }
@@ -171,7 +1067,7 @@ impl Pane {
                 }
             },
             Err(err) => {
-                eprintln!("aspi-k: could not spawn {shell_name}: {err:#}");
+                eprintln!("aspi-k: could not spawn {program}: {err:#}");
                 let (_tx, rx) = std::sync::mpsc::channel();
                 (None, rx)
             }
@@ -180,7 +1076,7 @@ impl Pane {
         let term = Terminal::new(COLS, ROWS, config.scrollback);
         let snapshot = Arc::new(term.snapshot(palette));
 
-        let display_title = display_title(shell_name.rsplit('/').next().unwrap_or(&shell_name));
+        let display_title = display_title(&initial_title);
 
         Self {
             pty,
@@ -189,8 +1085,14 @@ impl Pane {
             snapshot,
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
+            rows: RowCache::new(),
             exit: None,
             shell: shell_name,
+            bell: false,
+            ssh_target,
+            serial: None,
+            serial_device: None,
+            serial_baud: None,
             display_title,
             cursor_on: true,
             last_blink: Instant::now(),
@@ -245,15 +1147,19 @@ impl Pane {
         self.display_title.clone()
     }
 
-    /// Re-read the title the application set (OSC 0/2). Returns true if it changed.
-    fn sync_title(&mut self) -> bool {
-        let next = display_title(&self.term.title().unwrap_or_else(|| {
+    fn default_title(&self) -> String {
+        self.ssh_target.clone().unwrap_or_else(|| {
             self.shell
                 .rsplit('/')
                 .next()
                 .unwrap_or(&self.shell)
                 .to_string()
-        }));
+        })
+    }
+
+    /// Re-read the title the application set (OSC 0/2). Returns true if it changed.
+    fn sync_title(&mut self) -> bool {
+        let next = display_title(&self.term.title().unwrap_or_else(|| self.default_title()));
         if next == self.display_title {
             return false;
         }
@@ -288,6 +1194,7 @@ impl Pane {
                         self.exit = self.pty.as_mut().and_then(|p| p.try_wait().ok().flatten());
                     }
                     self.pty = None;
+                    self.serial = None;
                     if got_data {
                         self.refresh(palette);
                     }
@@ -342,6 +1249,10 @@ impl Pane {
     }
 
     fn blink(&mut self) -> bool {
+        if !self.term.cursor_visible() || self.term.cursor_shape() == aspi_k_vt::CursorShape::Hidden
+        {
+            return false;
+        }
         if self.last_blink.elapsed() >= Duration::from_millis(530) {
             self.last_blink = Instant::now();
             self.cursor_on = !self.cursor_on;
@@ -351,7 +1262,22 @@ impl Pane {
     }
 
     fn refresh(&mut self, palette: &Palette) {
+        let damage = self.term.take_damage();
+        if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
+            self.term.update_snapshot(palette, snapshot, &damage);
+        } else {
+            let mut snapshot = (*self.snapshot).clone();
+            self.term.update_snapshot(palette, &mut snapshot, &damage);
+            self.snapshot = Arc::new(snapshot);
+        }
+        self.rows.invalidate(&damage);
+    }
+
+    /// Force a complete snapshot + row-cache rebuild (palette/theme change).
+    fn refresh_full(&mut self, palette: &Palette) {
+        let _ = self.term.take_damage();
         self.snapshot = Arc::new(self.term.snapshot(palette));
+        self.rows.clear();
     }
 
     fn cell_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<(usize, usize)> {
@@ -381,17 +1307,19 @@ impl Pane {
         if stats_enabled() {
             eprintln!("aspi-k mouse: {seq:?}");
         }
-        if let Some(pty) = self.pty.as_mut() {
-            let _ = pty.write(seq.as_bytes());
-        }
+        self.write(seq.as_bytes());
         true
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        if let Some(pty) = self.pty.as_mut()
-            && let Err(err) = pty.write(bytes)
+        if let Some(pty) = self.pty.as_mut() {
+            if let Err(err) = pty.write(bytes) {
+                eprintln!("aspi-k: write to pty failed: {err}");
+            }
+        } else if let Some(serial) = self.serial.as_ref()
+            && let Err(err) = serial.write_all(bytes)
         {
-            eprintln!("aspi-k: write to pty failed: {err}");
+            eprintln!("aspi-k: write to serial failed: {err}");
         }
     }
 
@@ -405,21 +1333,241 @@ impl Pane {
     }
 }
 
-/// State of the incremental search box.
+/// Destructive actions awaiting confirmation.
+#[derive(Debug, Clone)]
+enum ConfirmAction {
+    ResetConfig,
+    OverwriteLayout(String),
+}
+
+#[derive(Debug, Clone)]
+struct ConfirmPrompt {
+    action: ConfirmAction,
+    message: String,
+}
+
+/// Export/import configuration prompt mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigIoKind {
+    Export,
+    Import,
+    LayoutsExport,
+    LayoutsImport,
+    ProfilesExport,
+    ProfilesImport,
+}
+
+#[derive(Debug, Clone)]
+struct ConfigIoPrompt {
+    kind: ConfigIoKind,
+    value: String,
+    error: Option<String>,
+}
+
+/// Monospace font family picker state.
+#[derive(Debug, Clone)]
+struct FontPickerState {
+    names: Vec<String>,
+    selected: usize,
+}
+
 /// Command palette state: query text and highlighted row.
 struct PaletteState {
     query: String,
     selected: usize,
 }
 
+/// Which page of the settings panel is visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsPage {
+    General,
+    Profiles,
+    Appearance,
+    Layouts,
+    Keys,
+}
+
+/// Which form the modal editor is currently editing.
+#[derive(Debug, Clone)]
+enum FormKind {
+    Profile { original: Option<String> },
+    Font,
+    Theme,
+    Transfer { profile: String, upload: bool },
+    Hotkey,
+}
+
+#[derive(Debug, Clone)]
+struct FormField {
+    label: &'static str,
+    value: String,
+}
+
+/// A simple keyboard-driven multi-field editor opened from the settings panel.
+#[derive(Debug, Clone)]
+struct ConfigForm {
+    kind: FormKind,
+    title: String,
+    fields: Vec<FormField>,
+    active: usize,
+    error: Option<String>,
+}
+
+/// Parse comma-separated `KEY=VALUE` entries into the profile env map.
+fn parse_forward_specs(raw: &str) -> Result<Vec<String>, String> {
+    let mut specs = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let kind = part.chars().next().unwrap_or_default().to_ascii_uppercase();
+        if !matches!(kind, 'L' | 'R' | 'D') {
+            return Err(format!("forward {part:?} must start with L, R or D"));
+        }
+        let rest = part[1..].trim_start_matches([' ', ':']).trim();
+        if rest.is_empty() {
+            return Err(format!("forward {part:?} is missing its target"));
+        }
+        specs.push(format!("{kind} {rest}"));
+    }
+    Ok(specs)
+}
+
+/// Build the argument list for `ssh -N` port forwards from an SSH profile.
+fn ssh_tunnel_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
+    let target = profile.ssh.as_deref()?.trim();
+    if target.is_empty() || profile.forwards.is_empty() {
+        return None;
+    }
+    let (destination, port) = parse_ssh_target(target);
+    let mut args = profile.args.clone();
+    args.push("-N".to_string());
+    if let Some(port) = port {
+        args.push("-p".to_string());
+        args.push(port);
+    }
+    let mut forwards = 0_usize;
+    for spec in &profile.forwards {
+        let spec = spec.trim();
+        let kind = spec.chars().next().unwrap_or_default().to_ascii_uppercase();
+        if !matches!(kind, 'L' | 'R' | 'D') {
+            continue;
+        }
+        let rest = spec[1..].trim_start_matches([' ', ':']).trim();
+        if rest.is_empty() {
+            continue;
+        }
+        args.push(format!("-{kind}"));
+        args.push(rest.to_string());
+        forwards += 1;
+    }
+    if forwards == 0 {
+        return None;
+    }
+    args.push(destination);
+    Some(args)
+}
+
+fn parse_env_list(raw: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut env = std::collections::BTreeMap::new();
+    for item in raw.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("env entry {item:?} is not KEY=VALUE"));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(format!("env entry {item:?} has an empty key"));
+        }
+        env.insert(key.to_string(), value.trim().to_string());
+    }
+    Ok(env)
+}
+
+/// Parse a comma/whitespace-separated list of 16 ANSI hex colours.
+fn parse_ansi_list(raw: &str) -> Result<Option<Vec<String>>, String> {
+    let values: Vec<String> = raw
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .collect();
+    if values.is_empty() {
+        return Ok(None);
+    }
+    if values.len() != 16 {
+        return Err(format!("ANSI colours: expected 16, got {}", values.len()));
+    }
+    Ok(Some(values))
+}
+
+fn format_env(env: &std::collections::BTreeMap<String, String>) -> String {
+    env.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// One command palette entry.
 #[derive(Clone)]
 enum Command {
     NewWindow,
+    ReopenTab,
+    RenameTab,
+    ChooseFont,
+    DuplicateTab,
+    TogglePaneMaximize,
+    SwapPaneNext,
+    SwapPanePrev,
+    GrowPane,
+    ShrinkPane,
+    RotateSplit,
+    ClearScrollback,
+    SelectAll,
+    ResetTerminal,
+    CopyScreen,
+    ClearSelection,
+    OpenSettingsPage(SettingsPage),
+    CopyLastCmd,
+    CopyLastOutput,
+    ScrollToLastCommandOutput,
     SaveProfile,
     SaveLayout,
     LoadLayout(String),
     DefaultLayout(Option<String>),
+    RenameLayout(String),
+    DeleteLayout(String),
+    ReloadConfig,
+    OpenConfigFile,
+    ExportConfig,
+    ImportConfig,
+    ExportLayouts,
+    ImportLayouts,
+    ExportProfiles,
+    ImportProfiles,
+    ResetConfig,
+    OpenConfigFolder,
+    CopyConfigPath,
+    OpenLayoutsFolder,
+    CopyLayoutsPath,
+    OpenSessionFolder,
+    CopySessionPath,
+    CopyCurrentLine,
+    InstallShellIntegration,
+    StartTunnels(String),
+    StopTunnels,
+    CheckUpdates,
+    InstallUpdate,
+    SftpDownload,
+    SftpUpload,
+    SetHotkey,
+    WindowMinimize,
+    WindowZoom,
+    WindowFullscreen,
     Tab(usize),
     Profile(Option<String>),
     Split(split::Direction),
@@ -445,6 +1593,10 @@ struct SearchState {
     query: String,
     matches: Vec<SearchMatch>,
     current: usize,
+    case_sensitive: bool,
+    whole_word: bool,
+    regex: bool,
+    history_pos: Option<usize>,
 }
 
 /// A tab: a tree of panes, one of which has focus.
@@ -452,6 +1604,10 @@ struct Tab {
     panes: std::collections::BTreeMap<usize, Pane>,
     tree: split::SplitTree,
     focused: usize,
+    /// When set, only this pane is rendered (pane maximize/zoom).
+    maximized: Option<usize>,
+    /// User-chosen tab title; overrides the focused pane's OSC/shell title.
+    custom_title: Option<String>,
 }
 
 impl Tab {
@@ -460,26 +1616,43 @@ impl Tab {
     }
 
     fn new_with_profile(palette: &Palette, config: &Config, profile: Option<&str>) -> Self {
+        Self::new_with_profile_at(palette, config, profile, None)
+    }
+
+    fn new_with_profile_at(
+        palette: &Palette,
+        config: &Config,
+        profile: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Self {
         let mut panes = std::collections::BTreeMap::new();
-        panes.insert(0, Pane::spawn(palette, config, profile));
+        panes.insert(0, Pane::spawn_at(palette, config, profile, cwd));
         Self {
             panes,
             tree: split::SplitTree::new(),
             focused: 0,
+            maximized: None,
+            custom_title: None,
         }
     }
 
     /// Rebuild a tab from a saved session node; pane ids are assigned in order.
     fn from_session(palette: &Palette, config: &Config, node: &session::SessionNode) -> Self {
+        let (custom_title, content) = match node {
+            session::SessionNode::Titled { title, node } => (Some(title.clone()), node.as_ref()),
+            other => (None, other),
+        };
         let mut panes = std::collections::BTreeMap::new();
         let mut next_id = 0;
-        let root = Self::build_session_node(node, palette, config, &mut panes, &mut next_id);
+        let root = Self::build_session_node(content, palette, config, &mut panes, &mut next_id);
         let tree = split::SplitTree::from_root(root);
         let focused = tree.leaves().first().copied().unwrap_or(0);
         Self {
             panes,
             tree,
             focused,
+            maximized: None,
+            custom_title,
         }
     }
 
@@ -491,6 +1664,9 @@ impl Tab {
         next_id: &mut usize,
     ) -> split::Node {
         match node {
+            session::SessionNode::Titled { node, .. } => {
+                Self::build_session_node(node, palette, config, panes, next_id)
+            }
             session::SessionNode::Leaf { profile, cwd } => {
                 let id = *next_id;
                 *next_id += 1;
@@ -521,9 +1697,16 @@ impl Tab {
         }
     }
 
-    /// This tab as a session node, with each pane's live cwd.
+    /// This tab as a session node, with each pane's live cwd and optional title.
     fn session_node(&self) -> session::SessionNode {
-        Self::node_to_session(self.tree.root(), &self.panes)
+        let content = Self::node_to_session(self.tree.root(), &self.panes);
+        match &self.custom_title {
+            Some(title) => session::SessionNode::Titled {
+                title: title.clone(),
+                node: Box::new(content),
+            },
+            None => content,
+        }
     }
 
     fn node_to_session(
@@ -574,7 +1757,9 @@ impl Tab {
     }
 
     fn title(&self) -> String {
-        self.focused().title()
+        self.custom_title
+            .clone()
+            .unwrap_or_else(|| self.focused().title())
     }
 
     /// Split the focused pane. Returns the new pane id.
@@ -585,15 +1770,29 @@ impl Tab {
         direction: split::Direction,
     ) -> Option<usize> {
         let new_id = self.tree.split(self.focused, direction)?;
+        // New panes inherit the focused pane's profile, so splitting an SSH
+        // session opens another session for the same target (not a local shell).
+        let profile = self.focused().profile.clone();
         self.panes
-            .insert(new_id, Pane::spawn(palette, config, None));
+            .insert(new_id, Pane::spawn(palette, config, profile.as_deref()));
         self.focused = new_id;
+        self.maximized = None;
         Some(new_id)
     }
 
     fn focus(&mut self, id: usize) {
-        if self.panes.contains_key(&id) {
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.bell = false;
+            if self.focused != id {
+                self.maximized = None;
+            }
             self.focused = id;
+        }
+    }
+
+    fn toggle_maximize(&mut self) {
+        if self.maximized.take().is_none() && self.tree.len() > 1 {
+            self.maximized = Some(self.focused);
         }
     }
 
@@ -604,6 +1803,9 @@ impl Tab {
         }
         let closing = self.focused;
         let next = self.tree.neighbour(closing, true).unwrap_or(0);
+        if self.maximized == Some(closing) {
+            self.maximized = None;
+        }
         self.tree.remove(closing);
         self.panes.remove(&closing);
         self.focused = next;
@@ -639,10 +1841,48 @@ struct TerminalApp {
     zoom: f32,
     /// Open pane context menu: (pane id, selected item, screen x, screen y).
     menu: Option<(usize, usize, f32, f32)>,
+    /// Open tab context menu: (tab index, selected item, screen x, screen y).
+    tab_menu: Option<(usize, usize, f32, f32)>,
     settings_open: bool,
+    settings_page: SettingsPage,
+    /// Last config load/save/validation error, shown in the settings panel.
+    config_error: Option<String>,
+    /// Informational status (update check, tunnel manager) shown in settings.
+    notice: Option<String>,
+    /// Background update job result channel.
+    update_rx: Option<std::sync::mpsc::Receiver<UpdateOutcome>>,
+    /// Latest release info found by the update check, ready to install.
+    pending_update: Option<UpdateInfo>,
+    /// Background remote transfer result channel.
+    transfer_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Background SSH port-forward processes owned by this window.
+    tunnels: Vec<TunnelProcess>,
+    /// Modal multi-field editor (profile, font, theme) when open.
+    form: Option<ConfigForm>,
+    /// Action currently waiting for a key chord to rebind.
+    key_capture: Option<String>,
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
+    /// Path of this window's session file (primary uses `session`; secondary
+    /// windows use `windows/window-N`).
+    session_path: std::path::PathBuf,
+    /// True for the primary window (it also restores `default_layout`/`session`
+    /// and exits the app when its last tab/window closes).
+    persist_session: bool,
+    /// Last applied platform window background mode (0 opaque, 1 transparent, 2 blurred).
+    window_bg_mode: u8,
+    /// Latest observed window geometry, persisted with the session.
+    window_geometry: Option<session::WindowGeometry>,
+    /// Geometry last written to disk, so saves skip unchanged geometry.
+    last_geometry: Option<session::WindowGeometry>,
+    /// Timestamp of the last user input, so the poll loop stays on the fast
+    /// cadence briefly after typing.
+    last_input: Instant,
+    /// Recently closed tabs (session trees) for Reopen closed tab.
+    closed_tabs: Vec<session::SessionNode>,
+    /// Recent Find queries (oldest first, capped).
+    search_history: Vec<String>,
     /// Resolved keymap: action name -> chord, from config defaults + [keys].
     keys: std::collections::BTreeMap<String, String>,
     /// Left button is dragging the scrollbar thumb/track.
@@ -655,8 +1895,20 @@ struct TerminalApp {
     layout_prompt: Option<String>,
     /// Profile-name prompt while saving the focused pane's shell/cwd.
     profile_prompt: Option<String>,
+    /// Rename-tab prompt: target tab index + title text.
+    rename_tab_prompt: Option<(usize, String)>,
+    /// Rename-layout prompt: (old name, edited name).
+    rename_layout_prompt: Option<(String, String)>,
+    /// Export/import config path prompt.
+    config_io_prompt: Option<ConfigIoPrompt>,
+    /// Destructive-action confirmation dialog.
+    confirm: Option<ConfirmPrompt>,
+    /// Monospace font family picker overlay.
+    font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
     divider_drag: Option<DividerDrag>,
+    /// Window focus in/out subscriptions for DEC mode 1004 reporting.
+    focus_subs: Vec<Subscription>,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -694,48 +1946,99 @@ fn chord_matches(chord: &str, keystroke: &gpui::Keystroke) -> bool {
         && platform == keystroke.modifiers.platform
 }
 
-/// Open a URI with the platform handler, detached.
-fn open_uri(uri: &str) {
-    if stats_enabled() {
-        eprintln!("aspi-k: open hyperlink {uri}");
-    }
+/// Open a path/URI with the platform handler, detached.
+fn open_external(target: &str) {
     #[cfg(target_os = "macos")]
     let program = "open";
     #[cfg(not(target_os = "macos"))]
     let program = "xdg-open";
     if let Err(err) = std::process::Command::new(program)
-        .arg(uri)
+        .arg(target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
     {
-        eprintln!("aspi-k: could not open {uri}: {err}");
+        eprintln!("aspi-k: could not open {target}: {err}");
     }
+}
+
+/// Open a URI with the platform handler, detached.
+fn open_uri(uri: &str) {
+    if stats_enabled() {
+        eprintln!("aspi-k: open hyperlink {uri}");
+    }
+    open_external(uri);
+}
+
+/// Convert `0xRRGGBB` + alpha into GPUI `Hsla`.
+fn bg_hsla(color: u32, alpha: f32) -> gpui::Hsla {
+    let mut color: gpui::Hsla = gpui::rgb(color).into();
+    color.a *= alpha.clamp(0.0, 1.0);
+    color
+}
+
+/// Convert saved geometry into GPUI `WindowBounds`. Returns `None` if nothing was
+/// saved so callers can fall back to a centered default.
+fn saved_window_bounds(geometry: Option<&session::WindowGeometry>) -> Option<WindowBounds> {
+    let geometry = geometry?;
+    let bounds = Bounds {
+        origin: gpui::point(px(geometry.x), px(geometry.y)),
+        size: size(px(geometry.width), px(geometry.height)),
+    };
+    Some(if geometry.maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    })
 }
 
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
+/// Items in the tab context menu, in order.
+const TAB_MENU_ITEMS: [&str; 4] = ["Rename Tab…", "Duplicate Tab", "New Tab", "Close Tab"];
 
-/// Save the session roughly every this many poll ticks (a couple of seconds).
-const SESSION_EVERY: u64 = 40;
+/// How a window should be initialised/session-managed.
+enum WindowMode {
+    /// The primary window: restores `default_layout` or `session` and owns it.
+    Primary,
+    /// A fresh secondary window with its own per-window session file.
+    NewWindow,
+    /// A secondary window restored from a saved per-window session file.
+    Restored {
+        path: std::path::PathBuf,
+        tabs: Vec<session::SessionNode>,
+    },
+}
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, true)
+        Self::build(cx, WindowMode::Primary)
     }
 
-    /// A fresh window: same config, no session restore.
+    /// A fresh window: same config, no session restore or session ownership.
     fn new_window(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, false)
+        Self::build(cx, WindowMode::NewWindow)
+    }
+
+    /// A secondary window restored from a saved per-window session file.
+    fn restored_window(
+        cx: &mut Context<Self>,
+        path: std::path::PathBuf,
+        tabs: Vec<session::SessionNode>,
+    ) -> Self {
+        Self::build(cx, WindowMode::Restored { path, tabs })
     }
 
     /// Open another window with its own tabs, sharing config on disk.
     fn open_new_window(&mut self, cx: &mut Context<Self>) {
-        let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
+        let primary_geometry = session::load_with_bounds(&session::default_path()).1;
+        let primary_bounds = saved_window_bounds(primary_geometry.as_ref()).unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(900.0), px(560.0)), cx))
+        });
         let opening = cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(primary_bounds),
                 window_background: WindowBackgroundAppearance::Opaque,
                 window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
@@ -758,13 +2061,13 @@ impl TerminalApp {
         }
     }
 
-    fn build(cx: &mut Context<Self>, restore_session: bool) -> Self {
+    fn build(cx: &mut Context<Self>, mode: WindowMode) -> Self {
         let config_path = aspi_k_config::default_path();
-        let config = match aspi_k_config::load(&config_path) {
-            Ok(config) => config,
+        let (config, config_error) = match aspi_k_config::load(&config_path) {
+            Ok(config) => (config, None),
             Err(err) => {
                 eprintln!("aspi-k: config error, using defaults: {err}");
-                Config::default()
+                (Config::default(), Some(format!("Config error: {err}")))
             }
         };
         let palette = aspi_k_config::resolve_theme(&config).unwrap_or_else(|err| {
@@ -772,9 +2075,12 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let mut restored: Vec<session::SessionNode> = Vec::new();
-        let mut restored_from = "last session";
-        if restore_session {
+        let (session_path, persist_session, mut restored, mut restored_from) = match mode {
+            WindowMode::Primary => (session::default_path(), true, Vec::new(), "last session"),
+            WindowMode::NewWindow => (session::next_window_path(), false, Vec::new(), "new window"),
+            WindowMode::Restored { path, tabs } => (path, false, tabs, "window session"),
+        };
+        if persist_session {
             if let Some(name) = config.default_layout.clone()
                 && let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
                     .into_iter()
@@ -784,7 +2090,7 @@ impl TerminalApp {
                 restored_from = "default layout";
             }
             if restored.is_empty() {
-                restored = session::load(&session::default_path());
+                restored = session::load_with_bounds(&session::default_path()).0;
             }
         }
         let tabs: Vec<Tab> = if restored.is_empty() {
@@ -818,16 +2124,40 @@ impl TerminalApp {
             search: None,
             zoom: 1.0,
             menu: None,
+            tab_menu: None,
             settings_open: false,
+            settings_page: SettingsPage::General,
+            config_error,
+            notice: None,
+            update_rx: None,
+            pending_update: None,
+            transfer_rx: None,
+            tunnels: Vec::new(),
+            form: None,
+            key_capture: None,
             commands: None,
             last_session: None,
+            session_path,
+            persist_session,
+            window_bg_mode: 0,
+            window_geometry: None,
+            last_geometry: None,
+            last_input: Instant::now(),
+            closed_tabs: Vec::new(),
+            search_history: Vec::new(),
             keys,
             scrollbar_drag: false,
             tab_drag: None,
             tab_dragged: false,
             layout_prompt: None,
             profile_prompt: None,
+            rename_tab_prompt: None,
+            rename_layout_prompt: None,
+            config_io_prompt: None,
+            confirm: None,
+            font_picker: None,
             divider_drag: None,
+            focus_subs: Vec::new(),
         };
 
         Self::spawn_poll_task(cx);
@@ -840,15 +2170,20 @@ impl TerminalApp {
         session::encode(&nodes)
     }
 
-    /// Persist the session immediately (window close, poll task).
+    /// Persist this window's session immediately (window close, poll task).
     fn save_session(&mut self) {
         let text = self.session_text();
-        if self.last_session.as_deref() == Some(text.as_str()) {
+        if self.last_session.as_deref() == Some(text.as_str())
+            && self.last_geometry == self.window_geometry
+        {
             return;
         }
         let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
-        match session::save(&session::default_path(), &nodes) {
-            Ok(()) => self.last_session = Some(text),
+        match session::save_with_bounds(&self.session_path, &nodes, self.window_geometry.as_ref()) {
+            Ok(()) => {
+                self.last_session = Some(text);
+                self.last_geometry = self.window_geometry;
+            }
             Err(err) => eprintln!("aspi-k: could not save session: {err}"),
         }
     }
@@ -874,24 +2209,78 @@ impl TerminalApp {
     fn spawn_poll_task(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
+            let mut interval = POLL_ACTIVE_INTERVAL;
+            let mut last_activity = Instant::now();
+            let mut last_session_save = Instant::now();
             loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                cx.background_executor().timer(interval).await;
                 ticks += 1;
+                let save_session = last_session_save.elapsed() >= SESSION_INTERVAL;
+                if save_session {
+                    last_session_save = Instant::now();
+                }
 
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
-                    let mut changed = false;
+                    let mut changed = app.poll_updates() || app.poll_transfer();
+                    app.tunnels
+                        .retain_mut(|tunnel| !matches!(tunnel.child.try_wait(), Ok(Some(_))));
+                    if TOGGLE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        let handles: Vec<_> = cx
+                            .windows()
+                            .into_iter()
+                            .filter_map(|handle| handle.downcast::<TerminalApp>())
+                            .collect();
+                        if let Some(handle) = handles.first().copied() {
+                            let _ = handle.update(cx, |_app, window, _cx| {
+                                if window.is_window_active() {
+                                    window.minimize_window();
+                                } else {
+                                    window.activate_window();
+                                }
+                            });
+                        }
+                    }
                     let mut any_alive = false;
+                    let mut pty_activity = false;
                     for tab in &mut app.tabs {
                         for pane in tab.panes.values_mut() {
                             let (alive, dirty) = pane.drain(&palette);
                             any_alive |= alive;
+                            pty_activity |= dirty;
                             changed |= dirty;
+                            if pane.term.take_bells() > 0 {
+                                pane.bell = true;
+                                changed = true;
+                            }
                         }
                     }
                     for tab in &mut app.tabs {
                         for pane in tab.panes.values_mut() {
                             changed |= pane.sync_grid(&palette);
+                        }
+                    }
+                    let clipboard_read = app.config.clipboard_read;
+                    for tab in &mut app.tabs {
+                        for pane in tab.panes.values_mut() {
+                            for text in pane.term.take_clipboard_stores() {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            }
+                            if pane.term.clipboard_loads_pending() {
+                                let clipboard = if clipboard_read {
+                                    Some(
+                                        cx.read_from_clipboard()
+                                            .and_then(|item| item.text())
+                                            .unwrap_or_default(),
+                                    )
+                                } else {
+                                    None
+                                };
+                                let replies = pane.term.take_clipboard_loads(clipboard.as_deref());
+                                for reply in replies {
+                                    pane.write(reply.as_bytes());
+                                }
+                            }
                         }
                     }
                     let active = app.active;
@@ -902,18 +2291,28 @@ impl TerminalApp {
                         }
                     }
                     changed |= app.reload_config_if_changed(cx);
-                    if ticks.is_multiple_of(SESSION_EVERY) {
+                    if save_session {
                         app.save_session();
                     }
                     if changed {
                         cx.notify();
                     }
-                    any_alive
+                    let recent_input = app.last_input.elapsed() < Duration::from_millis(300);
+                    (any_alive, pty_activity || recent_input)
                 });
 
                 match outcome {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok((true, activity)) => {
+                        if activity {
+                            last_activity = Instant::now();
+                        }
+                        interval = if last_activity.elapsed() < POLL_BACKOFF_AFTER {
+                            POLL_ACTIVE_INTERVAL
+                        } else {
+                            POLL_IDLE_INTERVAL
+                        };
+                    }
+                    Ok((false, _)) => {
                         if stats_enabled() {
                             eprintln!("aspi-k: every session ended after {ticks} ticks");
                         }
@@ -931,6 +2330,249 @@ impl TerminalApp {
         .detach();
     }
 
+    /// Apply an already-parsed config (shared by hot reload and manual reload).
+    fn apply_config(&mut self, config: Config, cx: &mut Context<Self>) {
+        let palette = match aspi_k_config::resolve_theme(&config) {
+            Ok(palette) => palette,
+            Err(err) => {
+                eprintln!("aspi-k: theme error, keeping the current palette: {err}");
+                self.palette
+            }
+        };
+        self.palette = palette;
+        self.config = config;
+        self.config_error = None;
+        self.keys = aspi_k_config::resolve_keys(&self.config);
+        let palette = self.palette;
+        for tab in &mut self.tabs {
+            for pane in tab.panes.values_mut() {
+                pane.refresh_full(&palette);
+            }
+        }
+        if stats_enabled() {
+            eprintln!("aspi-k: config reloaded");
+        }
+        cx.notify();
+    }
+
+    fn open_config_io_prompt(&mut self, kind: ConfigIoKind, cx: &mut Context<Self>) {
+        self.config_io_prompt = Some(ConfigIoPrompt {
+            kind,
+            value: String::new(),
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn confirm_accept(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.confirm.take() else {
+            return;
+        };
+        match prompt.action {
+            ConfirmAction::ResetConfig => {
+                self.apply_config(Config::default(), cx);
+                self.persist_config();
+                if stats_enabled() {
+                    eprintln!("aspi-k config: reset to defaults");
+                }
+            }
+            ConfirmAction::OverwriteLayout(name) => {
+                self.save_layout_named(&name, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn submit_config_io_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(mut prompt) = self.config_io_prompt.take() else {
+            return;
+        };
+        let raw = prompt.value.trim().to_string();
+        if raw.is_empty() {
+            prompt.error = Some("Path cannot be empty".to_string());
+            self.config_io_prompt = Some(prompt);
+            cx.notify();
+            return;
+        }
+        let path = std::path::PathBuf::from(expand_tilde(&raw));
+        match prompt.kind {
+            ConfigIoKind::Export => match aspi_k_config::save(&path, &self.config) {
+                Ok(()) => {
+                    if stats_enabled() {
+                        eprintln!("aspi-k config: exported to {}", path.display());
+                    }
+                    cx.notify();
+                }
+                Err(err) => {
+                    prompt.error = Some(err);
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                }
+            },
+            ConfigIoKind::Import => {
+                if !path.is_file() {
+                    prompt.error = Some(format!("file not found: {raw}"));
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match aspi_k_config::load(&path) {
+                    Ok(config) => {
+                        if let Err(err) = aspi_k_config::resolve_theme(&config) {
+                            prompt.error = Some(format!("theme: {err}"));
+                            self.config_io_prompt = Some(prompt);
+                            cx.notify();
+                            return;
+                        }
+                        self.apply_config(config, cx);
+                        self.persist_config();
+                        if stats_enabled() {
+                            eprintln!("aspi-k config: imported from {}", path.display());
+                        }
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+            ConfigIoKind::LayoutsExport => {
+                let layouts = session::load_layouts(&session::layouts_path());
+                if layouts.is_empty() {
+                    prompt.error = Some("no saved layouts to export".to_string());
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match session::save_layouts(&path, &layouts) {
+                    Ok(()) => {
+                        if stats_enabled() {
+                            eprintln!(
+                                "aspi-k layouts: exported {} to {}",
+                                layouts.len(),
+                                path.display()
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+            ConfigIoKind::LayoutsImport => {
+                if !path.is_file() {
+                    prompt.error = Some(format!("file not found: {raw}"));
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                let imported = session::load_layouts(&path);
+                if imported.is_empty() {
+                    prompt.error = Some("no layouts found in file".to_string());
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                let target = session::layouts_path();
+                let existing = session::load_layouts(&target);
+                let merged = session::merge_layouts(&existing, &imported);
+                match session::save_layouts(&target, &merged) {
+                    Ok(()) => {
+                        if stats_enabled() {
+                            eprintln!(
+                                "aspi-k layouts: imported {} from {}",
+                                imported.len(),
+                                path.display()
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+            ConfigIoKind::ProfilesExport => {
+                if self.config.profiles.is_empty() {
+                    prompt.error = Some("no profiles to export".to_string());
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match aspi_k_config::export_profiles(&path, &self.config.profiles) {
+                    Ok(()) => {
+                        if stats_enabled() {
+                            eprintln!(
+                                "aspi-k profiles: exported {} to {}",
+                                self.config.profiles.len(),
+                                path.display()
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+            ConfigIoKind::ProfilesImport => {
+                if !path.is_file() {
+                    prompt.error = Some(format!("file not found: {raw}"));
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match aspi_k_config::import_profiles(&path) {
+                    Ok(imported) => {
+                        if imported.is_empty() {
+                            prompt.error = Some("no profiles found in file".to_string());
+                            self.config_io_prompt = Some(prompt);
+                            cx.notify();
+                            return;
+                        }
+                        let count = imported.len();
+                        for (name, profile) in imported {
+                            self.config.profiles.insert(name, profile);
+                        }
+                        self.config.normalize();
+                        self.persist_config();
+                        if stats_enabled() {
+                            eprintln!("aspi-k profiles: imported {count} from {}", path.display());
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Re-read the config now (command palette / manual action).
+    fn reload_config_now(&mut self, cx: &mut Context<Self>) {
+        self.last_config_check = Instant::now();
+        self.config_mtime = aspi_k_config::modified(&self.config_path);
+        match aspi_k_config::load(&self.config_path) {
+            Ok(config) => self.apply_config(config, cx),
+            Err(err) => {
+                eprintln!("aspi-k: config error, keeping previous settings: {err}");
+                self.config_error = Some(format!("Config reload failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
     /// Re-read the config when its modification time changes, about once a second.
     fn reload_config_if_changed(&mut self, cx: &mut Context<Self>) -> bool {
         if self.last_config_check.elapsed() < Duration::from_millis(1000) {
@@ -945,31 +2587,14 @@ impl TerminalApp {
 
         match aspi_k_config::load(&self.config_path) {
             Ok(config) => {
-                let palette = match aspi_k_config::resolve_theme(&config) {
-                    Ok(palette) => palette,
-                    Err(err) => {
-                        eprintln!("aspi-k: theme error, keeping the current palette: {err}");
-                        self.palette
-                    }
-                };
-                self.palette = palette;
-                self.config = config;
-                self.keys = aspi_k_config::resolve_keys(&self.config);
-                let palette = self.palette;
-                for tab in &mut self.tabs {
-                    for pane in tab.panes.values_mut() {
-                        pane.refresh(&palette);
-                    }
-                }
-                if stats_enabled() {
-                    eprintln!("aspi-k: config reloaded");
-                }
-                cx.notify();
+                self.apply_config(config, cx);
                 true
             }
             Err(err) => {
                 eprintln!("aspi-k: config error, keeping previous settings: {err}");
-                false
+                self.config_error = Some(format!("Config reload failed: {err}"));
+                cx.notify();
+                true
             }
         }
     }
@@ -1140,6 +2765,7 @@ impl TerminalApp {
         let snapshot = pane.snapshot.clone();
         let layout = pane.layout.clone();
         let cache = pane.cache.clone();
+        let rows_cache = pane.rows.clone();
         let cursor_on = pane.cursor_on;
         let highlights = self
             .search
@@ -1288,12 +2914,16 @@ impl TerminalApp {
             })
             .child(
                 TerminalView::new(snapshot, self.palette)
+                    .element_id(format!("terminal-{id}"))
                     .on_layout(layout)
                     .with_cache(cache)
+                    .with_row_cache(rows_cache)
                     .show_cursor(cursor_on)
                     .font_family(self.config.font.family.clone())
                     .font_fallbacks(self.config.font.fallbacks.clone())
                     .font_size(px(self.config.font.size * self.zoom))
+                    .ligatures(self.config.font.ligatures)
+                    .transparent_background(self.config.window.opacity < 0.999)
                     .highlights(highlights),
             )
     }
@@ -1301,14 +2931,31 @@ impl TerminalApp {
     /// The profile picker overlay: a centred list of profiles with one highlighted.
     /// Every entry the command palette can run, in a stable order.
     fn command_items(&self) -> Vec<(String, Command)> {
-        let mut items = vec![
-            ("New window".to_string(), Command::NewWindow),
+        let mut items = vec![("New window".to_string(), Command::NewWindow)];
+        if !self.closed_tabs.is_empty() {
+            items.push(("Reopen closed tab".to_string(), Command::ReopenTab));
+        }
+        items.push(("Rename current tab…".to_string(), Command::RenameTab));
+        items.push(("Choose font…".to_string(), Command::ChooseFont));
+        items.push(("Duplicate tab".to_string(), Command::DuplicateTab));
+        items.push((
+            "Toggle pane maximize".to_string(),
+            Command::TogglePaneMaximize,
+        ));
+        if self.active_tab().tree.len() > 1 {
+            items.push(("Swap pane with next".to_string(), Command::SwapPaneNext));
+            items.push(("Swap pane with previous".to_string(), Command::SwapPanePrev));
+            items.push(("Grow pane".to_string(), Command::GrowPane));
+            items.push(("Shrink pane".to_string(), Command::ShrinkPane));
+            items.push(("Rotate split direction".to_string(), Command::RotateSplit));
+        }
+        items.extend([
             (
                 "Save profile from this tab…".to_string(),
                 Command::SaveProfile,
             ),
             ("Save layout as…".to_string(), Command::SaveLayout),
-        ];
+        ]);
         for (name, tabs) in session::load_layouts(&session::layouts_path()) {
             items.push((
                 format!("Layout: {name} ({} tabs)", tabs.len()),
@@ -1316,7 +2963,15 @@ impl TerminalApp {
             ));
             items.push((
                 format!("Set default layout: {name}"),
-                Command::DefaultLayout(Some(name)),
+                Command::DefaultLayout(Some(name.clone())),
+            ));
+            items.push((
+                format!("Rename layout: {name}…"),
+                Command::RenameLayout(name.clone()),
+            ));
+            items.push((
+                format!("Delete layout: {name}"),
+                Command::DeleteLayout(name.clone()),
             ));
         }
         items.push((
@@ -1347,7 +3002,111 @@ impl TerminalApp {
                 Command::Theme(theme.name.to_string()),
             ));
         }
+        if let Some(command) = self.active().term.last_command().cloned() {
+            if !command.command.is_empty() {
+                items.push(("Copy last command".to_string(), Command::CopyLastCmd));
+            }
+            let output = self.active().term.command_output(&command);
+            if !output.is_empty() {
+                items.push((
+                    "Copy last command output".to_string(),
+                    Command::CopyLastOutput,
+                ));
+            }
+            items.push((
+                "Scroll to last command output".to_string(),
+                Command::ScrollToLastCommandOutput,
+            ));
+        }
+        items.push(("Minimize window".to_string(), Command::WindowMinimize));
+        items.push(("Maximize / restore window".to_string(), Command::WindowZoom));
+        items.push(("Toggle fullscreen".to_string(), Command::WindowFullscreen));
+        items.push(("Select all".to_string(), Command::SelectAll));
+        items.push(("Copy visible screen".to_string(), Command::CopyScreen));
+        items.push(("Reset terminal".to_string(), Command::ResetTerminal));
+        items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
+        items.push(("Export configuration…".to_string(), Command::ExportConfig));
+        items.push(("Import configuration…".to_string(), Command::ImportConfig));
+        items.push(("Export layouts…".to_string(), Command::ExportLayouts));
+        items.push(("Import layouts…".to_string(), Command::ImportLayouts));
+        items.push(("Export profiles…".to_string(), Command::ExportProfiles));
+        items.push(("Import profiles…".to_string(), Command::ImportProfiles));
+        items.push(("Open config folder".to_string(), Command::OpenConfigFolder));
+        items.push(("Copy config path".to_string(), Command::CopyConfigPath));
+        items.push((
+            "Open layouts folder".to_string(),
+            Command::OpenLayoutsFolder,
+        ));
+        items.push(("Copy layouts path".to_string(), Command::CopyLayoutsPath));
+        items.push((
+            "Open session folder".to_string(),
+            Command::OpenSessionFolder,
+        ));
+        items.push(("Copy session path".to_string(), Command::CopySessionPath));
+        items.push(("Copy current line".to_string(), Command::CopyCurrentLine));
+        items.push((
+            "Install shell integration scripts".to_string(),
+            Command::InstallShellIntegration,
+        ));
+        for name in aspi_k_config::profile_names(&self.config) {
+            if let Some(profile) = self.config.profiles.get(&name)
+                && ssh_tunnel_args(profile).is_some()
+            {
+                items.push((
+                    format!("Start SSH tunnels: {name}"),
+                    Command::StartTunnels(name),
+                ));
+            }
+        }
+        if !self.tunnels.is_empty() {
+            items.push((
+                format!("Stop SSH tunnels ({})", self.tunnels.len()),
+                Command::StopTunnels,
+            ));
+        }
+        items.push((
+            "Check for updates (GitHub)".to_string(),
+            Command::CheckUpdates,
+        ));
+        items.push(("Set global hotkey…".to_string(), Command::SetHotkey));
+        if let Some(update) = &self.pending_update {
+            items.push((
+                format!("Install update: {}", update.tag),
+                Command::InstallUpdate,
+            ));
+        }
+        let pane_profile =
+            aspi_k_config::profile_named(&self.config, self.active().profile.as_deref());
+        if pane_profile.is_ssh() {
+            items.push((
+                "Remote transfer: download file…".to_string(),
+                Command::SftpDownload,
+            ));
+            items.push((
+                "Remote transfer: upload file…".to_string(),
+                Command::SftpUpload,
+            ));
+        }
+        items.push((
+            "Reset configuration to defaults…".to_string(),
+            Command::ResetConfig,
+        ));
+        items.push(("Reload configuration".to_string(), Command::ReloadConfig));
+        items.push(("Open config file".to_string(), Command::OpenConfigFile));
+        items.push(("Clear selection".to_string(), Command::ClearSelection));
         items.push(("Open settings".to_string(), Command::Settings));
+        for (page, label) in [
+            (SettingsPage::General, "General"),
+            (SettingsPage::Profiles, "Profiles"),
+            (SettingsPage::Appearance, "Appearance"),
+            (SettingsPage::Layouts, "Layouts"),
+            (SettingsPage::Keys, "Keys"),
+        ] {
+            items.push((
+                format!("Open settings: {label}"),
+                Command::OpenSettingsPage(page),
+            ));
+        }
         items
     }
 
@@ -1364,7 +3123,7 @@ impl TerminalApp {
             .collect()
     }
 
-    fn run_command(&mut self, cx: &mut Context<Self>) {
+    fn run_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.commands.take() else {
             return;
         };
@@ -1378,6 +3137,59 @@ impl TerminalApp {
         }
         match command {
             Command::NewWindow => self.open_new_window(cx),
+            Command::ReopenTab => self.reopen_closed_tab(cx),
+            Command::RenameTab => {
+                let index = self.active;
+                self.open_rename_tab_prompt(index, cx);
+            }
+            Command::ChooseFont => self.open_font_picker(cx),
+            Command::DuplicateTab => self.duplicate_tab(cx),
+            Command::TogglePaneMaximize => {
+                self.active_tab_mut().toggle_maximize();
+                cx.notify();
+            }
+            Command::SwapPaneNext => self.swap_focused_pane(true, cx),
+            Command::SwapPanePrev => self.swap_focused_pane(false, cx),
+            Command::GrowPane => self.resize_focused_pane(0.05, cx),
+            Command::ShrinkPane => self.resize_focused_pane(-0.05, cx),
+            Command::RotateSplit => self.rotate_focused_split(cx),
+            Command::ClearScrollback => self.clear_scrollback(cx),
+            Command::SelectAll => self.select_all(cx),
+            Command::ResetTerminal => self.reset_terminal(cx),
+            Command::CopyScreen => self.copy_screen(cx),
+            Command::ClearSelection => self.clear_selection(cx),
+            Command::OpenSettingsPage(page) => {
+                self.settings_open = true;
+                self.settings_page = page;
+                cx.notify();
+            }
+            Command::CopyLastCmd => {
+                if let Some(command) = self.active().term.last_command().cloned()
+                    && !command.command.is_empty()
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.command));
+                }
+                cx.notify();
+            }
+            Command::CopyLastOutput => {
+                if let Some(command) = self.active().term.last_command().cloned() {
+                    let output = self.active().term.command_output(&command);
+                    if !output.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(output));
+                    }
+                }
+                cx.notify();
+            }
+            Command::ScrollToLastCommandOutput => {
+                if let Some(command) = self.active().term.last_command().cloned() {
+                    let history = self.active().term.history_size() as i32;
+                    let palette = self.palette;
+                    let tab = self.active_mut();
+                    tab.term.scroll_to_line(command.output_start - history);
+                    tab.refresh(&palette);
+                }
+                cx.notify();
+            }
             Command::SaveProfile => {
                 self.profile_prompt = Some(String::new());
                 cx.notify();
@@ -1390,6 +3202,113 @@ impl TerminalApp {
             Command::DefaultLayout(name) => {
                 self.config.default_layout = name;
                 self.persist_config();
+                cx.notify();
+            }
+            Command::RenameLayout(name) => {
+                self.rename_layout_prompt = Some((name.clone(), name));
+                self.commands = None;
+                cx.notify();
+            }
+            Command::DeleteLayout(name) => {
+                self.delete_layout(&name, cx);
+            }
+            Command::ReloadConfig => self.reload_config_now(cx),
+            Command::OpenConfigFile => {
+                open_external(&self.config_path.display().to_string());
+                cx.notify();
+            }
+            Command::ExportConfig => {
+                self.config_io_prompt = Some(ConfigIoPrompt {
+                    kind: ConfigIoKind::Export,
+                    value: String::new(),
+                    error: None,
+                });
+                cx.notify();
+            }
+            Command::ImportConfig => {
+                self.config_io_prompt = Some(ConfigIoPrompt {
+                    kind: ConfigIoKind::Import,
+                    value: String::new(),
+                    error: None,
+                });
+                cx.notify();
+            }
+            Command::ExportLayouts => {
+                self.open_config_io_prompt(ConfigIoKind::LayoutsExport, cx);
+            }
+            Command::ImportLayouts => {
+                self.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
+            }
+            Command::ExportProfiles => {
+                self.open_config_io_prompt(ConfigIoKind::ProfilesExport, cx);
+            }
+            Command::ImportProfiles => {
+                self.open_config_io_prompt(ConfigIoKind::ProfilesImport, cx);
+            }
+            Command::OpenConfigFolder => {
+                if let Some(parent) = self.config_path.parent() {
+                    open_external(&parent.display().to_string());
+                }
+                cx.notify();
+            }
+            Command::CopyConfigPath => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    self.config_path.display().to_string(),
+                ));
+                cx.notify();
+            }
+            Command::OpenLayoutsFolder => {
+                let layouts = session::layouts_path();
+                if let Some(parent) = layouts.parent() {
+                    open_external(&parent.display().to_string());
+                }
+                cx.notify();
+            }
+            Command::CopyLayoutsPath => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    session::layouts_path().display().to_string(),
+                ));
+                cx.notify();
+            }
+            Command::OpenSessionFolder => {
+                let session = session::default_path();
+                if let Some(parent) = session.parent() {
+                    open_external(&parent.display().to_string());
+                }
+                cx.notify();
+            }
+            Command::CopySessionPath => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    session::default_path().display().to_string(),
+                ));
+                cx.notify();
+            }
+            Command::CopyCurrentLine => self.copy_current_line(cx),
+            Command::InstallShellIntegration => self.install_shell_integration(cx),
+            Command::StartTunnels(name) => self.start_tunnels(&name, cx),
+            Command::StopTunnels => self.stop_tunnels(cx),
+            Command::CheckUpdates => self.check_updates(cx),
+            Command::InstallUpdate => self.install_update(cx),
+            Command::SftpDownload => self.open_transfer_form(false, cx),
+            Command::SftpUpload => self.open_transfer_form(true, cx),
+            Command::SetHotkey => self.open_hotkey_form(cx),
+            Command::ResetConfig => {
+                self.confirm = Some(ConfirmPrompt {
+                    action: ConfirmAction::ResetConfig,
+                    message: "Reset configuration to defaults? This clears profiles, key overrides, theme/font/window settings and writes config.toml.".to_string(),
+                });
+                cx.notify();
+            }
+            Command::WindowMinimize => {
+                window.minimize_window();
+                cx.notify();
+            }
+            Command::WindowZoom => {
+                window.zoom_window();
+                cx.notify();
+            }
+            Command::WindowFullscreen => {
+                window.toggle_fullscreen();
                 cx.notify();
             }
             Command::Tab(index) => self.switch_tab(index, cx),
@@ -1432,6 +3351,9 @@ impl TerminalApp {
             .map(|(index, (label, _))| {
                 div()
                     .id(SharedString::from(format!("command-{index}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(label.clone())
+                    .aria_selected(index == selected)
                     .px_3()
                     .py_1()
                     .rounded(px(4.0))
@@ -1442,11 +3364,11 @@ impl TerminalApp {
                     }))
                     .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
                     .cursor(CursorStyle::PointingHand)
-                    .on_click(cx.listener(move |this, _event, _window, cx| {
+                    .on_click(cx.listener(move |this, _event, window, cx| {
                         if let Some(state) = &mut this.commands {
                             state.selected = index;
                         }
-                        this.run_command(cx);
+                        this.run_command(window, cx);
                     }))
                     .child(SharedString::from(label.clone()))
             })
@@ -1454,6 +3376,8 @@ impl TerminalApp {
 
         div()
             .id("command-palette")
+            .role(Role::ListBox)
+            .aria_label("Command palette")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -1480,13 +3404,19 @@ impl TerminalApp {
 
     /// Rebuild the palette and hand it to every pane (same path as hot reload).
     fn apply_live(&mut self, cx: &mut Context<Self>) {
-        if let Ok(palette) = aspi_k_config::resolve_theme(&self.config) {
-            let _old = std::mem::replace(&mut self.palette, palette);
-            let palette = self.palette;
-            for tab in &mut self.tabs {
-                for pane in tab.panes.values_mut() {
-                    pane.refresh(&palette);
+        match aspi_k_config::resolve_theme(&self.config) {
+            Ok(palette) => {
+                let _old = std::mem::replace(&mut self.palette, palette);
+                let palette = self.palette;
+                for tab in &mut self.tabs {
+                    for pane in tab.panes.values_mut() {
+                        pane.refresh_full(&palette);
+                    }
                 }
+            }
+            Err(err) => {
+                eprintln!("aspi-k: theme error: {err}");
+                self.config_error = Some(format!("Theme error: {err}"));
             }
         }
         cx.notify();
@@ -1496,8 +3426,14 @@ impl TerminalApp {
     /// mtime so hot reload does not fire for our own write.
     fn persist_config(&mut self) {
         match aspi_k_config::save(&self.config_path, &self.config) {
-            Ok(()) => self.config_mtime = aspi_k_config::modified(&self.config_path),
-            Err(err) => eprintln!("aspi-k: could not save settings: {err}"),
+            Ok(()) => {
+                self.config_mtime = aspi_k_config::modified(&self.config_path);
+                self.config_error = None;
+            }
+            Err(err) => {
+                eprintln!("aspi-k: could not save settings: {err}");
+                self.config_error = Some(format!("Could not save config: {err}"));
+            }
         }
     }
 
@@ -1598,17 +3534,27 @@ impl TerminalApp {
     fn save_profile_named(&mut self, name: &str, cx: &mut Context<Self>) {
         let pane = self.active_tab().focused();
         let shell = pane.shell.clone();
-        let cwd = pane.current_cwd();
+        let ssh = pane.ssh_target.clone();
+        let serial = pane.serial_device.clone();
+        let is_remote = ssh.is_some() || serial.is_some();
         let profile = aspi_k_config::Profile {
-            shell: Some(shell.clone()),
+            shell: if is_remote { None } else { Some(shell.clone()) },
+            ssh,
+            remote_command: None,
+            serial,
+            baud: pane.serial_baud,
+            forwards: Vec::new(),
+            group: None,
             args: Vec::new(),
-            cwd,
+            cwd: if is_remote { None } else { pane.current_cwd() },
             env: std::collections::BTreeMap::new(),
         };
+        let summary = profile_command_preview(&profile);
         self.config.profiles.insert(name.to_string(), profile);
+        self.config.normalize();
         self.persist_config();
         if stats_enabled() {
-            eprintln!("aspi-k profile: saved {name:?} ({shell})");
+            eprintln!("aspi-k profile: saved {name:?} ({summary})");
         }
         cx.notify();
     }
@@ -1617,6 +3563,8 @@ impl TerminalApp {
         let query = self.profile_prompt.clone().unwrap_or_default();
         div()
             .id("profile-prompt")
+            .role(Role::Dialog)
+            .aria_label("Save profile as")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -1657,6 +3605,8 @@ impl TerminalApp {
         let query = self.layout_prompt.clone().unwrap_or_default();
         div()
             .id("layout-prompt")
+            .role(Role::Dialog)
+            .aria_label("Save current layout as")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -1693,6 +3643,228 @@ impl TerminalApp {
             )
     }
 
+    fn render_confirm(&self, prompt: &ConfirmPrompt, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("confirm-dialog")
+            .role(Role::AlertDialog)
+            .aria_label("Confirm action")
+            .occlude()
+            .absolute()
+            .top(px(180.0))
+            .left(px(140.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w(px(420.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(SharedString::from(prompt.message.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("confirm-cancel")
+                            .role(Role::Button)
+                            .aria_label("Cancel")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .id("confirm-ok")
+                            .role(Role::Button)
+                            .aria_label("Confirm")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(0x005c_2626))
+                            .hover(|s| s.bg(rgb(0x007a_3030)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.confirm_accept(cx)))
+                            .child("Confirm"),
+                    ),
+            )
+    }
+
+    fn render_config_io_prompt(&self) -> impl IntoElement {
+        let prompt = match &self.config_io_prompt {
+            Some(prompt) => prompt,
+            None => return div().into_any_element(),
+        };
+        let title = match prompt.kind {
+            ConfigIoKind::Export => "Export configuration to",
+            ConfigIoKind::Import => "Import configuration from",
+            ConfigIoKind::LayoutsExport => "Export layouts to",
+            ConfigIoKind::LayoutsImport => "Import layouts from",
+            ConfigIoKind::ProfilesExport => "Export profiles to",
+            ConfigIoKind::ProfilesImport => "Import profiles from",
+        };
+        let mut body = div()
+            .id("config-io-prompt")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .occlude()
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(420.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{}", prompt.value))),
+            );
+        if let Some(err) = &prompt.error {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        }
+        body.child(
+            div()
+                .px_3()
+                .text_color(rgb(0x0093_a4bb))
+                .child("Enter confirms · ~ expands to home · Esc cancels"),
+        )
+        .into_any_element()
+    }
+
+    fn render_rename_layout_prompt(&self) -> impl IntoElement {
+        let query = self
+            .rename_layout_prompt
+            .as_ref()
+            .map(|(_, new)| new.clone())
+            .unwrap_or_default();
+        div()
+            .id("rename-layout-prompt")
+            .role(Role::Dialog)
+            .aria_label("Rename layout")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(380.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Rename layout"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Enter renames · existing name is overwritten · Esc cancels"),
+            )
+    }
+
+    fn render_rename_tab_prompt(&self) -> impl IntoElement {
+        let query = self
+            .rename_tab_prompt
+            .as_ref()
+            .map(|(_, query)| query.clone())
+            .unwrap_or_default();
+        div()
+            .id("rename-tab-prompt")
+            .role(Role::Dialog)
+            .aria_label("Rename tab")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(380.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Rename tab"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Enter saves · empty resets to automatic title · Esc cancels"),
+            )
+    }
+
     fn step_scrollback(&mut self, delta: isize, cx: &mut Context<Self>) {
         let next = (self.config.scrollback as isize + delta).clamp(0, 100_000) as usize;
         if next != self.config.scrollback {
@@ -1700,6 +3872,456 @@ impl TerminalApp {
             self.persist_config();
             cx.notify();
         }
+    }
+
+    fn toggle_clipboard_read(&mut self, cx: &mut Context<Self>) {
+        self.config.clipboard_read = !self.config.clipboard_read;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn swap_focused_pane(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let focused = tab.focused;
+        if let Some(other) = tab.tree.neighbour(focused, forward)
+            && tab.tree.swap_leaves(focused, other)
+        {
+            tab.maximized = None;
+            if stats_enabled() {
+                eprintln!("aspi-k split: swapped pane {focused} with {other}");
+            }
+            cx.notify();
+        }
+    }
+
+    fn resize_focused_pane(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let focused = tab.focused;
+        if tab.tree.resize_pane(focused, delta) {
+            tab.maximized = None;
+            if stats_enabled() {
+                eprintln!("aspi-k split: resize pane {focused} by {delta:+.2}");
+            }
+            cx.notify();
+        }
+    }
+
+    fn rotate_focused_split(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active_tab_mut();
+        let focused = tab.focused;
+        if tab.tree.rotate_parent(focused) {
+            if stats_enabled() {
+                eprintln!("aspi-k split: rotated split around pane {focused}");
+            }
+            cx.notify();
+        }
+    }
+
+    fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.clear_scrollback();
+        tab.refresh(&palette);
+        if stats_enabled() {
+            eprintln!("aspi-k: cleared scrollback");
+        }
+        cx.notify();
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.select_all();
+        tab.refresh(&palette);
+        cx.notify();
+    }
+
+    fn reset_terminal(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.reset();
+        tab.refresh_full(&palette);
+        tab.bell = false;
+        if stats_enabled() {
+            eprintln!("aspi-k: reset terminal");
+        }
+        cx.notify();
+    }
+
+    fn copy_screen(&mut self, cx: &mut Context<Self>) {
+        let text = self.active().term.text();
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.selection_clear();
+        tab.refresh(&palette);
+        cx.notify();
+    }
+
+    fn copy_current_line(&mut self, cx: &mut Context<Self>) {
+        let row = self.active().term.cursor().0;
+        let text = self.active().snapshot.row_text(row);
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
+    fn install_shell_integration(&mut self, cx: &mut Context<Self>) {
+        let dir = self
+            .config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("shell");
+        let result = (|| -> Result<(), String> {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+            for (name, contents) in [
+                ("aspi-k.bash", include_str!("../../../shell/aspi-k.bash")),
+                ("aspi-k.zsh", include_str!("../../../shell/aspi-k.zsh")),
+                ("aspi-k.fish", include_str!("../../../shell/aspi-k.fish")),
+            ] {
+                std::fs::write(dir.join(name), contents)
+                    .map_err(|err| format!("could not write {name}: {err}"))?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.config_error = None;
+                if stats_enabled() {
+                    eprintln!("aspi-k: installed shell integration in {}", dir.display());
+                }
+                open_external(&dir.display().to_string());
+                cx.notify();
+            }
+            Err(err) => {
+                self.config_error = Some(format!("Shell integration: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    fn start_tunnels(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.config.profiles.get(name).cloned() else {
+            return;
+        };
+        let Some(args) = ssh_tunnel_args(&profile) else {
+            self.notice = Some(format!("Profile {name:?} has no SSH target/forwards"));
+            cx.notify();
+            return;
+        };
+        match std::process::Command::new("ssh")
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                self.tunnels.push(TunnelProcess { child });
+                self.notice = Some(format!("Started SSH tunnels for {name}"));
+                if stats_enabled() {
+                    eprintln!("aspi-k: tunnel start {name}: ssh {}", args.join(" "));
+                }
+            }
+            Err(err) => {
+                self.notice = Some(format!("Could not start ssh tunnels: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn stop_tunnels(&mut self, cx: &mut Context<Self>) {
+        let count = self.tunnels.len();
+        self.tunnels.clear();
+        self.notice = Some(format!("Stopped {count} SSH tunnel process(es)"));
+        if stats_enabled() {
+            eprintln!("aspi-k: stopped {count} tunnel process(es)");
+        }
+        cx.notify();
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_rx.is_some() {
+            self.notice = Some("Update job already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let asset_name = update_asset_name();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<Option<UpdateInfo>, String> {
+                let Some(asset_name) = asset_name else {
+                    return Err("auto-update is not supported on this platform".to_string());
+                };
+                let url = "https://api.github.com/repos/aspi-k/aspi-k/releases/latest";
+                let body = run_capture("curl", &["-fsSL", "--max-time", "10", url])?;
+                let info = parse_release_for_asset(&String::from_utf8_lossy(&body), &asset_name)?;
+                let latest = info.tag.trim_start_matches(['v', 'V']);
+                if latest == env!("CARGO_PKG_VERSION") {
+                    Ok(None)
+                } else {
+                    Ok(Some(info))
+                }
+            })();
+            let _ = tx.send(UpdateOutcome::Checked(result));
+        });
+        self.update_rx = Some(rx);
+        self.notice = Some("Checking for updates…".to_string());
+        cx.notify();
+    }
+
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_rx.is_some() {
+            self.notice = Some("Update job already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(info) = self.pending_update.clone() else {
+            self.notice = Some("Check for updates first".to_string());
+            cx.notify();
+            return;
+        };
+        let tag = info.tag.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = install_update(&info);
+            let _ = tx.send(UpdateOutcome::Installed(result));
+        });
+        self.update_rx = Some(rx);
+        self.notice = Some(format!("Downloading {tag} and verifying checksum…"));
+        cx.notify();
+    }
+
+    fn poll_updates(&mut self) -> bool {
+        let Some(rx) = self.update_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(UpdateOutcome::Checked(Ok(Some(info)))) => {
+                self.notice = Some(format!(
+                    "Update available: {} — run Install update: {}",
+                    info.tag, info.tag
+                ));
+                self.pending_update = Some(info);
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Checked(Ok(None))) => {
+                let current = env!("CARGO_PKG_VERSION");
+                self.notice = Some(format!("Up to date (v{current})"));
+                self.pending_update = None;
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Checked(Err(err))) => {
+                self.notice = Some(format!("Update check failed: {err}"));
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Installed(Ok(message))) => {
+                self.notice = Some(message);
+                self.pending_update = None;
+                self.update_rx = None;
+                true
+            }
+            Ok(UpdateOutcome::Installed(Err(err))) => {
+                self.notice = Some(format!("Update install failed: {err}"));
+                self.update_rx = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                true
+            }
+        }
+    }
+
+    fn open_hotkey_form(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Hotkey,
+                title: "Global hotkey".to_string(),
+                fields: vec![FormField {
+                    label: "Chord",
+                    value: self.config.window.hotkey.clone().unwrap_or_default(),
+                }],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn open_transfer_form(&mut self, upload: bool, cx: &mut Context<Self>) {
+        let profile = self
+            .active()
+            .profile
+            .clone()
+            .unwrap_or_else(|| aspi_k_config::active_profile(&self.config).0);
+        let target = aspi_k_config::profile_named(&self.config, Some(&profile));
+        if !target.is_ssh() {
+            self.notice = Some("Focused pane is not an SSH profile".to_string());
+            cx.notify();
+            return;
+        }
+        let title = if upload {
+            format!("Upload file via {profile}")
+        } else {
+            format!("Download file via {profile}")
+        };
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Transfer { profile, upload },
+                title,
+                fields: vec![
+                    FormField {
+                        label: "Local path",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Remote path",
+                        value: String::new(),
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn poll_transfer(&mut self) -> bool {
+        let Some(rx) = self.transfer_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                self.notice = Some(message);
+                self.transfer_rx = None;
+                true
+            }
+            Ok(Err(err)) => {
+                self.notice = Some(format!("Remote transfer failed: {err}"));
+                self.transfer_rx = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.transfer_rx = None;
+                true
+            }
+        }
+    }
+
+    fn remember_search(&mut self) {
+        if let Some(state) = &self.search {
+            let query = state.query.trim().to_string();
+            if !query.is_empty() {
+                self.search_history.retain(|existing| existing != &query);
+                self.search_history.push(query);
+                if self.search_history.len() > 20 {
+                    self.search_history.remove(0);
+                }
+            }
+        }
+    }
+
+    fn search_history_step(&mut self, older: bool, cx: &mut Context<Self>) {
+        let history = self.search_history.clone();
+        if history.is_empty() {
+            return;
+        }
+        let Some(state) = &mut self.search else {
+            return;
+        };
+        match (older, state.history_pos) {
+            (true, None) => {
+                let pos = history.len() - 1;
+                state.history_pos = Some(pos);
+                state.query = history[pos].clone();
+            }
+            (true, Some(pos)) => {
+                let next = pos.saturating_sub(1);
+                state.history_pos = Some(next);
+                state.query = history[next].clone();
+            }
+            (false, Some(pos)) if pos + 1 < history.len() => {
+                state.history_pos = Some(pos + 1);
+                state.query = history[pos + 1].clone();
+            }
+            (false, Some(_)) => {
+                state.history_pos = None;
+                state.query.clear();
+            }
+            (false, None) => return,
+        }
+        self.run_search(cx);
+    }
+
+    fn move_profile(&mut self, name: &str, delta: isize, cx: &mut Context<Self>) {
+        self.config.normalize();
+        let Some(index) = self
+            .config
+            .profile_order
+            .iter()
+            .position(|existing| existing == name)
+        else {
+            return;
+        };
+        let target = index as isize + delta;
+        if target < 0 || target as usize >= self.config.profile_order.len() {
+            return;
+        }
+        self.config.profile_order.swap(index, target as usize);
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn duplicate_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.config.profiles.get(name).cloned() else {
+            return;
+        };
+        let mut candidate = format!("{name}-copy");
+        let mut n = 2;
+        while self.config.profiles.contains_key(&candidate) {
+            candidate = format!("{name}-copy-{n}");
+            n += 1;
+        }
+        self.config.profiles.insert(candidate.clone(), profile);
+        self.config.normalize();
+        self.persist_config();
+        if stats_enabled() {
+            eprintln!("aspi-k profile: duplicated {name:?} -> {candidate:?}");
+        }
+        cx.notify();
+    }
+
+    fn toggle_ligatures(&mut self, cx: &mut Context<Self>) {
+        self.config.font.ligatures = !self.config.font.ligatures;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn step_opacity(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let next = (self.config.window.opacity + delta).clamp(0.2, 1.0);
+        self.config.window.opacity = (next * 100.0).round() / 100.0;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn toggle_window_blur(&mut self, cx: &mut Context<Self>) {
+        self.config.window.blur = !self.config.window.blur;
+        self.persist_config();
+        cx.notify();
     }
 
     fn step_profile(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -1735,6 +4357,8 @@ impl TerminalApp {
         let button = |suffix: &str, glyph: &'static str, amount: isize| {
             div()
                 .id(SharedString::from(format!("{id}-{suffix}")))
+                .role(Role::Button)
+                .aria_label(format!("{label}: {suffix}"))
                 .cursor(CursorStyle::PointingHand)
                 .px_1()
                 .hover(|s| s.bg(rgb(0x0031_3d4f)))
@@ -1764,52 +4388,531 @@ impl TerminalApp {
             )
     }
 
-    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.config.theme.name.clone();
-        let font = self.config.font.size;
-        let profiles = aspi_k_config::profile_names(&self.config).join(", ");
-        let path = self.config_path.display().to_string();
+    /// Open the modal multi-field editor.
+    fn open_settings_form(&mut self, form: ConfigForm, cx: &mut Context<Self>) {
+        self.form = Some(form);
+        cx.notify();
+    }
 
-        let row = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .px_3()
-                .py_1()
-                .child(SharedString::from(label))
-                .child(
-                    div()
-                        .text_color(rgb(0x00c8_d3e0))
-                        .child(SharedString::from(value)),
-                )
+    fn open_profile_form(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let existing = name
+            .as_deref()
+            .and_then(|name| self.config.profiles.get(name).map(|p| (name, p)));
+        let (title, original, fields) = if let Some((name, profile)) = existing {
+            (
+                format!("Edit profile: {name}"),
+                Some(name.to_string()),
+                vec![
+                    FormField {
+                        label: "Name",
+                        value: name.to_string(),
+                    },
+                    FormField {
+                        label: "Shell",
+                        value: profile.shell.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "SSH target",
+                        value: profile.ssh.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Remote command",
+                        value: profile.remote_command.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Args",
+                        value: profile.args.join(" "),
+                    },
+                    FormField {
+                        label: "Working dir",
+                        value: profile.cwd.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Env",
+                        value: format_env(&profile.env),
+                    },
+                    FormField {
+                        label: "Serial device",
+                        value: profile.serial.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Baud",
+                        value: profile
+                            .baud
+                            .map(|baud| baud.to_string())
+                            .unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Forwards",
+                        value: profile.forwards.join(", "),
+                    },
+                    FormField {
+                        label: "Group",
+                        value: profile.group.clone().unwrap_or_default(),
+                    },
+                ],
+            )
+        } else {
+            let pane = self.active_tab().focused();
+            let is_ssh = pane.ssh_target.is_some() || pane.serial_device.is_some();
+            (
+                "New profile".to_string(),
+                None,
+                vec![
+                    FormField {
+                        label: "Name",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Shell",
+                        value: if is_ssh {
+                            String::new()
+                        } else {
+                            pane.shell.clone()
+                        },
+                    },
+                    FormField {
+                        label: "SSH target",
+                        value: pane.ssh_target.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Remote command",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Args",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Working dir",
+                        value: if is_ssh {
+                            String::new()
+                        } else {
+                            pane.current_cwd().unwrap_or_default()
+                        },
+                    },
+                    FormField {
+                        label: "Env",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Serial device",
+                        value: pane.serial_device.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Baud",
+                        value: pane
+                            .serial_baud
+                            .map(|baud| baud.to_string())
+                            .unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Forwards",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Group",
+                        value: String::new(),
+                    },
+                ],
+            )
         };
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Profile { original },
+                title,
+                fields,
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
 
+    fn open_font_form(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Font,
+                title: "Font".to_string(),
+                fields: vec![
+                    FormField {
+                        label: "Family",
+                        value: self.config.font.family.clone(),
+                    },
+                    FormField {
+                        label: "Fallbacks",
+                        value: self.config.font.fallbacks.join(", "),
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn open_font_picker(&mut self, cx: &mut Context<Self>) {
+        let all = cx.text_system().all_font_names();
+        let mut names: Vec<String> = all
+            .into_iter()
+            .filter(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.contains("mono")
+                    || lower.contains("code")
+                    || lower.contains("courier")
+                    || lower.contains("consolas")
+                    || lower.contains("menlo")
+                    || lower.contains("monaco")
+                    || lower.contains("fixed")
+                    || lower.contains("terminal")
+                    || lower.contains("hack")
+                    || lower.contains("cascadia")
+            })
+            .collect();
+        let current = self.config.font.family.clone();
+        if !names.iter().any(|name| name == &current) {
+            names.push(current.clone());
+        }
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return;
+        }
+        let selected = names.iter().position(|name| name == &current).unwrap_or(0);
+        self.font_picker = Some(FontPickerState { names, selected });
+        cx.notify();
+    }
+
+    fn apply_font_picker(&mut self, name: String, cx: &mut Context<Self>) {
+        self.config.font.family = name;
+        self.font_picker = None;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn open_theme_form(&mut self, active_field: usize, cx: &mut Context<Self>) {
+        let o = &self.config.theme.overrides;
+        let ansi = o
+            .ansi
+            .as_ref()
+            .map(|colors| colors.join(", "))
+            .unwrap_or_default();
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Theme,
+                title: "Theme import & colour overrides".to_string(),
+                fields: vec![
+                    FormField {
+                        label: "Import path",
+                        value: self.config.theme.import.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Foreground",
+                        value: o.foreground.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Background",
+                        value: o.background.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Cursor",
+                        value: o.cursor.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Selection",
+                        value: o.selection.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "ANSI 0-15",
+                        value: ansi,
+                    },
+                ],
+                active: active_field.min(5),
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn submit_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.form.take() else {
+            return;
+        };
+        let values: Vec<String> = form
+            .fields
+            .iter()
+            .map(|field| field.value.trim().to_string())
+            .collect();
+        let value = |index: usize| values.get(index).cloned().unwrap_or_default();
+        let result: Result<Option<Palette>, String> = (|| match &form.kind {
+            FormKind::Profile { original } => {
+                let name = value(0);
+                let ssh = value(2);
+                let remote_command = value(3);
+                let serial = value(7);
+                let group = value(10);
+                let baud = if value(8).is_empty() {
+                    None
+                } else {
+                    match value(8).parse::<u32>() {
+                        Ok(baud) if baud > 0 => Some(baud),
+                        _ => return Err("baud must be a positive integer".to_string()),
+                    }
+                };
+                let forwards = parse_forward_specs(&value(9))?;
+                if name.is_empty() {
+                    Err("Profile name cannot be empty".to_string())
+                } else if ssh.chars().any(char::is_whitespace) {
+                    Err("SSH target cannot contain whitespace".to_string())
+                } else if !ssh.is_empty() && !serial.is_empty() {
+                    Err("Set either SSH target or serial device, not both".to_string())
+                } else if remote_command.chars().any(char::is_control) {
+                    Err("Remote command cannot contain control characters".to_string())
+                } else if original.as_deref() != Some(name.as_str())
+                    && self.config.profiles.contains_key(&name)
+                {
+                    Err(format!("A profile named {name:?} already exists"))
+                } else {
+                    let shell = value(1);
+                    let args = parse_arg_list(&value(4))?;
+                    let cwd = value(5);
+                    let env = parse_env_list(&value(6))?;
+                    if let Some(old) = original
+                        && old != &name
+                    {
+                        self.config.profiles.remove(old);
+                        if self.config.default_profile.as_deref() == Some(old.as_str()) {
+                            self.config.default_profile = Some(name.clone());
+                        }
+                    }
+                    self.config.profiles.insert(
+                        name,
+                        aspi_k_config::Profile {
+                            shell: if shell.is_empty() { None } else { Some(shell) },
+                            ssh: if ssh.is_empty() { None } else { Some(ssh) },
+                            remote_command: if remote_command.is_empty() {
+                                None
+                            } else {
+                                Some(remote_command)
+                            },
+                            serial: if serial.is_empty() {
+                                None
+                            } else {
+                                Some(serial)
+                            },
+                            baud,
+                            forwards,
+                            group: if group.is_empty() { None } else { Some(group) },
+                            args,
+                            cwd: if cwd.is_empty() { None } else { Some(cwd) },
+                            env,
+                        },
+                    );
+                    self.config.normalize();
+                    Ok(None)
+                }
+            }
+            FormKind::Transfer { profile, upload } => {
+                let local_raw = value(0);
+                let remote = value(1);
+                let upload = *upload;
+                if local_raw.is_empty() || remote.is_empty() {
+                    Err("Local and remote paths are required".to_string())
+                } else if self.transfer_rx.is_some() {
+                    Err("A remote transfer is already running".to_string())
+                } else {
+                    let profile_cfg = self
+                        .config
+                        .profiles
+                        .get(profile)
+                        .cloned()
+                        .ok_or_else(|| format!("Profile {profile:?} not found"))?;
+                    if !profile_cfg.is_ssh() {
+                        return Err(format!("Profile {profile:?} has no SSH target"));
+                    }
+                    let local = std::path::PathBuf::from(expand_tilde(&local_raw));
+                    let remote_for_thread = remote.clone();
+                    let local_for_thread = local.clone();
+                    let direction = if upload { "Uploading" } else { "Downloading" };
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let result = sftp_transfer(
+                            &profile_cfg,
+                            upload,
+                            &local_for_thread,
+                            &remote_for_thread,
+                        );
+                        let _ = tx.send(result);
+                    });
+                    self.transfer_rx = Some(rx);
+                    self.notice = Some(format!("{direction} via {profile}…"));
+                    Ok(None)
+                }
+            }
+            FormKind::Hotkey => {
+                let chord = value(0);
+                if !chord.is_empty() && chord.parse::<global_hotkey::hotkey::HotKey>().is_err() {
+                    Err("Invalid global hotkey (example: ctrl+Backquote)".to_string())
+                } else {
+                    self.config.window.hotkey = if chord.is_empty() { None } else { Some(chord) };
+                    self.notice = Some("Global hotkey saved; restart aspi-k to apply".to_string());
+                    Ok(None)
+                }
+            }
+            FormKind::Font => {
+                let family = value(0);
+                if family.is_empty() {
+                    Err("Font family cannot be empty".to_string())
+                } else {
+                    let fallbacks: Vec<String> = value(1)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    self.config.font.family = family;
+                    self.config.font.fallbacks = fallbacks;
+                    Ok(None)
+                }
+            }
+            FormKind::Theme => {
+                let none_if_empty = |s: String| if s.is_empty() { None } else { Some(s) };
+                let mut candidate = self.config.clone();
+                candidate.theme.import = none_if_empty(value(0));
+                candidate.theme.overrides = aspi_k_config::ThemeOverrides {
+                    foreground: none_if_empty(value(1)),
+                    background: none_if_empty(value(2)),
+                    cursor: none_if_empty(value(3)),
+                    selection: none_if_empty(value(4)),
+                    ansi: parse_ansi_list(&value(5))?,
+                };
+                let palette = aspi_k_config::resolve_theme(&candidate)?;
+                self.config = candidate;
+                Ok(Some(palette))
+            }
+        })();
+        match result {
+            Ok(palette) => {
+                self.persist_config();
+                if let Some(palette) = palette {
+                    let _old = std::mem::replace(&mut self.palette, palette);
+                    let palette = self.palette;
+                    for tab in &mut self.tabs {
+                        for pane in tab.panes.values_mut() {
+                            pane.refresh_full(&palette);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                let mut form = form;
+                form.error = Some(err);
+                self.form = Some(form);
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_default_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.config.default_profile = Some(name.to_string());
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn delete_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.config.profiles.remove(name);
+        self.config
+            .profile_order
+            .retain(|existing| existing != name);
+        if self.config.default_profile.as_deref() == Some(name) {
+            self.config.default_profile = None;
+        }
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn unbind_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.config.keys.insert(action.to_string(), String::new());
+        self.persist_config();
+        self.keys = aspi_k_config::resolve_keys(&self.config);
+        cx.notify();
+    }
+
+    fn reset_binding(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.config.keys.remove(action);
+        self.persist_config();
+        self.keys = aspi_k_config::resolve_keys(&self.config);
+        cx.notify();
+    }
+
+    fn delete_layout(&mut self, name: &str, cx: &mut Context<Self>) {
+        let path = session::layouts_path();
+        let mut layouts = session::load_layouts(&path);
+        let before = layouts.len();
+        layouts.retain(|(existing, _)| existing != name);
+        if layouts.len() != before {
+            match session::save_layouts(&path, &layouts) {
+                Ok(()) => {
+                    if self.config.default_layout.as_deref() == Some(name) {
+                        self.config.default_layout = None;
+                        self.persist_config();
+                    }
+                    if stats_enabled() {
+                        eprintln!("aspi-k layout: deleted {name:?}");
+                    }
+                }
+                Err(err) => eprintln!("aspi-k: could not save layouts: {err}"),
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_settings_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.config_path.display().to_string();
+        let open_path = path.clone();
         div()
-            .id("settings-panel")
-            .occlude()
-            .absolute()
-            .top(px(56.0))
-            .right(px(40.0))
             .flex()
             .flex_col()
             .gap_1()
-            .p_2()
-            .min_w(px(320.0))
-            .rounded(px(8.0))
-            .bg(rgb(0x001a_2432))
-            .border_1()
-            .border_color(rgb(0x0040_5068))
-            .font_family(FONT)
-            .text_sm()
-            .text_color(rgb(0x00e8_eff8))
+            .child(self.stepper_row(
+                "Scrollback",
+                "scrollback",
+                format!("{} lines", self.config.scrollback),
+                1000,
+                cx,
+                Self::step_scrollback,
+            ))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .px_3()
                     .py_1()
-                    .text_color(rgb(0x00a9_b9cf))
-                    .child("Settings"),
+                    .child("Clipboard read (OSC 52)")
+                    .child(
+                        div()
+                            .id("clipboard-read-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Clipboard read (OSC 52)")
+                            .aria_toggled(Toggled::from(self.config.clipboard_read))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_clipboard_read(cx);
+                            }))
+                            .child(if self.config.clipboard_read {
+                                "Allowed"
+                            } else {
+                                "Blocked"
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -1819,7 +4922,7 @@ impl TerminalApp {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .child("Theme")
+                    .child("Window opacity")
                     .child(
                         div()
                             .flex()
@@ -1827,29 +4930,31 @@ impl TerminalApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .id("theme-prev")
+                                    .id("opacity-dec")
+                                    .role(Role::Button)
+                                    .aria_label("Decrease window opacity")
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.step_theme(-1, cx)),
-                                    )
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.step_opacity(-0.05, cx);
+                                    }))
                                     .child("◀"),
                             )
+                            .child(div().text_color(rgb(0x00c8_d3e0)).child(SharedString::from(
+                                format!("{:.0}%", self.config.window.opacity * 100.0),
+                            )))
                             .child(
                                 div()
-                                    .text_color(rgb(0x00c8_d3e0))
-                                    .child(SharedString::from(theme)),
-                            )
-                            .child(
-                                div()
-                                    .id("theme-next")
+                                    .id("opacity-inc")
+                                    .role(Role::Button)
+                                    .aria_label("Increase window opacity")
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.step_theme(1, cx)),
-                                    )
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.step_opacity(0.05, cx);
+                                    }))
                                     .child("▶"),
                             ),
                     ),
@@ -1862,49 +4967,29 @@ impl TerminalApp {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .child("Font size")
+                    .child("Window blur")
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("font-dec")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px_1()
-                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.step_font(-1.0, cx)),
-                                    )
-                                    .child("−"),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(0x00c8_d3e0))
-                                    .child(SharedString::from(format!("{font:.0}"))),
-                            )
-                            .child(
-                                div()
-                                    .id("font-inc")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px_1()
-                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.step_font(1.0, cx)),
-                                    )
-                                    .child("+"),
-                            ),
+                            .id("window-blur-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Window blur")
+                            .aria_toggled(Toggled::from(self.config.window.blur))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_window_blur(cx);
+                            }))
+                            .child(if self.config.window.blur {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            }),
                     ),
             )
-            .child(self.stepper_row(
-                "Scrollback",
-                "scrollback",
-                format!("{} lines", self.config.scrollback),
-                1000,
-                cx,
-                Self::step_scrollback,
-            ))
             .child(
                 self.stepper_row(
                     "Default profile",
@@ -1931,11 +5016,382 @@ impl TerminalApp {
                     Self::step_layout,
                 ),
             )
-            .child(row("Profiles", profiles))
-            .child(row("Config", path))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(div().child("Config"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .max_w(px(230.0))
+                                    .overflow_hidden()
+                                    .text_color(rgb(0x00a9_b9cf))
+                                    .child(SharedString::from(path)),
+                            )
+                            .child(
+                                div()
+                                    .id("config-open")
+                                    .role(Role::Button)
+                                    .aria_label("Open config file")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |_this, _e, _w, _cx| {
+                                        open_external(&open_path);
+                                    }))
+                                    .child("Open config"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("config-export")
+                            .role(Role::Button)
+                            .aria_label("Export configuration")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::Export, cx);
+                            }))
+                            .child("Export config…"),
+                    )
+                    .child(
+                        div()
+                            .id("config-import")
+                            .role(Role::Button)
+                            .aria_label("Import configuration")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::Import, cx);
+                            }))
+                            .child("Import config…"),
+                    )
+                    .child(
+                        div()
+                            .id("config-reset")
+                            .role(Role::Button)
+                            .aria_label("Reset configuration to defaults")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x004a_1f24)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.confirm = Some(ConfirmPrompt {
+                                    action: ConfirmAction::ResetConfig,
+                                    message: "Reset configuration to defaults? This clears profiles, key overrides, theme/font/window settings and writes config.toml.".to_string(),
+                                });
+                                cx.notify();
+                            }))
+                            .child("Reset…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("install-shell-integration")
+                            .role(Role::Button)
+                            .aria_label("Install shell integration scripts")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.install_shell_integration(cx);
+                            }))
+                            .child("Install shell integration"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("About")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(SharedString::from(format!(
+                                "aspi-k v{} · AGPL-3.0-or-later",
+                                env!("CARGO_PKG_VERSION")
+                            )))
+                            .child(
+                                div()
+                                    .id("about-source")
+                                    .role(Role::Button)
+                                    .aria_label("Source repository")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|_this, _e, _w, _cx| {
+                                        open_external("https://github.com/aspi-k/aspi-k");
+                                    }))
+                                    .child("Source"),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_settings_profiles(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let profiles: Vec<(String, aspi_k_config::Profile)> =
+            aspi_k_config::profile_names(&self.config)
+                .into_iter()
+                .filter(|name| name != "default" && self.config.profiles.contains_key(name))
+                .filter_map(|name| {
+                    self.config
+                        .profiles
+                        .get(&name)
+                        .map(|profile| (name, profile.clone()))
+                })
+                .collect();
+        let default_name = self.config.default_profile.clone();
+        let rows: Vec<_> = profiles
+            .iter()
+            .enumerate()
+            .map(|(index, (name, profile))| {
+                let is_default = default_name.as_deref() == Some(name.as_str());
+                let mut summary = profile_command_preview(profile);
+                if let Some(cwd) = &profile.cwd
+                    && !profile.is_ssh()
+                    && !profile.is_serial()
+                {
+                    summary.push_str(" · ");
+                    summary.push_str(cwd);
+                }
+                let edit_name = name.clone();
+                let default_for = name.clone();
+                let delete_name = name.clone();
+                let duplicate_name = name.clone();
+                let up_name = name.clone();
+                let down_name = name.clone();
+                div()
+                    .id(SharedString::from(format!("profile-row-{index}")))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(SharedString::from(format!(
+                                        "{}{name}{}",
+                                        profile
+                                            .group
+                                            .as_deref()
+                                            .map(|group| format!("[{group}] "))
+                                            .unwrap_or_default(),
+                                        if is_default { " (default)" } else { "" }
+                                    )))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(0x0093_a4bb))
+                                            .child(SharedString::from(summary)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("profile-edit-{index}")))
+                                            .role(Role::Button)
+                                            .aria_label(format!("Edit profile {name}"))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                this.open_profile_form(Some(edit_name.clone()), cx);
+                                            }))
+                                            .child("Edit"),
+                                    )
+                                    .when(index > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "profile-up-{index}"
+                                                )))
+                                                .role(Role::Button)
+                                                .aria_label(format!("Move profile {name} up"))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                    this.move_profile(&up_name, -1, cx);
+                                                }))
+                                                .child("↑"),
+                                        )
+                                    })
+                                    .when(index + 1 < profiles.len(), |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "profile-down-{index}"
+                                                )))
+                                                .role(Role::Button)
+                                                .aria_label(format!("Move profile {name} down"))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                    this.move_profile(&down_name, 1, cx);
+                                                }))
+                                                .child("↓"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "profile-duplicate-{index}"
+                                            )))
+                                            .role(Role::Button)
+                                            .aria_label(format!("Duplicate profile {name}"))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                this.duplicate_profile(&duplicate_name, cx);
+                                            }))
+                                            .child("Duplicate"),
+                                    )
+                                    .when(!is_default, |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "profile-default-{index}"
+                                                )))
+                                                .role(Role::Button)
+                                                .aria_label(format!(
+                                                    "Set {name} as default profile"
+                                                ))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                    this.set_default_profile(&default_for, cx);
+                                                }))
+                                                .child("Default"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "profile-delete-{index}"
+                                            )))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .hover(|s| s.bg(rgb(0x004a_1f24)))
+                                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                this.delete_profile(&delete_name, cx);
+                                            }))
+                                            .child("Delete"),
+                                    ),
+                            ),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(profiles.is_empty(), |list| {
+                list.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(0x0093_a4bb))
+                        .child("No profiles yet — the default shell is used."),
+                )
+            })
+            .children(rows)
+            .child(
+                div()
+                    .id("profile-new")
+                    .role(Role::Button)
+                    .aria_label("New profile")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .mt_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.open_profile_form(None, cx);
+                    }))
+                    .child("New profile…"),
+            )
             .child(
                 div()
                     .id("save-profile")
+                    .role(Role::Button)
+                    .aria_label("Save current shell as profile")
                     .flex()
                     .justify_center()
                     .px_3()
@@ -1953,7 +5409,799 @@ impl TerminalApp {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("profiles-export")
+                            .role(Role::Button)
+                            .aria_label("Export profiles")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::ProfilesExport, cx);
+                            }))
+                            .child("Export profiles…"),
+                    )
+                    .child(
+                        div()
+                            .id("profiles-import")
+                            .role(Role::Button)
+                            .aria_label("Import profiles")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::ProfilesImport, cx);
+                            }))
+                            .child("Import profiles…"),
+                    ),
+            )
+    }
+
+    fn palette_swatch(
+        &self,
+        id: String,
+        label: String,
+        color: aspi_k_vt::Rgb,
+        active_field: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .id(SharedString::from(id))
+            .role(Role::ColorWell)
+            .aria_label(label)
+            .cursor(CursorStyle::PointingHand)
+            .w(px(18.0))
+            .h(px(18.0))
+            .rounded(px(3.0))
+            .bg(rgb(color.to_u32()))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .hover(|s| s.border_color(rgb(0x0061_afef)))
+            .on_click(cx.listener(move |this, _e, _w, cx| {
+                this.open_theme_form(active_field, cx);
+            }))
+            .into_any_element()
+    }
+
+    fn render_settings_appearance(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let mut swatches = vec![
+            self.palette_swatch(
+                "swatch-bg".to_string(),
+                format!(
+                    "Edit background {}",
+                    aspi_k_themes::format_hex(palette.background)
+                ),
+                palette.background,
+                2,
+                cx,
+            ),
+            self.palette_swatch(
+                "swatch-fg".to_string(),
+                format!(
+                    "Edit foreground {}",
+                    aspi_k_themes::format_hex(palette.foreground)
+                ),
+                palette.foreground,
+                1,
+                cx,
+            ),
+            self.palette_swatch(
+                "swatch-cursor".to_string(),
+                format!("Edit cursor {}", aspi_k_themes::format_hex(palette.cursor)),
+                palette.cursor,
+                3,
+                cx,
+            ),
+            self.palette_swatch(
+                "swatch-selection".to_string(),
+                format!(
+                    "Edit selection {}",
+                    aspi_k_themes::format_hex(palette.selection)
+                ),
+                palette.selection,
+                4,
+                cx,
+            ),
+        ];
+        for (index, color) in palette.ansi.iter().enumerate() {
+            swatches.push(self.palette_swatch(
+                format!("swatch-ansi-{index}"),
+                format!("Edit ANSI {index} {}", aspi_k_themes::format_hex(*color)),
+                *color,
+                5,
+                cx,
+            ));
+        }
+        let font = self.config.font.size;
+        let family = self.config.font.family.clone();
+        let fallbacks = self.config.font.fallbacks.join(", ");
+        let import = self
+            .config
+            .theme
+            .import
+            .clone()
+            .unwrap_or_else(|| "(none)".to_string());
+        let override_count = usize::from(self.config.theme.overrides.foreground.is_some())
+            + usize::from(self.config.theme.overrides.background.is_some())
+            + usize::from(self.config.theme.overrides.cursor.is_some())
+            + usize::from(self.config.theme.overrides.selection.is_some())
+            + usize::from(self.config.theme.overrides.ansi.is_some());
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.stepper_row(
+                "Theme",
+                "theme",
+                self.config.theme.name.clone(),
+                1,
+                cx,
+                Self::step_theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Font size")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("font-dec")
+                                    .role(Role::Button)
+                                    .aria_label("Decrease font size")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.step_font(-1.0, cx)),
+                                    )
+                                    .child("−"),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x00c8_d3e0))
+                                    .child(SharedString::from(format!("{font:.0}"))),
+                            )
+                            .child(
+                                div()
+                                    .id("font-inc")
+                                    .role(Role::Button)
+                                    .aria_label("Increase font size")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.step_font(1.0, cx)),
+                                    )
+                                    .child("+"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Ligatures")
+                    .child(
+                        div()
+                            .id("ligatures-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Ligatures")
+                            .aria_toggled(Toggled::from(self.config.font.ligatures))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_ligatures(cx);
+                            }))
+                            .child(if self.config.font.ligatures {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div().flex().flex_col().gap_0p5().child("Font").child(
+                            div()
+                                .text_color(rgb(0x0093_a4bb))
+                                .child(SharedString::from(format!("{family} · {fallbacks}"))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("font-choose")
+                                    .role(Role::Button)
+                                    .aria_label("Choose font family")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.open_font_picker(cx);
+                                    }))
+                                    .child("Choose…"),
+                            )
+                            .child(
+                                div()
+                                    .id("font-edit")
+                                    .role(Role::Button)
+                                    .aria_label("Edit font")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.open_font_form(cx)),
+                                    )
+                                    .child("Edit…"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Theme import & colours")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                format!("{import} · {override_count} override(s)"),
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("theme-edit")
+                            .role(Role::Button)
+                            .aria_label("Edit theme import and colours")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.open_theme_form(0, cx)))
+                            .child("Edit…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .child("Palette preview")
+                    .child(
+                        div()
+                            .text_color(rgb(0x0093_a4bb))
+                            .child("Click a swatch to edit its colour hex"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .children(swatches),
+                    ),
+            )
+    }
+
+    fn render_settings_layouts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layouts = session::load_layouts(&session::layouts_path());
+        let default_name = self.config.default_layout.clone();
+        let rows: Vec<_> = layouts
+            .iter()
+            .enumerate()
+            .map(|(index, (name, nodes))| {
+                let is_default = default_name.as_deref() == Some(name.as_str());
+                let load_name = name.clone();
+                let default_for = name.clone();
+                let rename_name = name.clone();
+                let delete_name = name.clone();
+                div()
+                    .id(SharedString::from(format!("layout-row-{index}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(SharedString::from(format!(
+                                "{name}{}",
+                                if is_default { " (default)" } else { "" }
+                            )))
+                            .child(
+                                div()
+                                    .text_color(rgb(0x0093_a4bb))
+                                    .child(SharedString::from(format!("{} tab(s)", nodes.len()))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("layout-load-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Load layout {name}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.apply_layout(&load_name, cx);
+                                        this.settings_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child("Load"),
+                            )
+                            .when(!is_default, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("layout-default-{index}")))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Set {name} as default layout"))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                                            this.config.default_layout = Some(default_for.clone());
+                                            this.persist_config();
+                                            cx.notify();
+                                        }))
+                                        .child("Default"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("layout-rename-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Rename layout {name}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.rename_layout_prompt =
+                                            Some((rename_name.clone(), rename_name.clone()));
+                                        cx.notify();
+                                    }))
+                                    .child("Rename"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("layout-delete-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Delete layout {name}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x004a_1f24)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.delete_layout(&delete_name, cx);
+                                    }))
+                                    .child("Delete"),
+                            ),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(layouts.is_empty(), |list| {
+                list.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(0x0093_a4bb))
+                        .child("No saved layouts yet."),
+                )
+            })
+            .children(rows)
+            .child(
+                div()
+                    .id("layout-save")
+                    .role(Role::Button)
+                    .aria_label("Save current layout as")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .mt_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.settings_open = false;
+                        this.layout_prompt = Some(String::new());
+                        cx.notify();
+                    }))
+                    .child("Save current layout as…"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("layouts-export")
+                            .role(Role::Button)
+                            .aria_label("Export layouts")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::LayoutsExport, cx);
+                            }))
+                            .child("Export layouts…"),
+                    )
+                    .child(
+                        div()
+                            .id("layouts-import")
+                            .role(Role::Button)
+                            .aria_label("Import layouts")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
+                            }))
+                            .child("Import layouts…"),
+                    ),
+            )
+            .when(default_name.is_some(), |list| {
+                list.child(
+                    div()
+                        .id("layout-default-none")
+                        .role(Role::Button)
+                        .aria_label("Use last session at launch instead of a default layout")
+                        .flex()
+                        .justify_center()
+                        .px_3()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .bg(rgb(TAB_IDLE))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            this.config.default_layout = None;
+                            this.persist_config();
+                            cx.notify();
+                        }))
+                        .child("Use last session at launch"),
+                )
+            })
+    }
+
+    fn render_settings_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let actions: Vec<String> = aspi_k_config::default_keys().into_keys().collect();
+        let resolved = self.keys.clone();
+        let overrides = self.config.keys.clone();
+        let rows: Vec<_> = actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                let chord = resolved
+                    .get(action)
+                    .cloned()
+                    .unwrap_or_else(|| "(unbound)".to_string());
+                let bound = resolved.contains_key(action);
+                let overridden = overrides.contains_key(action);
+                let conflicts = if bound {
+                    key_conflicts(&resolved, action, &chord)
+                } else {
+                    Vec::new()
+                };
+                let rebind_action = action.clone();
+                let unbind_action = action.clone();
+                let reset_action = action.clone();
+                div()
+                    .id(SharedString::from(format!("key-row-{index}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w(px(120.0))
+                                    .child(SharedString::from(action.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(if conflicts.is_empty() {
+                                        0x00a9_b9cf
+                                    } else {
+                                        0x00fbbf24
+                                    }))
+                                    .child(SharedString::from(if conflicts.is_empty() {
+                                        chord
+                                    } else {
+                                        format!("{chord} ⚠ {}", conflicts.join(", "))
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("key-rebind-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Rebind {action}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.key_capture = Some(rebind_action.clone());
+                                        cx.notify();
+                                    }))
+                                    .child("Rebind"),
+                            )
+                            .when(bound, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("key-unbind-{index}")))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Unbind {action}"))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                                            this.unbind_action(&unbind_action, cx);
+                                        }))
+                                        .child("Unbind"),
+                                )
+                            })
+                            .when(overridden, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("key-reset-{index}")))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Reset {action}"))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                                            this.reset_binding(&reset_action, cx);
+                                        }))
+                                        .child("Reset"),
+                                )
+                            }),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Click Rebind, then press the new shortcut. Esc cancels."),
+            )
+            .children(rows)
+    }
+
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_page = self.settings_page;
+        let tabs: Vec<_> = [
+            (SettingsPage::General, "General"),
+            (SettingsPage::Profiles, "Profiles"),
+            (SettingsPage::Appearance, "Appearance"),
+            (SettingsPage::Layouts, "Layouts"),
+            (SettingsPage::Keys, "Keys"),
+        ]
+        .into_iter()
+        .map(|(page, label)| {
+            div()
+                .id(SharedString::from(format!("settings-tab-{label}")))
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(current_page == page)
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .cursor(CursorStyle::PointingHand)
+                .bg(rgb(if current_page == page {
+                    0x0031_3d4f
+                } else {
+                    TAB_IDLE
+                }))
+                .text_color(rgb(if current_page == page {
+                    0x00ff_ffff
+                } else {
+                    DIM
+                }))
+                .hover(|s| s.bg(rgb(0x0026_3345)))
+                .on_click(cx.listener(move |this, _e, _w, cx| {
+                    this.settings_page = page;
+                    cx.notify();
+                }))
+                .child(label)
+        })
+        .collect();
+        let content: gpui::AnyElement = match current_page {
+            SettingsPage::General => self.render_settings_general(cx).into_any_element(),
+            SettingsPage::Profiles => self.render_settings_profiles(cx).into_any_element(),
+            SettingsPage::Appearance => self.render_settings_appearance(cx).into_any_element(),
+            SettingsPage::Layouts => self.render_settings_layouts(cx).into_any_element(),
+            SettingsPage::Keys => self.render_settings_keys(cx).into_any_element(),
+        };
+        let mut panel =
+            div()
+                .id("settings-panel")
+                .role(Role::Dialog)
+                .aria_label("Settings")
+                .occlude()
+                .absolute()
+                .top(px(56.0))
+                .right(px(40.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .w(px(470.0))
+                .max_h(px(520.0))
+                .rounded(px(8.0))
+                .bg(rgb(0x001a_2432))
+                .border_1()
+                .border_color(rgb(0x0040_5068))
+                .font_family(FONT)
+                .text_sm()
+                .text_color(rgb(0x00e8_eff8))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .child(div().text_color(rgb(0x00a9_b9cf)).child("Settings"))
+                        .child(div().text_color(rgb(0x0078_879c)).child(SharedString::from(
+                            format!("aspi-k v{}", env!("CARGO_PKG_VERSION")),
+                        ))),
+                )
+                .child(
+                    div()
+                        .id("settings-tabs")
+                        .role(Role::TabList)
+                        .aria_label("Settings sections")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .children(tabs),
+                );
+        if let Some(err) = &self.config_error {
+            panel = panel.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        }
+        if let Some(notice) = &self.notice {
+            panel = panel.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x001f_3548))
+                    .text_color(rgb(0x009e_d8ff))
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .id("settings-content")
+                    .max_h(px(400.0))
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .child(
+                div()
                     .id("settings-close")
+                    .role(Role::Button)
+                    .aria_label("Done")
                     .flex()
                     .justify_center()
                     .px_3()
@@ -1971,17 +6219,287 @@ impl TerminalApp {
             )
     }
 
+    fn render_font_picker(
+        &self,
+        picker: &FontPickerState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let total = picker.names.len();
+        let window_size = 12_usize;
+        let start = picker
+            .selected
+            .saturating_sub(window_size / 2)
+            .min(total.saturating_sub(window_size));
+        let end = (start + window_size).min(total);
+        let rows: Vec<_> = (start..end)
+            .map(|index| {
+                let name = picker.names[index].clone();
+                let selected = index == picker.selected;
+                div()
+                    .id(SharedString::from(format!("font-pick-{index}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.clone())
+                    .aria_selected(selected)
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if selected { 0x0031_3d4f } else { TAB_IDLE }))
+                    .text_color(rgb(if selected { 0x00ff_ffff } else { DIM }))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0026_3345)))
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        this.apply_font_picker(name.clone(), cx);
+                    }))
+                    .child(SharedString::from(picker.names[index].clone()))
+            })
+            .collect();
+        div()
+            .id("font-picker")
+            .role(Role::ListBox)
+            .aria_label("Choose font family")
+            .occlude()
+            .absolute()
+            .top(px(110.0))
+            .left(px(150.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(360.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child(SharedString::from(format!(
+                        "Font family ({}/{total})",
+                        picker.selected + 1
+                    ))),
+            )
+            .children(rows)
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("↑↓ choose · Enter applies · Esc cancels"),
+            )
+    }
+
+    fn render_form(&self, form: &ConfigForm, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<_> = form
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let active = form.active == index;
+                div()
+                    .id(SharedString::from(format!("form-field-{index}")))
+                    .role(Role::TextInput)
+                    .aria_label(field.label)
+                    .aria_value(field.value.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if active { 0x0031_3d4f } else { TAB_IDLE }))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        if let Some(form) = &mut this.form {
+                            form.active = index;
+                            form.error = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .flex_none()
+                            .text_color(rgb(0x00a9_b9cf))
+                            .child(field.label),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .text_color(rgb(0x00e8_eff8))
+                            .child(SharedString::from(format!(
+                                "{}{}",
+                                field.value,
+                                if active { "▏" } else { "" }
+                            ))),
+                    )
+            })
+            .collect();
+        let help = match form.kind {
+            FormKind::Theme => {
+                "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16"
+            }
+            FormKind::Profile { .. } => {
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target/remote command override shell"
+            }
+            FormKind::Transfer { .. } => {
+                "Tab/↑↓ switch field · Enter runs transfer in the background · Esc cancels · ~ expands locally/remotely"
+            }
+            FormKind::Hotkey => {
+                "Global hotkey syntax (global-hotkey): e.g. ctrl+Backquote, Super+Space; empty disables · Enter saves · Esc cancels"
+            }
+            FormKind::Font => {
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
+            }
+        };
+        let mut body = div()
+            .id("config-form")
+            .role(Role::Dialog)
+            .aria_label(form.title.clone())
+            .occlude()
+            .absolute()
+            .top(px(90.0))
+            .left(px(170.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(560.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child(SharedString::from(form.title.clone())),
+            )
+            .children(rows);
+        if let Some(err) = &form.error {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        } else if let Some(warning) = form_warning(form, &self.config) {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_3a10))
+                    .text_color(rgb(0x00fbbf24))
+                    .child(SharedString::from(format!("⚠ {warning}"))),
+            );
+        }
+        body.child(div().px_3().py_1().text_color(rgb(0x0093_a4bb)).child(help))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("form-cancel")
+                            .role(Role::Button)
+                            .aria_label("Cancel")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.form = None;
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .id("form-save")
+                            .role(Role::Button)
+                            .aria_label("Save")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(0x0031_3d4f))
+                            .hover(|s| s.bg(rgb(0x0026_3345)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.submit_form(cx)))
+                            .child("Save"),
+                    ),
+            )
+    }
+
+    fn render_key_capture(&self, action: &str) -> impl IntoElement {
+        div()
+            .id("key-capture")
+            .role(Role::Dialog)
+            .aria_label("Rebind shortcut")
+            .occlude()
+            .absolute()
+            .top(px(170.0))
+            .left(px(250.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .w(px(400.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(SharedString::from(format!("Rebind: {action}")))
+            .child(
+                div()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Press the new shortcut now (e.g. Ctrl+Shift+T)"),
+            )
+            .child(div().text_color(rgb(0x0093_a4bb)).child("Esc cancels"))
+    }
+
     fn render_picker(&mut self, selected: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let names = aspi_k_config::profile_names(&self.config);
         let rows: Vec<_> = names
             .iter()
             .enumerate()
             .map(|(index, name)| {
-                let shell = aspi_k_config::profile_named(&self.config, Some(name))
-                    .shell
-                    .unwrap_or_else(|| "default".to_string());
+                let profile = aspi_k_config::profile_named(&self.config, Some(name));
+                let shell = profile_command_preview(&profile);
+                let label = profile
+                    .group
+                    .as_deref()
+                    .map(|group| format!("[{group}] {name}"))
+                    .unwrap_or_else(|| name.clone());
                 div()
                     .id(SharedString::from(format!("picker-{index}")))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.clone())
+                    .aria_selected(index == selected)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2000,12 +6518,15 @@ impl TerminalApp {
                         this.picker = Some(index);
                         this.confirm_picker(cx);
                     }))
-                    .child(SharedString::from(name.clone()))
+                    .child(SharedString::from(label))
                     .child(SharedString::from(shell))
             })
             .collect();
 
         div()
+            .id("profile-picker")
+            .role(Role::ListBox)
+            .aria_label("Open a tab with profile")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -2063,12 +6584,19 @@ impl TerminalApp {
     /// Run the query against the active tab and jump to the first hit.
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette;
-        let query = match &self.search {
-            Some(state) => state.query.clone(),
+        let (query, case_sensitive, whole_word, regex) = match &self.search {
+            Some(state) => (
+                state.query.clone(),
+                state.case_sensitive,
+                state.whole_word,
+                state.regex,
+            ),
             None => return,
         };
         let tab = self.active_mut();
-        let matches = tab.term.search(&query);
+        let matches = tab
+            .term
+            .search_with_regex_options(&query, case_sensitive, whole_word, regex);
         if let Some(first) = matches.first() {
             tab.term.scroll_to_line(first.line);
         }
@@ -2120,10 +6648,31 @@ impl TerminalApp {
     }
 
     /// Run a named action from the keymap. Returns false for unknown names.
-    fn run_action(&mut self, action: &str, cx: &mut Context<Self>) -> bool {
+    fn run_action(&mut self, action: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match action {
             "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
+            "reopen_tab" => self.reopen_closed_tab(cx),
+            "rename_tab" => {
+                let index = self.active;
+                self.open_rename_tab_prompt(index, cx);
+            }
+            "duplicate_tab" => self.duplicate_tab(cx),
+            "pane_maximize" => {
+                self.active_tab_mut().toggle_maximize();
+                cx.notify();
+            }
+            "swap_pane_next" => self.swap_focused_pane(true, cx),
+            "swap_pane_prev" => self.swap_focused_pane(false, cx),
+            "grow_pane" => self.resize_focused_pane(0.05, cx),
+            "shrink_pane" => self.resize_focused_pane(-0.05, cx),
+            "rotate_split" => self.rotate_focused_split(cx),
+            "clear_scrollback" => self.clear_scrollback(cx),
+            "select_all" => self.select_all(cx),
+            "reset_terminal" => self.reset_terminal(cx),
+            "copy_screen" => self.copy_screen(cx),
+            "copy_current_line" => self.copy_current_line(cx),
+            "clear_selection" => self.clear_selection(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {
@@ -2181,6 +6730,7 @@ impl TerminalApp {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let prepared = self.active().term.prepare_paste(&text);
                     self.active_mut().write(prepared.as_bytes());
+                    self.last_input = Instant::now();
                 }
             }
             "profile_picker" => self.open_picker(cx),
@@ -2189,6 +6739,10 @@ impl TerminalApp {
                     query: String::new(),
                     matches: Vec::new(),
                     current: 0,
+                    case_sensitive: false,
+                    whole_word: false,
+                    regex: false,
+                    history_pos: None,
                 });
                 cx.notify();
             }
@@ -2219,6 +6773,18 @@ impl TerminalApp {
                     tab.refresh(&palette);
                     cx.notify();
                 }
+            }
+            "minimize_window" => {
+                window.minimize_window();
+                cx.notify();
+            }
+            "maximize_window" => {
+                window.zoom_window();
+                cx.notify();
+            }
+            "toggle_fullscreen" => {
+                window.toggle_fullscreen();
+                cx.notify();
             }
             "settings" => {
                 self.settings_open = !self.settings_open;
@@ -2293,16 +6859,106 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.closed_tabs.pop() else {
+            return;
+        };
+        let tab = Tab::from_session(&self.palette, &self.config, &node);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        if stats_enabled() {
+            eprintln!("aspi-k tabs: reopened closed tab");
+        }
+        cx.notify();
+    }
+
+    fn duplicate_tab(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        self.duplicate_tab_at(index, cx);
+    }
+
+    fn duplicate_tab_at(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(source) = self.tabs.get(index) else {
+            return;
+        };
+        let focused = source.focused();
+        let profile = focused.profile.clone();
+        let cwd = focused.current_cwd();
+        let custom_title = source.custom_title.clone();
+        let mut tab = Tab::new_with_profile_at(
+            &self.palette,
+            &self.config,
+            profile.as_deref(),
+            cwd.as_deref().map(std::path::Path::new),
+        );
+        tab.custom_title = custom_title;
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k tabs: duplicated -> {} tabs, active {}",
+                self.tabs.len(),
+                self.active
+            );
+        }
+        cx.notify();
+    }
+
+    fn open_rename_tab_prompt(&mut self, index: usize, cx: &mut Context<Self>) {
+        let current = self
+            .tabs
+            .get(index)
+            .and_then(|tab| tab.custom_title.clone())
+            .unwrap_or_default();
+        self.rename_tab_prompt = Some((index, current));
+        self.tab_menu = None;
+        cx.notify();
+    }
+
+    fn run_tab_menu_item(&mut self, tab: usize, item: usize, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        match item {
+            0 => {
+                if tab < self.tabs.len() {
+                    self.switch_tab(tab, cx);
+                    self.open_rename_tab_prompt(tab, cx);
+                }
+            }
+            1 => self.duplicate_tab_at(tab, cx),
+            2 => self.open_tab(cx),
+            3 => self.close_tab(tab, cx),
+            _ => {}
+        }
+    }
+
     /// Close the tab at `index`. Closing the last tab closes the window.
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
         }
+        self.tab_menu = None;
+        let node = self.tabs[index].session_node();
+        self.closed_tabs.push(node);
+        if self.closed_tabs.len() > 10 {
+            self.closed_tabs.remove(0);
+        }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
-            // Last tab closed deliberately: start fresh next time.
-            let _ = session::save(&session::default_path(), &[]);
-            cx.quit();
+            if self.persist_session {
+                // Last tab closed deliberately: start fresh next time.
+                let _ = session::save_with_bounds(
+                    &self.session_path,
+                    &[],
+                    self.window_geometry.as_ref(),
+                );
+                cx.quit();
+            } else {
+                // Secondary windows do not own the saved session; keep the app
+                // alive with a fresh tab instead of quitting all windows.
+                self.tabs.push(Tab::new(&self.palette, &self.config));
+                self.active = 0;
+                cx.notify();
+            }
             return;
         }
         if self.active >= self.tabs.len() {
@@ -2344,6 +7000,7 @@ impl TerminalApp {
         self.settings_open = false;
         if index < self.tabs.len() && index != self.active {
             self.active = index;
+            self.tabs[index].focused_mut().bell = false;
             if stats_enabled() {
                 eprintln!("aspi-k tabs: switch -> active {}", self.active);
             }
@@ -2361,14 +7018,377 @@ impl TerminalApp {
         } else {
             (self.active + len - 1) % len
         };
+        self.tabs[self.active].focused_mut().bell = false;
         if stats_enabled() {
             eprintln!("aspi-k tabs: cycle -> active {}", self.active);
         }
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
+
+        // Waiting for a shortcut to bind: the next non-modifier key wins.
+        if let Some(action) = self.key_capture.clone() {
+            let key = event.keystroke.key.as_str();
+            if key == "escape" {
+                self.key_capture = None;
+                cx.notify();
+                return;
+            }
+            if matches!(
+                key,
+                "" | "shift"
+                    | "control"
+                    | "alt"
+                    | "platform"
+                    | "cmd"
+                    | "super"
+                    | "meta"
+                    | "capslock"
+                    | "function"
+            ) {
+                return;
+            }
+            let mut chord = String::new();
+            if modifiers.control {
+                chord.push_str("ctrl-");
+            }
+            if modifiers.alt {
+                chord.push_str("alt-");
+            }
+            if modifiers.shift {
+                chord.push_str("shift-");
+            }
+            if modifiers.platform {
+                chord.push_str("platform-");
+            }
+            chord.push_str(&key.to_ascii_lowercase());
+            self.config.keys.insert(action.clone(), chord.clone());
+            self.persist_config();
+            self.keys = aspi_k_config::resolve_keys(&self.config);
+            self.key_capture = None;
+            if stats_enabled() {
+                eprintln!("aspi-k keys: bound {action:?} -> {chord:?}");
+            }
+            cx.notify();
+            return;
+        }
+
+        // The config form modal owns the keyboard while open.
+        if self.form.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.form = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.submit_form(cx);
+                    return;
+                }
+                "tab" | "down" => {
+                    if let Some(form) = &mut self.form {
+                        let count = form.fields.len().max(1);
+                        form.active = (form.active + 1) % count;
+                        form.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    if let Some(form) = &mut self.form {
+                        let count = form.fields.len().max(1);
+                        form.active = (form.active + count - 1) % count;
+                        form.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some(form) = &mut self.form
+                        && let Some(field) = form.fields.get_mut(form.active)
+                    {
+                        field.value.pop();
+                        form.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control && !modifiers.alt {
+                let typed = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|text| {
+                        let mut chars = text.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if !c.is_control() => Some(c),
+                            _ => None,
+                        }
+                    })
+                    .or_else(|| {
+                        let mut chars = key.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if !c.is_control() => Some(c),
+                            _ => None,
+                        }
+                    });
+                if let Some(ch) = typed {
+                    if let Some(form) = &mut self.form
+                        && let Some(field) = form.fields.get_mut(form.active)
+                    {
+                        field.value.push(ch);
+                        form.error = None;
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        // The font picker owns the keyboard while open.
+        if self.font_picker.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.font_picker = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    let chosen = self
+                        .font_picker
+                        .as_ref()
+                        .and_then(|picker| picker.names.get(picker.selected).cloned());
+                    if let Some(name) = chosen {
+                        self.apply_font_picker(name, cx);
+                    }
+                    return;
+                }
+                "up" => {
+                    if let Some(picker) = &mut self.font_picker {
+                        let count = picker.names.len().max(1);
+                        picker.selected = (picker.selected + count - 1) % count;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "down" => {
+                    if let Some(picker) = &mut self.font_picker {
+                        let count = picker.names.len().max(1);
+                        picker.selected = (picker.selected + 1) % count;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        // A confirmation dialog owns the keyboard while open.
+        if self.confirm.is_some() {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    self.confirm = None;
+                    cx.notify();
+                }
+                "enter" => self.confirm_accept(cx),
+                _ => {}
+            }
+            return;
+        }
+
+        // The config export/import path prompt owns the keyboard while open.
+        if self.config_io_prompt.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.config_io_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.submit_config_io_prompt(cx);
+                    return;
+                }
+                "backspace" => {
+                    if let Some(prompt) = &mut self.config_io_prompt {
+                        prompt.value.pop();
+                        prompt.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|c| {
+                        if c.chars().count() == 1 {
+                            c.chars().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let mut it = key.chars();
+                        match (it.next(), it.next()) {
+                            (Some(c), None) => Some(c),
+                            _ => None,
+                        }
+                    })
+                && let Some(prompt) = &mut self.config_io_prompt
+            {
+                prompt.value.push(ch);
+                prompt.error = None;
+                cx.notify();
+            }
+            return;
+        }
+
+        // The rename-layout prompt owns the keyboard while open.
+        if self.rename_layout_prompt.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.rename_layout_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    if let Some((old, new)) = self.rename_layout_prompt.take() {
+                        let new = new.trim().to_string();
+                        if !new.is_empty() {
+                            let path = session::layouts_path();
+                            let layouts = session::load_layouts(&path);
+                            if let Some(renamed) = session::rename_layout(&layouts, &old, &new) {
+                                match session::save_layouts(&path, &renamed) {
+                                    Ok(()) => {
+                                        if self.config.default_layout.as_deref()
+                                            == Some(old.as_str())
+                                        {
+                                            self.config.default_layout = Some(new.clone());
+                                            self.persist_config();
+                                        }
+                                        if stats_enabled() {
+                                            eprintln!("aspi-k layout: renamed {old:?} -> {new:?}");
+                                        }
+                                    }
+                                    Err(err) => {
+                                        eprintln!("aspi-k: could not save layouts: {err}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some((_, new)) = &mut self.rename_layout_prompt {
+                        new.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|c| {
+                        if c.chars().count() == 1 {
+                            c.chars().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let mut it = key.chars();
+                        match (it.next(), it.next()) {
+                            (Some(c), None) => Some(c),
+                            _ => None,
+                        }
+                    })
+                && let Some((_, new)) = &mut self.rename_layout_prompt
+            {
+                new.push(ch);
+                cx.notify();
+            }
+            return;
+        }
+
+        // The rename-tab prompt owns the keyboard while open.
+        if self.rename_tab_prompt.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.rename_tab_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    if let Some((index, title)) = self.rename_tab_prompt.take() {
+                        let title = title.trim();
+                        if let Some(tab) = self.tabs.get_mut(index) {
+                            tab.custom_title = if title.is_empty() {
+                                None
+                            } else {
+                                Some(display_title(title))
+                            };
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some((_, title)) = &mut self.rename_tab_prompt {
+                        title.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|c| {
+                        if c.chars().count() == 1 {
+                            c.chars().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let mut it = key.chars();
+                        match (it.next(), it.next()) {
+                            (Some(c), None) => Some(c),
+                            _ => None,
+                        }
+                    })
+                && let Some((_, title)) = &mut self.rename_tab_prompt
+            {
+                title.push(ch);
+                cx.notify();
+            }
+            return;
+        }
 
         // The profile-name prompt owns the keyboard while open.
         if self.profile_prompt.is_some() {
@@ -2430,7 +7450,17 @@ impl TerminalApp {
                         .trim()
                         .to_string();
                     if !name.is_empty() {
-                        self.save_layout_named(&name, cx);
+                        let exists = session::load_layouts(&session::layouts_path())
+                            .iter()
+                            .any(|(existing, _)| existing == &name);
+                        if exists {
+                            self.confirm = Some(ConfirmPrompt {
+                                action: ConfirmAction::OverwriteLayout(name.clone()),
+                                message: format!("Overwrite saved layout \"{name}\"?"),
+                            });
+                        } else {
+                            self.save_layout_named(&name, cx);
+                        }
                     }
                     cx.notify();
                     return;
@@ -2488,7 +7518,7 @@ impl TerminalApp {
                     return;
                 }
                 "enter" => {
-                    self.run_command(cx);
+                    self.run_command(window, cx);
                     return;
                 }
                 "backspace" => {
@@ -2512,6 +7542,34 @@ impl TerminalApp {
                     state.selected = 0;
                 }
                 cx.notify();
+            }
+            return;
+        }
+
+        // The tab context menu owns the keyboard while open.
+        if let Some((tab, selected, _, _)) = self.tab_menu {
+            match event.keystroke.key.as_str() {
+                "up" => {
+                    self.tab_menu = Some((
+                        tab,
+                        (selected + TAB_MENU_ITEMS.len() - 1) % TAB_MENU_ITEMS.len(),
+                        0.0,
+                        0.0,
+                    ));
+                    cx.notify();
+                }
+                "down" => {
+                    self.tab_menu = Some((tab, (selected + 1) % TAB_MENU_ITEMS.len(), 0.0, 0.0));
+                    cx.notify();
+                }
+                "escape" => {
+                    self.tab_menu = None;
+                    cx.notify();
+                }
+                "enter" => {
+                    self.run_tab_menu_item(tab, selected, cx);
+                }
+                _ => {}
             }
             return;
         }
@@ -2572,24 +7630,53 @@ impl TerminalApp {
 
         // Configured keymap (defaults + [keys] overrides) owns every bound chord.
         if let Some(action) = self.keymap_action(&event.keystroke)
-            && self.run_action(&action, cx)
+            && self.run_action(&action, window, cx)
         {
             return;
         }
 
         // The search box owns the keyboard while it is open.
         if self.search.is_some() {
+            if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("i") {
+                if let Some(state) = &mut self.search {
+                    state.case_sensitive = !state.case_sensitive;
+                }
+                self.run_search(cx);
+                return;
+            }
+            if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("w") {
+                if let Some(state) = &mut self.search {
+                    state.whole_word = !state.whole_word;
+                }
+                self.run_search(cx);
+                return;
+            }
+            if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("r") {
+                if let Some(state) = &mut self.search {
+                    state.regex = !state.regex;
+                }
+                self.run_search(cx);
+                return;
+            }
             match event.keystroke.key.as_str() {
                 "escape" => {
+                    self.remember_search();
                     let palette = self.palette;
                     self.search = None;
                     self.active_mut().refresh(&palette);
                     cx.notify();
                 }
                 "enter" => self.step_search(!event.keystroke.modifiers.shift, cx),
+                "up" => {
+                    self.search_history_step(true, cx);
+                }
+                "down" => {
+                    self.search_history_step(false, cx);
+                }
                 "backspace" => {
                     if let Some(state) = &mut self.search {
                         state.query.pop();
+                        state.history_pos = None;
                     }
                     self.run_search(cx);
                 }
@@ -2617,6 +7704,7 @@ impl TerminalApp {
                     {
                         if let Some(state) = &mut self.search {
                             state.query.push(ch);
+                            state.history_pos = None;
                         }
                         self.run_search(cx);
                     }
@@ -2641,10 +7729,16 @@ impl TerminalApp {
         // Printable text is sent here, from the key event: going through the IME
         // handler instead makes every character arrive one keystroke late, because
         // the commit only lands when the *next* key updates the composition.
-        let Some(bytes) = Self::encode_key(&event.keystroke) else {
+        let flags = self.active().term.kitty_keyboard_flags();
+        let event_type = if event.is_held { 2 } else { 1 };
+        let app_cursor = self.active().term.application_cursor_keys();
+        let Some(bytes) =
+            Self::encode_key_with_options(&event.keystroke, flags, event_type, app_cursor)
+        else {
             return;
         };
         self.typed += 1;
+        self.last_input = Instant::now();
         self.active_mut().write(&bytes);
     }
 
@@ -2654,8 +7748,15 @@ impl TerminalApp {
     /// M1 needs "I can type into it", and the full keymap with configurable
     /// bindings and the kitty protocol is M3 work. Anything unmapped is dropped
     /// rather than guessed at.
+    /// Legacy (non-kitty) key encoding. Kept for tests and as the fallback when the
+    /// active terminal has not enabled the kitty keyboard protocol.
+    #[cfg(test)]
     #[must_use]
     pub fn encode_key(keystroke: &gpui::Keystroke) -> Option<Vec<u8>> {
+        Self::encode_key_legacy(keystroke, false)
+    }
+
+    fn encode_key_legacy(keystroke: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         let ctrl = keystroke.modifiers.control;
         let alt = keystroke.modifiers.alt;
 
@@ -2664,12 +7765,12 @@ impl TerminalApp {
             "tab" => "\t".to_string(),
             "backspace" => "\x7f".to_string(),
             "escape" => "\x1b".to_string(),
-            "up" => "\x1b[A".to_string(),
-            "down" => "\x1b[B".to_string(),
-            "right" => "\x1b[C".to_string(),
-            "left" => "\x1b[D".to_string(),
-            "home" => "\x1b[H".to_string(),
-            "end" => "\x1b[F".to_string(),
+            "up" => if app_cursor { "\x1bOA" } else { "\x1b[A" }.to_string(),
+            "down" => if app_cursor { "\x1bOB" } else { "\x1b[B" }.to_string(),
+            "right" => if app_cursor { "\x1bOC" } else { "\x1b[C" }.to_string(),
+            "left" => if app_cursor { "\x1bOD" } else { "\x1b[D" }.to_string(),
+            "home" => if app_cursor { "\x1bOH" } else { "\x1b[H" }.to_string(),
+            "end" => if app_cursor { "\x1bOF" } else { "\x1b[F" }.to_string(),
             "pageup" => "\x1b[5~".to_string(),
             "pagedown" => "\x1b[6~".to_string(),
             "delete" => "\x1b[3~".to_string(),
@@ -2722,6 +7823,184 @@ impl TerminalApp {
         Some(seq.into_bytes())
     }
 
+    /// Kitty functional key codepoints from the protocol's private-use table.
+    fn kitty_functional_key(key: &str) -> Option<u32> {
+        match key {
+            "escape" => Some(27),
+            "enter" => Some(13),
+            "tab" => Some(9),
+            "backspace" => Some(127),
+            "insert" => Some(57348),
+            "delete" => Some(57349),
+            "left" => Some(57350),
+            "right" => Some(57351),
+            "up" => Some(57352),
+            "down" => Some(57353),
+            "pageup" => Some(57354),
+            "pagedown" => Some(57355),
+            "home" => Some(57356),
+            "end" => Some(57357),
+            _ if key.starts_with('f') => key[1..]
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=35).contains(n))
+                .map(|n| 57363 + n),
+            _ => None,
+        }
+    }
+
+    /// Translate a keystroke using the kitty keyboard protocol flags active on
+    /// the terminal. `event_type` is 1 = press, 2 = repeat, 3 = release.
+    fn encode_key_with_mode(
+        keystroke: &gpui::Keystroke,
+        flags: u8,
+        event_type: u8,
+    ) -> Option<Vec<u8>> {
+        Self::encode_key_with_options(keystroke, flags, event_type, false)
+    }
+
+    fn encode_key_with_options(
+        keystroke: &gpui::Keystroke,
+        flags: u8,
+        event_type: u8,
+        app_cursor: bool,
+    ) -> Option<Vec<u8>> {
+        if flags == 0 {
+            return Self::encode_key_legacy(keystroke, app_cursor);
+        }
+        let ctrl = keystroke.modifiers.control;
+        let alt = keystroke.modifiers.alt;
+        let shift = keystroke.modifiers.shift;
+        let platform = keystroke.modifiers.platform;
+        let key = keystroke.key.as_str();
+        let functional = Self::kitty_functional_key(key);
+        let use_csi = flags & 8 != 0
+            || flags & 2 != 0
+            || flags & 4 != 0
+            || functional.is_some()
+            || ctrl
+            || alt
+            || platform;
+        if !use_csi {
+            return Self::encode_key_legacy(keystroke, app_cursor);
+        }
+        let mut mods = 0_u8;
+        if shift {
+            mods |= 1;
+        }
+        if alt {
+            mods |= 2;
+        }
+        if ctrl {
+            mods |= 4;
+        }
+        if platform {
+            mods |= 8;
+        }
+        let key_char = keystroke.key_char.as_deref().and_then(|text| {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(c),
+                _ => None,
+            }
+        });
+        let (base, shifted, text) = if let Some(code) = functional {
+            (code, None, None)
+        } else if key == "space" {
+            (32_u32, None, Some(32_u32))
+        } else {
+            let key_chars: Vec<char> = key.chars().collect();
+            let base_ch = if key_chars.len() == 1 {
+                key_chars[0]
+            } else if let Some(ch) = key_char {
+                ch
+            } else {
+                return Self::encode_key_legacy(keystroke, app_cursor);
+            };
+            let base_cp = base_ch as u32;
+            let mut shifted_cp = None;
+            let mut text_cp = None;
+            if shift {
+                if let Some(ch) = key_char {
+                    if ch != base_ch {
+                        shifted_cp = Some(ch as u32);
+                        text_cp = Some(ch as u32);
+                    }
+                } else if base_ch.is_ascii_alphabetic() {
+                    let upper = base_ch.to_ascii_uppercase();
+                    shifted_cp = Some(upper as u32);
+                    text_cp = Some(upper as u32);
+                }
+            }
+            if !shift && let Some(ch) = key_char {
+                text_cp = Some(ch as u32);
+            }
+            let text_cp = if ctrl || alt {
+                None
+            } else {
+                text_cp.or(Some(base_cp))
+            };
+            (base_cp, shifted_cp, text_cp)
+        };
+        let mut first = base.to_string();
+        if flags & 4 != 0
+            && let Some(shifted) = shifted
+        {
+            first.push(':');
+            first.push_str(&shifted.to_string());
+        }
+        let mut out = format!("\x1b[{first}");
+        let associated = text.filter(|_| event_type != 3);
+        let need_mods = mods != 0 || flags & 2 != 0 || (flags & 16 != 0 && associated.is_some());
+        if need_mods {
+            out.push(';');
+            let mod_field = mods + 1;
+            if flags & 2 != 0 {
+                out.push_str(&format!("{mod_field}:{event_type}"));
+            } else {
+                out.push_str(&mod_field.to_string());
+            }
+            if flags & 16 != 0
+                && let Some(code) = associated
+            {
+                out.push(';');
+                out.push_str(&code.to_string());
+            }
+        }
+        out.push('u');
+        Some(out.into_bytes())
+    }
+
+    fn send_focus_report(&mut self, focused: bool, _cx: &mut Context<Self>) {
+        if !self.active().term.focus_reporting() {
+            return;
+        }
+        let seq: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+        self.active_mut().write(seq);
+    }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.form.is_some()
+            || self.key_capture.is_some()
+            || self.profile_prompt.is_some()
+            || self.layout_prompt.is_some()
+            || self.commands.is_some()
+            || self.picker.is_some()
+            || self.menu.is_some()
+            || self.settings_open
+        {
+            return;
+        }
+        let flags = self.active().term.kitty_keyboard_flags();
+        if flags & 2 == 0 {
+            return;
+        }
+        if let Some(bytes) = Self::encode_key_with_mode(&event.keystroke, flags, 3) {
+            self.active_mut().write(&bytes);
+            cx.notify();
+        }
+    }
+
     fn render_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|index| {
@@ -2729,8 +8008,12 @@ impl TerminalApp {
                 let title = self.tabs[index].title();
                 let exit = self.tabs[index].focused().term.last_exit_code();
                 let progress = self.tabs[index].focused().term.progress();
+                let bell = self.tabs[index].focused().bell;
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
+                    .role(Role::Tab)
+                    .aria_label(title.clone())
+                    .aria_selected(is_active)
                     .flex()
                     .items_center()
                     .gap_1()
@@ -2748,6 +8031,27 @@ impl TerminalApp {
                             cx.stop_propagation();
                             this.tab_drag = Some(index);
                             this.tab_dragged = false;
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(index, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.menu = None;
+                            this.tab_menu = Some((
+                                index,
+                                0,
+                                f32::from(event.position.x),
+                                f32::from(event.position.y),
+                            ));
+                            cx.notify();
                         }),
                     )
                     .on_mouse_move(
@@ -2787,7 +8091,7 @@ impl TerminalApp {
                             .min_w(px(0.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(SharedString::from(title)),
+                            .child(SharedString::from(title.clone())),
                     )
                     .when(exit.is_some_and(|code| code != 0), |tab| {
                         tab.child(
@@ -2798,6 +8102,17 @@ impl TerminalApp {
                                 .bg(rgb(0x005c_2626))
                                 .text_color(rgb(0x00ff_b0b0))
                                 .child(SharedString::from(format!("✗{}", exit.unwrap_or(0)))),
+                        )
+                    })
+                    .when(bell, |tab| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(rgb(0x004a_3a10))
+                                .text_color(rgb(0x00fbbf24))
+                                .child("●"),
                         )
                     })
                     .when_some(progress, |tab, progress| {
@@ -2826,6 +8141,8 @@ impl TerminalApp {
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-close-{index}")))
+                            .role(Role::Button)
+                            .aria_label(format!("Close tab {title}"))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -2844,28 +8161,38 @@ impl TerminalApp {
             })
             .collect();
 
-        div().flex().items_center().gap_1().children(tabs).child(
-            div()
-                .id("window-new-tab")
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(4.0))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(rgb(0x002a_3442)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
-                        cx.stop_propagation();
-                    }),
-                )
-                .on_click(cx.listener(|this, _event, _window, cx| {
-                    this.open_tab(cx);
-                }))
-                .child("+"),
-        )
+        div()
+            .id("tab-strip")
+            .role(Role::TabList)
+            .aria_label("Tabs")
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(tabs)
+            .child(
+                div()
+                    .id("window-new-tab")
+                    .role(Role::Button)
+                    .aria_label("New tab")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x002a_3442)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        this.open_tab(cx);
+                    }))
+                    .child("+"),
+            )
     }
 }
 
@@ -2884,8 +8211,53 @@ impl Render for TerminalApp {
         } else {
             window.set_client_inset(px(0.0));
         }
-        let window_size = window.window_bounds().get_bounds().size;
+        if self.focus_subs.is_empty() {
+            let weak = cx.entity().downgrade();
+            let weak_in = weak.clone();
+            let sub_in = window.on_focus_in(&self.focus, cx, move |_window, cx| {
+                let _ = weak_in.update(cx, |app, cx| app.send_focus_report(true, cx));
+            });
+            let weak_out = weak;
+            let sub_out = window.on_focus_out(&self.focus, cx, move |_event, _window, cx| {
+                let _ = weak_out.update(cx, |app, cx| app.send_focus_report(false, cx));
+            });
+            self.focus_subs.push(sub_in);
+            self.focus_subs.push(sub_out);
+        }
+        let window_bounds = window.window_bounds();
+        let maximized_window = matches!(window_bounds, WindowBounds::Maximized(_));
+        let bounds = window_bounds.get_bounds();
+        let window_size = bounds.size;
+        let geometry = session::WindowGeometry {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width).max(320.0),
+            height: f32::from(bounds.size.height).max(240.0),
+            maximized: maximized_window,
+        };
+        if self.window_geometry != Some(geometry) {
+            self.window_geometry = Some(geometry);
+        }
         let band = px(RESIZE_BAND);
+        let opacity = self.config.window.opacity.clamp(0.2, 1.0);
+        let bg_mode = if opacity < 0.999 {
+            if self.config.window.blur { 2 } else { 1 }
+        } else {
+            0
+        };
+        if self.window_bg_mode != bg_mode {
+            self.window_bg_mode = bg_mode;
+            window.set_background_appearance(match bg_mode {
+                0 => WindowBackgroundAppearance::Opaque,
+                2 => WindowBackgroundAppearance::Blurred,
+                _ => WindowBackgroundAppearance::Transparent,
+            });
+        }
+        let backdrop = if opacity < 0.999 {
+            bg_hsla(self.palette.background.to_u32(), opacity)
+        } else {
+            bg_hsla(BG, 1.0)
+        };
 
         div()
             .id("window-shell")
@@ -2932,7 +8304,7 @@ impl Render for TerminalApp {
                     .flex()
                     .flex_col()
                     .size_full()
-                    .bg(rgb(BG))
+                    .bg(backdrop)
                     .when(client, |div| div.p(shadow).rounded(px(8.0)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -2952,8 +8324,11 @@ impl Render for TerminalApp {
                         }),
                     )
                     .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                        this.on_key(event, cx);
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        this.on_key(event, window, cx);
+                    }))
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
+                        this.on_key_up(event, cx);
                     }))
                     .child(
                         // Tab strip + window controls. This row is also the drag handle.
@@ -3009,6 +8384,8 @@ impl Render for TerminalApp {
                                     .child(
                                         div()
                                             .id("window-settings")
+                                            .role(Role::Button)
+                                            .aria_label("Settings")
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -3029,6 +8406,8 @@ impl Render for TerminalApp {
                                     .child(
                                         div()
                                             .id("window-close")
+                                            .role(Role::Button)
+                                            .aria_label("Close window")
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -3041,16 +8420,29 @@ impl Render for TerminalApp {
                                             })
                                             .on_click(cx.listener(|this, _event, window, cx| {
                                                 this.save_session();
-                                                let _ = cx;
-                                                window.remove_window();
+                                                if this.persist_session {
+                                                    // Closing the primary window quits the
+                                                    // app; on_app_quit saves every window's
+                                                    // session so they reopen next launch.
+                                                    cx.quit();
+                                                } else {
+                                                    let _ =
+                                                        std::fs::remove_file(&this.session_path);
+                                                    window.remove_window();
+                                                }
                                             }))
                                             .child("×"),
                                     ),
                             ),
                     )
                     .child({
+                        let maximized = self.active_tab().maximized;
                         let tree = self.active_tab().tree.root().clone();
-                        self.render_tree(&tree, &[], cx)
+                        if let Some(id) = maximized {
+                            self.render_pane(id, cx).into_any_element()
+                        } else {
+                            self.render_tree(&tree, &[], cx)
+                        }
                     }),
             )
             .when(self.profile_prompt.is_some(), |shell| {
@@ -3059,11 +8451,84 @@ impl Render for TerminalApp {
             .when(self.layout_prompt.is_some(), |shell| {
                 shell.child(self.render_layout_prompt())
             })
+            .when(self.config_io_prompt.is_some(), |shell| {
+                shell.child(self.render_config_io_prompt())
+            })
+            .when(self.rename_layout_prompt.is_some(), |shell| {
+                shell.child(self.render_rename_layout_prompt())
+            })
+            .when(self.rename_tab_prompt.is_some(), |shell| {
+                shell.child(self.render_rename_tab_prompt())
+            })
             .when(self.commands.is_some(), |shell| {
                 shell.child(self.render_commands(cx))
             })
             .when(self.settings_open, |shell| {
                 shell.child(self.render_settings(cx))
+            })
+            .when_some(self.form.clone(), |shell, form| {
+                shell.child(self.render_form(&form, cx))
+            })
+            .when_some(self.font_picker.clone(), |shell, picker| {
+                shell.child(self.render_font_picker(&picker, cx))
+            })
+            .when_some(self.key_capture.clone(), |shell, action| {
+                shell.child(self.render_key_capture(&action))
+            })
+            .when_some(self.confirm.clone(), |shell, prompt| {
+                shell.child(self.render_confirm(&prompt, cx))
+            })
+            .when_some(self.tab_menu, |shell, (tab, selected, x, y)| {
+                let rows: Vec<_> = TAB_MENU_ITEMS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| {
+                        div()
+                            .id(SharedString::from(format!("tab-menu-{index}")))
+                            .role(Role::MenuItem)
+                            .aria_label(*label)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .bg(rgb(if index == selected {
+                                0x0031_3d4f
+                            } else {
+                                TAB_IDLE
+                            }))
+                            .text_color(rgb(if index == selected { 0x00ff_ffff } else { DIM }))
+                            .hover(|s| s.bg(rgb(0x0026_3345)))
+                            .on_click(cx.listener(move |this, _event, _window, cx| {
+                                this.run_tab_menu_item(tab, index, cx);
+                            }))
+                            .child(SharedString::from(*label))
+                    })
+                    .collect();
+                shell.child(
+                    div()
+                        .id("tab-menu")
+                        .role(Role::Menu)
+                        .aria_label("Tab menu")
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .min_w(px(160.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(0x0013_1a24))
+                        .border_1()
+                        .border_color(rgb(0x002a_3442))
+                        .font_family(FONT)
+                        .text_sm()
+                        .on_mouse_down_out(cx.listener(|this, _event, _window, cx| {
+                            this.tab_menu = None;
+                            cx.notify();
+                        }))
+                        .children(rows),
+                )
             })
             .when_some(self.menu, |shell, (pane, selected, x, y)| {
                 let rows: Vec<_> = MENU_ITEMS
@@ -3074,6 +8539,8 @@ impl Render for TerminalApp {
                         // click to it, which is why the menu looked unclickable.
                         div()
                             .id(SharedString::from(format!("menu-{index}")))
+                            .role(Role::MenuItem)
+                            .aria_label(*label)
                             .px_3()
                             .py_1()
                             .rounded(px(4.0))
@@ -3094,6 +8561,9 @@ impl Render for TerminalApp {
                     .collect();
                 shell.child(
                     div()
+                        .id("pane-menu")
+                        .role(Role::Menu)
+                        .aria_label("Pane menu")
                         .absolute()
                         .left(px(x))
                         .top(px(y))
@@ -3122,16 +8592,33 @@ impl Render for TerminalApp {
                 shell.child(self.render_picker(selected, cx))
             })
             .when_some(
-                self.search
-                    .as_ref()
-                    .map(|s| (s.query.clone(), s.matches.len(), s.current)),
-                |shell, (query, total, current)| {
+                self.search.as_ref().map(|s| {
+                    (
+                        s.query.clone(),
+                        s.matches.len(),
+                        s.current,
+                        s.case_sensitive,
+                        s.whole_word,
+                        s.regex,
+                    )
+                }),
+                |shell, (query, total, current, case_sensitive, whole_word, regex)| {
+                    let mut mode = String::new();
+                    if case_sensitive {
+                        mode.push_str(" [Aa]");
+                    }
+                    if whole_word {
+                        mode.push_str(" [W]");
+                    }
+                    if regex {
+                        mode.push_str(" [.*]");
+                    }
                     let label = if query.is_empty() {
-                        "Find: ".to_string()
+                        format!("Find{mode}: ")
                     } else if total == 0 {
-                        format!("Find: {query}  (no matches)")
+                        format!("Find{mode}: {query}  (no matches)")
                     } else {
-                        format!("Find: {query}  ({}/{total})", current + 1)
+                        format!("Find{mode}: {query}  ({}/{total})", current + 1)
                     };
                     shell.child(
                         div()
@@ -3242,7 +8729,74 @@ fn zone(
         })
 }
 
+fn print_help() {
+    println!(
+        "aspi-k {} — a GPU-accelerated terminal emulator in Rust + GPUI\n\
+         \n\
+         Usage: aspi-k [OPTIONS]\n\
+         \n\
+         Options:\n\
+         \x20 -h, --help           Show this help\n\
+         \x20 -V, --version        Print the version\n\
+         \x20 --config <PATH>      Use an alternate config.toml (session/layouts/windows live beside it)\n\
+         \x20 --toggle             Toggle/minimize the running window via the instance socket (Unix)\n\
+         \n\
+         Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
+         Diagnostics: ASPI_STATS=1, ASPI_FONTS=1, ASPI_DUMP=1, ASPI_RESIZE_TEST=1",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn main() {
+    // Handle CLI flags before touching the GPU/window system.
+    let mut args = std::env::args().skip(1);
+    let mut toggle = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return;
+            }
+            "-V" | "--version" => {
+                println!("aspi-k {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--toggle" => toggle = true,
+            "--config" => {
+                let Some(path) = args.next() else {
+                    eprintln!("aspi-k: --config requires a path");
+                    std::process::exit(2);
+                };
+                aspi_k_config::set_config_path_override(std::path::PathBuf::from(expand_tilde(
+                    &path,
+                )));
+            }
+            other if other.starts_with("--config=") => {
+                let path = &other["--config=".len()..];
+                if path.is_empty() {
+                    eprintln!("aspi-k: --config requires a path");
+                    std::process::exit(2);
+                }
+                aspi_k_config::set_config_path_override(std::path::PathBuf::from(expand_tilde(
+                    path,
+                )));
+            }
+            other => {
+                eprintln!("aspi-k: unknown argument {other:?}\n");
+                print_help();
+                std::process::exit(2);
+            }
+        }
+    }
+    if toggle {
+        if !send_instance_toggle() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    start_instance_listener();
+    let _hotkey_manager = start_global_hotkey();
+    start_tray();
     application().run(|cx: &mut App| {
         // `ASPI_FONTS=1` dumps what GPUI can actually see.
         if std::env::var_os("ASPI_FONTS").is_some() {
@@ -3258,6 +8812,20 @@ fn main() {
             }
         }
 
+        // Persist every window's session when the app actually quits.
+        cx.on_app_quit(|cx| {
+            let handles: Vec<_> = cx
+                .windows()
+                .into_iter()
+                .filter_map(|handle| handle.downcast::<TerminalApp>())
+                .collect();
+            for handle in handles {
+                let _ = handle.update(cx, |view, _window, _cx| view.save_session());
+            }
+            async {}
+        })
+        .detach();
+
         let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
@@ -3269,6 +8837,32 @@ fn main() {
             },
             |_, cx| cx.new(TerminalApp::new),
         );
+
+        // Reopen saved secondary windows alongside the primary one.
+        for (path, tabs, geometry) in session::load_window_sessions() {
+            let bounds = saved_window_bounds(geometry.as_ref()).unwrap_or_else(|| {
+                WindowBounds::Windowed(Bounds::centered(None, size(px(900.0), px(560.0)), cx))
+            });
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(bounds),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    window_decorations: Some(WindowDecorations::Client),
+                    ..Default::default()
+                },
+                move |_, cx| {
+                    let path = path.clone();
+                    let tabs = tabs.clone();
+                    cx.new(|cx| TerminalApp::restored_window(cx, path, tabs))
+                },
+            );
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opening.await {
+                    eprintln!("aspi-k: could not restore window: {err:#}");
+                }
+            })
+            .detach();
+        }
 
         cx.spawn(async move |cx| match opening.await {
             Ok(handle) => {
@@ -3371,6 +8965,7 @@ impl EntityInputHandler for TerminalApp {
         }
         let prepared = self.active().term.prepare_paste(text);
         self.active_mut().write(prepared.as_bytes());
+        self.last_input = Instant::now();
     }
 
     /// Composition update. The terminal cannot show preedit inside the child's
@@ -3499,6 +9094,490 @@ mod keymap_tests {
             key: key.to_string(),
             key_char: None,
         }
+    }
+
+    fn ks_with_char(
+        control: bool,
+        alt: bool,
+        shift: bool,
+        key: &str,
+        ch: Option<&str>,
+    ) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                alt,
+                shift,
+                platform: false,
+                function: false,
+            },
+            key: key.to_string(),
+            key_char: ch.map(str::to_string),
+        }
+    }
+
+    fn kitty(spec: &'static str, flags: u8, event: u8) -> Option<Vec<u8>> {
+        let ks = gpui::Keystroke::parse(spec).expect("valid keystroke");
+        TerminalApp::encode_key_with_mode(&ks, flags, event)
+    }
+
+    #[test]
+    fn application_cursor_mode_sends_ss3_sequences() {
+        let up = gpui::Keystroke::parse("up").unwrap();
+        let home = gpui::Keystroke::parse("home").unwrap();
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&up, 0, 1, true).as_deref(),
+            Some(b"\x1bOA".as_slice())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&up, 0, 1, false).as_deref(),
+            Some(b"\x1b[A".as_slice())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&home, 0, 1, true).as_deref(),
+            Some(b"\x1bOH".as_slice())
+        );
+    }
+
+    #[test]
+    fn kitty_disambiguates_special_and_modified_keys() {
+        // Flag 1: special keys become CSI u, plain text stays legacy.
+        assert_eq!(
+            kitty("enter", 1, 1).as_deref(),
+            Some(b"\x1b[13u".as_slice())
+        );
+        assert_eq!(kitty("a", 1, 1).as_deref(), Some(b"a".as_slice()));
+        assert_eq!(
+            kitty("alt-b", 1, 1).as_deref(),
+            Some(b"\x1b[98;3u".as_slice())
+        );
+        assert_eq!(
+            kitty("ctrl-c", 1, 1).as_deref(),
+            Some(b"\x1b[99;5u".as_slice())
+        );
+    }
+
+    #[test]
+    fn kitty_reports_event_types_and_all_keys() {
+        assert_eq!(kitty("a", 8, 1).as_deref(), Some(b"\x1b[97u".as_slice()));
+        let ks = ks_with_char(false, false, false, "a", Some("a"));
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 3, 1).as_deref(),
+            Some(b"\x1b[97;1:1u".as_slice())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 3, 3).as_deref(),
+            Some(b"\x1b[97;1:3u".as_slice())
+        );
+    }
+
+    #[test]
+    fn kitty_reports_alternate_keys_and_associated_text() {
+        let ks = ks_with_char(false, false, true, "a", Some("A"));
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 8 | 4, 1).as_deref(),
+            Some(b"\x1b[97:65;2u".as_slice())
+        );
+        let ks = ks_with_char(false, false, false, "a", Some("a"));
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
+            Some(b"\x1b[97;1;97u".as_slice())
+        );
+    }
+
+    #[test]
+    fn forward_specs_and_tunnel_args_are_built_for_ssh_profiles() {
+        assert_eq!(
+            parse_forward_specs("L 8080:localhost:80, R:9000:localhost:22, D 1080").unwrap(),
+            vec!["L 8080:localhost:80", "R 9000:localhost:22", "D 1080"]
+        );
+        assert!(parse_forward_specs("8080:localhost:80").is_err());
+        assert!(parse_forward_specs("L").is_err());
+        assert!(parse_forward_specs("X 1:2").is_err());
+
+        let profile = aspi_k_config::Profile {
+            ssh: Some("user@host:2222".to_string()),
+            args: vec!["-o".to_string(), "ServerAliveInterval=30".to_string()],
+            forwards: vec!["L 8080:localhost:80".to_string(), "D 1080".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            ssh_tunnel_args(&profile).unwrap(),
+            vec![
+                "-o",
+                "ServerAliveInterval=30",
+                "-N",
+                "-p",
+                "2222",
+                "-L",
+                "8080:localhost:80",
+                "-D",
+                "1080",
+                "user@host"
+            ]
+        );
+        let no_forwards = aspi_k_config::Profile {
+            ssh: Some("host".to_string()),
+            ..Default::default()
+        };
+        assert!(ssh_tunnel_args(&no_forwards).is_none());
+    }
+
+    #[test]
+    fn release_asset_and_checksum_helpers_work() {
+        let json = r#"{
+            "tag_name": "v0.2.0",
+            "assets": [
+                {"name": "aspi-k-x86_64-unknown-linux-gnu.tar.xz",
+                 "browser_download_url": "https://example.com/aspi-k.tar.xz",
+                 "digest": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
+            ]
+        }"#;
+        let info = parse_release_for_asset(json, "aspi-k-x86_64-unknown-linux-gnu.tar.xz")
+            .expect("release");
+        assert_eq!(info.tag, "v0.2.0");
+        assert_eq!(info.asset_url, "https://example.com/aspi-k.tar.xz");
+        assert_eq!(info.checksum.unwrap(), "a".repeat(64));
+        assert!(parse_release_for_asset(json, "missing.tar.xz").is_err());
+
+        assert_eq!(
+            parse_checksum_text(
+                "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD  aspi-k.tar.xz"
+            )
+            .unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(parse_checksum_text("not-a-checksum file").is_none());
+
+        let dir = std::env::temp_dir().join(format!("aspi-k-sha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("abc.txt");
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&file).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let nested = dir.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("aspi-k"), b"bin").unwrap();
+        assert!(find_file_named(&dir, "aspi-k").is_some());
+        assert!(find_file_named(&dir, "missing").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_quote_and_remote_paths_are_safe() {
+        assert_eq!(shell_quote("plain"), "'plain'");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(remote_path_expr("~/my file.txt"), "~/'my file.txt'");
+        assert_eq!(remote_path_expr("~"), "\"$HOME\"");
+        assert_eq!(remote_path_expr("/tmp/a b"), "'/tmp/a b'");
+        assert_eq!(
+            ssh_base_args(&aspi_k_config::Profile {
+                ssh: Some("u@h:2222".to_string()),
+                args: vec!["-o".to_string(), "BatchMode=yes".to_string()],
+                ..Default::default()
+            })
+            .unwrap(),
+            vec!["-o", "BatchMode=yes", "-p", "2222", "u@h"]
+        );
+    }
+
+    #[test]
+    fn latest_release_tag_parses_github_payload() {
+        assert_eq!(
+            latest_release_tag(r#"{"tag_name":"v0.2.0","name":"x"}"#).unwrap(),
+            "v0.2.0"
+        );
+        assert!(latest_release_tag(r#"{"name":"x"}"#).is_err());
+        assert!(latest_release_tag("not json").is_err());
+    }
+
+    #[test]
+    fn form_warning_catches_duplicates_and_bad_fields() {
+        let mut config = Config::default();
+        config.profiles.insert("work".into(), Default::default());
+        let profile_form = |fields: Vec<&str>, original: Option<&str>| ConfigForm {
+            kind: FormKind::Profile {
+                original: original.map(str::to_string),
+            },
+            title: "Profile".into(),
+            fields: vec![
+                FormField {
+                    label: "Name",
+                    value: fields[0].into(),
+                },
+                FormField {
+                    label: "Shell",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "SSH target",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Remote command",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Args",
+                    value: fields[1].into(),
+                },
+                FormField {
+                    label: "Working dir",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Env",
+                    value: fields[2].into(),
+                },
+            ],
+            active: 0,
+            error: None,
+        };
+        assert!(
+            form_warning(&profile_form(vec!["work", "", ""], None), &config)
+                .unwrap()
+                .contains("already exists")
+        );
+        assert!(form_warning(&profile_form(vec!["work", "", ""], Some("work")), &config).is_none());
+        assert!(
+            form_warning(&profile_form(vec!["new", "\"bad", ""], None), &config)
+                .unwrap()
+                .contains("unterminated")
+        );
+        assert!(
+            form_warning(&profile_form(vec!["new", "", "NOPE"], None), &config)
+                .unwrap()
+                .contains("KEY=VALUE")
+        );
+
+        let font = ConfigForm {
+            kind: FormKind::Font,
+            title: "Font".into(),
+            fields: vec![
+                FormField {
+                    label: "Family",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Fallbacks",
+                    value: String::new(),
+                },
+            ],
+            active: 0,
+            error: None,
+        };
+        assert!(form_warning(&font, &config).is_some());
+
+        let theme = ConfigForm {
+            kind: FormKind::Theme,
+            title: "Theme".into(),
+            fields: vec![
+                FormField {
+                    label: "Import path",
+                    value: "/no/such/theme.conf".into(),
+                },
+                FormField {
+                    label: "Foreground",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Background",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Cursor",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "Selection",
+                    value: String::new(),
+                },
+                FormField {
+                    label: "ANSI",
+                    value: "#000000".into(),
+                },
+            ],
+            active: 0,
+            error: None,
+        };
+        assert!(form_warning(&theme, &config).unwrap().contains("not found"));
+
+        // Existing but unparsable import file is reported live.
+        let tmp =
+            std::env::temp_dir().join(format!("aspi-k-bad-theme-{}.conf", std::process::id()));
+        std::fs::write(&tmp, "not a real kitty theme\n").unwrap();
+        let mut bad_import = theme.clone();
+        bad_import.fields[0].value = tmp.display().to_string();
+        bad_import.fields[5].value = String::new();
+        assert!(
+            form_warning(&bad_import, &config)
+                .unwrap()
+                .starts_with("theme import:")
+        );
+        let _ = std::fs::remove_file(&tmp);
+
+        let mut bad_hex = theme.clone();
+        bad_hex.fields[0].value = String::new();
+        bad_hex.fields[1].value = "#zzz".into();
+        bad_hex.fields[5].value = String::new();
+        assert!(
+            form_warning(&bad_hex, &config)
+                .unwrap()
+                .contains("foreground")
+        );
+
+        let mut bad_ansi = theme;
+        bad_ansi.fields[0].value = String::new();
+        bad_ansi.fields[5].value = (0..16)
+            .map(|i| format!("#{i:02x}zzzz"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            form_warning(&bad_ansi, &config)
+                .unwrap()
+                .contains("ANSI[0]")
+        );
+    }
+
+    #[test]
+    fn key_conflicts_reports_duplicate_chords() {
+        let keys = std::collections::BTreeMap::from([
+            ("new_tab".to_string(), "ctrl-shift-t".to_string()),
+            ("other".to_string(), "ctrl-shift-t".to_string()),
+            ("search".to_string(), "ctrl-shift-f".to_string()),
+        ]);
+        assert_eq!(
+            key_conflicts(&keys, "new_tab", "ctrl-shift-t"),
+            vec!["other".to_string()]
+        );
+        assert!(key_conflicts(&keys, "search", "ctrl-shift-f").is_empty());
+    }
+
+    #[test]
+    fn arg_list_supports_quotes_and_escapes() {
+        assert_eq!(
+            parse_arg_list("-l --flag value").unwrap(),
+            vec!["-l", "--flag", "value"]
+        );
+        assert_eq!(
+            parse_arg_list("-o \"ProxyCommand=ssh -W %h:%p jump\"").unwrap(),
+            vec!["-o", "ProxyCommand=ssh -W %h:%p jump"]
+        );
+        assert_eq!(
+            parse_arg_list("'hello world' \"\"").unwrap(),
+            vec!["hello world", ""]
+        );
+        assert_eq!(parse_arg_list("a\\ b").unwrap(), vec!["a b"]);
+        assert!(parse_arg_list("\"unterminated").is_err());
+    }
+
+    #[test]
+    fn split_inherits_focused_pane_profile() {
+        let palette = Palette::one_dark();
+        let mut config = Config::default();
+        config.profiles.insert(
+            "work".to_string(),
+            aspi_k_config::Profile {
+                shell: Some("/bin/sh".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut tab = Tab::new_with_profile(&palette, &config, Some("work"));
+        assert_eq!(tab.focused().profile.as_deref(), Some("work"));
+        let new_id = tab
+            .split(&palette, &config, split::Direction::Horizontal)
+            .expect("split");
+        assert_eq!(tab.pane(new_id).profile.as_deref(), Some("work"));
+        assert_eq!(tab.focused, new_id);
+        for pane in tab.panes.values_mut() {
+            if let Some(pty) = pane.pty.as_mut() {
+                let _ = pty.kill();
+            }
+        }
+    }
+
+    #[test]
+    fn pane_maximize_only_toggles_when_split_and_clears_on_focus_change() {
+        let palette = Palette::one_dark();
+        let mut config = Config::default();
+        config.profiles.insert(
+            "work".to_string(),
+            aspi_k_config::Profile {
+                shell: Some("/bin/sh".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut tab = Tab::new_with_profile(&palette, &config, Some("work"));
+        tab.toggle_maximize();
+        assert_eq!(tab.maximized, None, "single pane cannot maximize");
+        let new_id = tab
+            .split(&palette, &config, split::Direction::Horizontal)
+            .expect("split");
+        tab.toggle_maximize();
+        assert_eq!(tab.maximized, Some(new_id));
+        tab.toggle_maximize();
+        assert_eq!(tab.maximized, None);
+        tab.toggle_maximize();
+        tab.focus(0);
+        assert_eq!(tab.maximized, None, "focus change unmaximizes");
+        for pane in tab.panes.values_mut() {
+            if let Some(pty) = pane.pty.as_mut() {
+                let _ = pty.kill();
+            }
+        }
+    }
+
+    #[test]
+    fn ssh_target_parsing_splits_port_and_keeps_ipv6() {
+        assert_eq!(
+            parse_ssh_target("user@host"),
+            ("user@host".to_string(), None)
+        );
+        assert_eq!(
+            parse_ssh_target("user@host:2222"),
+            ("user@host".to_string(), Some("2222".to_string()))
+        );
+        assert_eq!(
+            parse_ssh_target("example.com:22"),
+            ("example.com".to_string(), Some("22".to_string()))
+        );
+        assert_eq!(
+            parse_ssh_target("[::1]:2200"),
+            ("[::1]".to_string(), Some("2200".to_string()))
+        );
+        assert_eq!(parse_ssh_target("[::1]"), ("[::1]".to_string(), None));
+        // Non-numeric suffix is part of the destination, not a port.
+        assert_eq!(
+            parse_ssh_target("user@host:ssh"),
+            ("user@host:ssh".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn env_list_parses_pairs_and_rejects_garbage() {
+        let env = parse_env_list(" EDITOR=nvim, FOO=bar , ").unwrap();
+        assert_eq!(env.get("EDITOR").map(String::as_str), Some("nvim"));
+        assert_eq!(env.get("FOO").map(String::as_str), Some("bar"));
+        assert!(parse_env_list("").unwrap().is_empty());
+        assert!(parse_env_list("NOPE").is_err());
+        assert!(parse_env_list("=value").is_err());
+    }
+
+    #[test]
+    fn ansi_list_requires_sixteen_colours() {
+        assert!(parse_ansi_list("").unwrap().is_none());
+        let sixteen = (0..16)
+            .map(|i| format!("#{i:02x}0000"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            parse_ansi_list(&sixteen).unwrap().map(|v| v.len()),
+            Some(16)
+        );
+        assert!(parse_ansi_list("#000000, #ffffff").is_err());
     }
 
     #[test]

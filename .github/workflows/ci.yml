@@ -99,6 +99,45 @@ jobs:
             libxcb-xinput-dev libxcb-cursor-dev
       - run: cargo test --workspace --locked
 
+  perf:
+    name: perf smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Emulator throughput (report only)
+        run: |
+          cargo run --release -p aspi-k-vt --example bench | tee -a "$GITHUB_STEP_SUMMARY"
+
+  conformance:
+    name: conformance (vttest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install vttest
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo apt-get install -y --no-install-recommends vttest
+      - name: Run vttest headlessly through aspi-k-vt
+        run: |
+          cargo run -p aspi-k-vt --example conformance -- \
+            --timeout-ms 3000 --allow-running --input '1\r' \
+            --expect 'The screen should be cleared' -- vttest
+      - name: Run esctest2 headlessly through aspi-k-vt
+        run: |
+          git clone --depth 1 https://github.com/ThomasDickey/esctest2 esctest2
+          cargo run -p aspi-k-vt --example conformance -- --timeout-ms 25000 -- \
+            python3 "$PWD/esctest2/esctest/esctest.py" \
+            --expected-terminal xterm --no-print-logs --timeout 0.2 \
+            --include 'test_(CUP|CUU|CUD|CUF|CUB|ED|EL|ICH|DCH|DECSC|DECRC)'
+
   licenses:
     name: licenses & advisories
     runs-on: ubuntu-latest

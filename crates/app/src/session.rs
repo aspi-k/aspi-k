@@ -23,12 +23,155 @@ pub fn default_path() -> PathBuf {
     aspi_k_config::default_path().with_file_name("session")
 }
 
+/// Persisted window geometry (logical pixels) plus maximized state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowGeometry {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+impl WindowGeometry {
+    fn encode_line(&self) -> String {
+        format!(
+            "window {:.1} {:.1} {:.1} {:.1} {}\n",
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            u8::from(self.maximized)
+        )
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let mut parts = line.split_whitespace();
+        if parts.next()? != "window" {
+            return None;
+        }
+        let x: f32 = parts.next()?.parse().ok()?;
+        let y: f32 = parts.next()?.parse().ok()?;
+        let width: f32 = parts.next()?.parse().ok()?;
+        let height: f32 = parts.next()?.parse().ok()?;
+        let maximized = matches!(parts.next(), Some("1"));
+        if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
+            return None;
+        }
+        Some(Self {
+            x,
+            y,
+            width: width.max(320.0),
+            height: height.max(240.0),
+            maximized,
+        })
+    }
+}
+
+/// Encode tabs with optional window geometry as a leading `window` line.
+#[must_use]
+pub fn encode_with_bounds(tabs: &[SessionNode], geometry: Option<&WindowGeometry>) -> String {
+    let mut out = String::new();
+    if let Some(geometry) = geometry {
+        out.push_str(&geometry.encode_line());
+    }
+    out.push_str(&encode(tabs));
+    out
+}
+
+/// Decode tabs and optional window geometry. Old files without a `window` line
+/// return `None` geometry.
+#[must_use]
+pub fn decode_with_bounds(text: &str) -> (Vec<SessionNode>, Option<WindowGeometry>) {
+    let geometry = text.lines().find_map(WindowGeometry::parse);
+    (decode(text), geometry)
+}
+
+/// Read a session file with its optional window geometry.
+#[must_use]
+pub fn load_with_bounds(path: &Path) -> (Vec<SessionNode>, Option<WindowGeometry>) {
+    match std::fs::read_to_string(path) {
+        Ok(text) => decode_with_bounds(&text),
+        Err(_) => (Vec::new(), None),
+    }
+}
+
+/// Write tabs and optional window geometry.
+///
+/// # Errors
+///
+/// Returns a message suitable for showing to the user.
+pub fn save_with_bounds(
+    path: &Path,
+    tabs: &[SessionNode],
+    geometry: Option<&WindowGeometry>,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, encode_with_bounds(tabs, geometry))
+        .map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+/// Directory holding one session file per secondary window.
+#[must_use]
+pub fn windows_dir() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("windows")
+}
+
+/// Pick a fresh path for a new secondary window (`windows/window-N`).
+#[must_use]
+pub fn next_window_path() -> PathBuf {
+    let dir = windows_dir();
+    let mut max = 0_u32;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && let Some(number) = name
+                    .strip_prefix("window-")
+                    .and_then(|n| n.parse::<u32>().ok())
+            {
+                max = max.max(number);
+            }
+        }
+    }
+    dir.join(format!("window-{}", max + 1))
+}
+
+/// Read all saved secondary window layouts, sorted by file name.
+#[must_use]
+pub fn load_window_sessions() -> Vec<(PathBuf, Vec<SessionNode>, Option<WindowGeometry>)> {
+    let dir = windows_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let (tabs, geometry) = load_with_bounds(&path);
+            (!tabs.is_empty()).then_some((path, tabs, geometry))
+        })
+        .collect()
+}
+
 /// One pane of a saved layout.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionNode {
     Leaf {
         profile: Option<String>,
         cwd: Option<String>,
+    },
+    /// A tab with a user-chosen title wrapping its pane/split tree.
+    Titled {
+        title: String,
+        node: Box<SessionNode>,
     },
     Split {
         direction: Direction,
@@ -57,6 +200,13 @@ fn encode_node(node: &SessionNode, out: &mut String) {
             encode_opt(profile.as_deref(), out);
             out.push(' ');
             encode_opt(cwd.as_deref(), out);
+            out.push(')');
+        }
+        SessionNode::Titled { title, node } => {
+            out.push_str("(titled ");
+            encode_opt(Some(title), out);
+            out.push(' ');
+            encode_node(node, out);
             out.push(')');
         }
         SessionNode::Split {
@@ -170,6 +320,17 @@ fn parse_node<'a>(tokens: &mut impl Iterator<Item = &'a String>) -> Option<Sessi
             }
             Some(SessionNode::Leaf { profile, cwd })
         }
+        "titled" => {
+            let title = tokens.next()?.clone();
+            let node = parse_node(tokens)?;
+            if tokens.next()?.as_str() != ")" {
+                return None;
+            }
+            Some(SessionNode::Titled {
+                title,
+                node: Box::new(node),
+            })
+        }
         "split" => {
             let direction = match tokens.next()?.as_str() {
                 "h" => Direction::Horizontal,
@@ -250,6 +411,52 @@ pub fn decode_layouts(text: &str) -> Vec<(String, Vec<SessionNode>)> {
     out
 }
 
+/// Merge imported layouts into existing ones by name: imported entries replace
+/// same-named existing layouts in place (preserving order), new ones append.
+#[must_use]
+pub fn merge_layouts(
+    existing: &[(String, Vec<SessionNode>)],
+    imported: &[(String, Vec<SessionNode>)],
+) -> Vec<(String, Vec<SessionNode>)> {
+    let mut out = existing.to_vec();
+    for (name, tabs) in imported {
+        if let Some(slot) = out.iter_mut().find(|(existing, _)| existing == name) {
+            slot.1 = tabs.clone();
+        } else {
+            out.push((name.clone(), tabs.clone()));
+        }
+    }
+    out
+}
+
+/// Rename a saved layout, preserving order. If `new` already exists it is
+/// overwritten (same semantics as saving a layout under an existing name).
+/// Returns `None` when `old` does not exist.
+#[must_use]
+pub fn rename_layout(
+    entries: &[(String, Vec<SessionNode>)],
+    old: &str,
+    new: &str,
+) -> Option<Vec<(String, Vec<SessionNode>)>> {
+    if old == new {
+        return slots_contains(entries, old).then(|| entries.to_vec());
+    }
+    let pos = entries.iter().position(|(name, _)| name == old)?;
+    let mut out = entries.to_vec();
+    let entry = out.remove(pos);
+    if let Some(existing) = out.iter().position(|(name, _)| name == new) {
+        out[existing] = (new.to_string(), entry.1);
+    } else {
+        let insert_at = pos.min(out.len());
+        out.insert(insert_at, (new.to_string(), entry.1));
+    }
+    Some(out)
+}
+
+fn slots_contains(entries: &[(String, Vec<SessionNode>)], name: &str) -> bool {
+    entries.iter().any(|(existing, _)| existing == name)
+}
+
 /// Read named layouts. Missing file or unreadable file is empty.
 #[must_use]
 pub fn load_layouts(path: &Path) -> Vec<(String, Vec<SessionNode>)> {
@@ -270,29 +477,6 @@ pub fn save_layouts(path: &Path, entries: &[(String, Vec<SessionNode>)]) -> Resu
             .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
     }
     std::fs::write(path, encode_layouts(entries))
-        .map_err(|err| format!("could not write {}: {err}", path.display()))
-}
-
-/// Read the session file, if any. Errors (including a missing file) are empty.
-#[must_use]
-pub fn load(path: &Path) -> Vec<SessionNode> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => decode(&text),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Write the session file.
-///
-/// # Errors
-///
-/// Returns a message suitable for showing to the user.
-pub fn save(path: &Path, tabs: &[SessionNode]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-    }
-    std::fs::write(path, encode(tabs))
         .map_err(|err| format!("could not write {}: {err}", path.display()))
 }
 
@@ -334,6 +518,51 @@ mod tests {
     }
 
     #[test]
+    fn titled_tabs_round_trip_and_old_format_still_loads() {
+        let tabs = vec![
+            SessionNode::Titled {
+                title: "work \"build\"".to_string(),
+                node: Box::new(leaf(Some("dev"), Some("/tmp"))),
+            },
+            leaf(None, None),
+        ];
+        assert_eq!(decode(&encode(&tabs)), tabs);
+        let old = "tab (leaf - \"/tmp\")\n";
+        assert_eq!(decode(old), vec![leaf(None, Some("/tmp"))]);
+    }
+
+    #[test]
+    fn window_geometry_round_trips_and_old_sessions_have_none() {
+        let tabs = vec![leaf(None, Some("/tmp"))];
+        let geometry = WindowGeometry {
+            x: 100.5,
+            y: 80.0,
+            width: 900.0,
+            height: 560.0,
+            maximized: true,
+        };
+        let text = encode_with_bounds(&tabs, Some(&geometry));
+        assert!(text.starts_with("window "));
+        let (decoded, decoded_geometry) = decode_with_bounds(&text);
+        assert_eq!(decoded, tabs);
+        let geometry = decoded_geometry.unwrap();
+        assert_eq!(geometry.width, 900.0);
+        assert!(geometry.maximized);
+
+        let old = encode(&tabs);
+        let (decoded, geometry) = decode_with_bounds(&old);
+        assert_eq!(decoded, tabs);
+        assert!(geometry.is_none());
+
+        // Tiny or malformed geometry is clamped or ignored.
+        let tiny = decode_with_bounds("window 0 0 10 10 0\ntab (leaf - -)\n")
+            .1
+            .unwrap();
+        assert_eq!((tiny.width, tiny.height), (320.0, 240.0));
+        assert!(decode_with_bounds("window nan 0 500 400 0\n").1.is_none());
+    }
+
+    #[test]
     fn malformed_lines_are_skipped() {
         let text = "tab (leaf - \"/tmp\")\ntab (leaf\nnot a tab\n";
         let tabs = decode(text);
@@ -345,6 +574,13 @@ mod tests {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    fn leaf(profile: Option<&str>, cwd: Option<&str>) -> SessionNode {
+        SessionNode::Leaf {
+            profile: profile.map(str::to_string),
+            cwd: cwd.map(str::to_string),
+        }
+    }
 
     #[test]
     fn layouts_round_trip_with_multiple_tabs_and_splits() {
@@ -380,6 +616,44 @@ mod layout_tests {
         ];
         let text = encode_layouts(&entries);
         assert_eq!(decode_layouts(&text), entries);
+    }
+
+    #[test]
+    fn merge_layouts_replaces_matching_names_and_appends_new() {
+        let existing = vec![
+            ("a".to_string(), vec![leaf(None, None)]),
+            ("b".to_string(), vec![leaf(Some("dev"), None)]),
+        ];
+        let imported = vec![
+            ("b".to_string(), vec![leaf(None, Some("/tmp"))]),
+            ("c".to_string(), vec![leaf(None, None)]),
+        ];
+        let merged = merge_layouts(&existing, &imported);
+        let names: Vec<&str> = merged.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["a", "b", "c"]);
+        assert_eq!(merged[1].1, imported[0].1);
+    }
+
+    #[test]
+    fn rename_layout_preserves_order_and_overwrites_target() {
+        let entries = vec![
+            ("a".to_string(), vec![leaf(None, None)]),
+            ("b".to_string(), vec![leaf(Some("dev"), None)]),
+            ("c".to_string(), vec![leaf(None, Some("/tmp"))]),
+        ];
+        let renamed = rename_layout(&entries, "b", "work").unwrap();
+        let names: Vec<&str> = renamed.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["a", "work", "c"]);
+        assert_eq!(renamed[1].1, entries[1].1);
+
+        // Renaming onto an existing name replaces it, keeping the new content.
+        let overwritten = rename_layout(&entries, "c", "a").unwrap();
+        assert_eq!(overwritten.len(), 2);
+        assert_eq!(overwritten[0].0, "a");
+        assert_eq!(overwritten[0].1, entries[2].1);
+
+        assert!(rename_layout(&entries, "missing", "x").is_none());
+        assert_eq!(rename_layout(&entries, "a", "a").unwrap(), entries);
     }
 
     #[test]

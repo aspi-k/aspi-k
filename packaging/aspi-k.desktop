@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=aspi-k
+GenericName=Terminal Emulator
+Comment=A GPU-accelerated terminal emulator in Rust + GPUI
+Exec=aspi-k
+Icon=aspi-k
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;console;pty;

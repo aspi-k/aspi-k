@@ -1,0 +1,84 @@
+name: Release packages
+
+# Publishes .deb, .AppImage and .dmg assets on top of the cargo-dist release
+# tarballs/installer. Runs after the Release workflow has created the release.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  linux-packages:
+    name: deb + AppImage
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dpkg tools
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo apt-get install -y --no-install-recommends dpkg dpkg-dev ca-certificates curl
+      - name: Fetch Linux tarball from release
+        run: |
+          gh release download "$TAG" --pattern 'aspi-k-x86_64-unknown-linux-gnu.tar.xz'
+          tar -xJf aspi-k-x86_64-unknown-linux-gnu.tar.xz
+          mkdir -p staging
+          cp aspi-k-x86_64-unknown-linux-gnu/aspi-k staging/aspi-k
+      - name: Build .deb
+        run: packaging/build-deb.sh staging/aspi-k "${TAG#v}" dist-packages
+      - name: Fetch appimagetool
+        run: |
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+      - name: Build AppImage
+        run: |
+          APPIMAGETOOL="$PWD/appimagetool" ARCH=x86_64 \
+            packaging/build-appimage.sh staging/aspi-k "${TAG#v}" dist-packages
+      - name: Upload Linux packages to release
+        run: gh release upload "$TAG" dist-packages/*.deb dist-packages/*.AppImage --clobber
+
+  macos-dmgs:
+    name: dmg
+    runs-on: macos-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch macOS tarballs from release
+        run: |
+          gh release download "$TAG" --pattern 'aspi-k-aarch64-apple-darwin.tar.xz'
+          gh release download "$TAG" --pattern 'aspi-k-x86_64-apple-darwin.tar.xz'
+          mkdir -p staging/arm64 staging/x86_64
+          tar -xJf aspi-k-aarch64-apple-darwin.tar.xz -C staging/arm64
+          tar -xJf aspi-k-x86_64-apple-darwin.tar.xz -C staging/x86_64
+      - name: Build DMGs
+        run: |
+          ARCH=arm64 packaging/build-dmg.sh \
+            staging/arm64/aspi-k-aarch64-apple-darwin/aspi-k "${TAG#v}" dist-packages
+          ARCH=x86_64 packaging/build-dmg.sh \
+            staging/x86_64/aspi-k-x86_64-apple-darwin/aspi-k "${TAG#v}" dist-packages
+      - name: Notarize DMGs (when Apple credentials are configured)
+        if: env.APPLE_ID != ''
+        run: |
+          for dmg in dist-packages/*.dmg; do
+            xcrun notarytool submit "$dmg" \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$dmg"
+          done
+      - name: Upload DMGs to release
+        run: gh release upload "$TAG" dist-packages/*.dmg --clobber

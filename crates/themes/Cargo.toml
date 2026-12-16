@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 aspi-k-vt.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -10,7 +10,243 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **esctest2 CI integration**: conformance job clones ThomasDickey/esctest2 and
+  runs cursor/erase/insert/delete/save-restore tests headlessly through the
+  existing PTY conformance bridge (Python 3 fork of gnachman esctest).
+
+- **Full auto-update**: release check parses GitHub release assets with
+  serde_json and picks `aspi-k-<target>.tar.xz`; **Install update: <tag>** downloads
+  via curl, verifies SHA-256 (`sha2`; release asset digest or `.sha256` sidecar),
+  extracts with tar, and atomically replaces the running binary (Linux x86_64,
+  macOS x86_64/arm64). Background job status shown in settings notice banner.
+- **Global hotkey**: new `[window] hotkey` config (global-hotkey syntax) registered
+  at startup with `global-hotkey`; events toggle the window through the existing
+  toggle flag; palette **Set global hotkey…** form; normalized/validated config.
+- **Linux system tray**: minimal StatusNotifierItem via `zbus` blocking thread
+  (Id/Title/Status/Category/IconName, Activate -> toggle window); quietly
+  skipped when no watcher/session bus.
+- **SFTP-style remote transfers**: palette download/upload commands for focused
+  SSH profiles stream single files over system `ssh` (`cat`), preserve profile
+  args/port, quote remote paths safely, expand `~`, run in a background thread,
+  and report results in the notice banner.
+
+- **Serial profiles**: `Profile.serial` / `Profile.baud` open a raw serial port
+  directly (`serial2`, already in the dependency graph) as a tab pane; palette/
+  settings forms expose Serial device/Baud fields; reader thread feeds the VT;
+  pane writes go to the serial port; save-profile captures device + baud.
+- **SSH port forwarding**: `Profile.forwards` (`L`/`R`/`D` specs) + palette
+  **Start SSH tunnels: <profile>** / **Stop SSH tunnels**; background `ssh -N`
+  processes with profile args/-p, torn down when the window closes; forms and
+  tests validate specs and arg construction.
+- **SSH connection groups**: `Profile.group` shown in profile picker and
+  settings rows; profile picker previews serial/ssh/tunnel summaries.
+- **Update-check scaffold**: palette **Check for updates (GitHub)** runs `curl`
+  in a background thread, parses `tag_name` with serde_json, reports up-to-date
+  or available tag in a settings notice banner.
+- **Single-instance toggle**: Unix socket at `<config-dir>/aspi-k.sock`;
+  `aspi-k --toggle` activates the primary window (or minimizes it when active);
+  `--help` documents it.
+- **Packaging polish**: DMG builds a proper `aspi-k.app` bundle (Info.plist,
+  icon generation via `sips`/`iconutil`, Applications symlink); deb installs
+  shell-integration scripts, gains `Installed-Size`, `Recommends: xdg-utils`,
+  and `postinst`/`postrm` desktop-database/icon-cache hooks.
+- **Conformance tests**: DECSC/DECRC, EL/CUP, alternate-screen restore tests
+  added to the matrix (6 integration tests).
+
 ### Added
+- **Settings panel**: tabbed General / Profiles / Appearance / Keys views.
+  - Profile CRUD editor: create, edit, rename, delete, set default; shell, args,
+    cwd and env fields.
+  - Font family and fallback-list editor.
+  - Theme import path and color-override editor (foreground, background, cursor,
+    selection, 16 ANSI colors) with validation before saving.
+  - Keybinding editor: rebind by capturing a chord, unbind, or reset to defaults.
+  - "Open config" button and visible config load/save/validation errors.
+  - `settings` now defaults to `Ctrl+,`.
+- **Terminal protocol**: OSC 52 clipboard support (writes always; reads opt-in via
+  `clipboard_read`, 1 MiB limit); kitty keyboard protocol (flags, query replies,
+  event types on press/repeat/release, alternate keys, associated text); rich
+  OSC 133 command blocks (command text, prompt/output anchors, exit code).
+- **Conformance/fuzzing**: headless pty conformance runner example (`aspi-k-vt
+  --example conformance`) wired for `vttest` in CI (esctest CLI accepted when
+  installed); `fuzz/` cargo-fuzz target for the VT/OSC parser.
+- **Settings**: General page toggle for OSC 52 clipboard reads.
+- **Accessibility**: `TerminalView` now has a stable element id and exposes an
+  AccessKit `Role::Terminal` node whose value is the visible screen text
+  (AccessKit is already provided by GPUI); tabs/tab strip, window controls,
+  settings dialog/tabs/switches/forms, profile/keybinding buttons, profile
+  picker, command palette and pane menu now expose roles, labels and
+  selected/toggled state.
+- **UX & efficiency**: adaptive poll loop (8 ms while active, 40 ms idle; 2 s
+  session-save cadence; no cursor-blink wakeups when hidden); release `dist`
+  profile strips symbols; OpenType ligature toggle (`[font] ligatures`, settings
+  Appearance toggle); reopen closed tab (`Ctrl+Shift+R`), duplicate tab, pane
+  maximize (`Ctrl+Shift+M`); visual bell tab indicator; OSC 133 command output
+  extraction (`Terminal::command_output()`) with palette entries to copy the last
+  command, copy its output, or scroll to its output; middle-click tab close;
+  shell-style quoted profile args in the editor; only the primary window restores
+  and writes the saved session (secondary windows no longer clobber it or quit the
+  whole app when their last tab closes).
+- **Branding**: new water buffalo application icon (`packaging/aspi-k.png`, with
+  256/1024 variants and the 2048 source), wired into the desktop entry and
+  deb/AppImage/DMG packaging.
+- **CLI & About**: `--help`/`--version` flags handled before GPUI starts; version
+  line in the settings header and an About row with AGPL/source link.
+- **Theme importers**: iTerm2 `.colorschemes` plist, Windows Terminal JSON
+  (`schemes` array or single scheme), and base16 scheme files, alongside kitty
+  and alacritty; unit-tested and routed through `[theme] import`.
+- **Release packaging**: local scripts for `.deb` (`dpkg-deb`), `.AppImage`
+  (`appimagetool`), and `.dmg` (`hdiutil`), plus a `Release packages` workflow
+  that publishes them on GitHub Releases and notarises DMGs when Apple secrets
+  are configured; notarisation documented.
+- **SSH profiles (first slice)**: `Profile.ssh = "[user@]host[:port]"` launches
+  system `ssh` on the pty; optional `Profile.remote_command` runs a command after
+  connecting; extra profile `args` are ssh options; profile CRUD form, picker,
+  settings/save-profile and session restore support SSH targets.
+- **Keys editor**: duplicate chord warnings in the Keys page.
+- **Settings live validation**: open profile/font/theme forms show amber inline
+  warnings before saving — duplicate profile names, unterminated/escaped args,
+  malformed env/ANSI lists, invalid hex colors, empty font family, and missing
+  or unparsable theme import files.
+- **CLI `--config <PATH>`**: config path override (with `~` expansion); session,
+  layouts and `windows/` files are stored next to the chosen config file.
+- **Shell integration scripts**: `shell/aspi-k.{bash,zsh,fish}` embedded in the
+  binary; palette/Settings action writes them to `<config-dir>/shell/` and opens
+  the folder. Scripts emit OSC 7 + OSC 133 A/B/C/D marks + exit codes.
+- **Regex search**: `Terminal::search_with_regex_options(..., regex_mode)` using
+  Rust regex syntax (case-insensitive/whole-word combine); Find box `Ctrl+R`
+  toggles regex with `[.*]` indicator; invalid regexes yield no matches; tests
+  added.
+- **Profile reordering**: `Config.profile_order: Vec<String>` controls picker/
+  palette/settings order (normalized on load; unknown/duplicate names dropped,
+  missing profiles appended sorted); Settings → Profiles rows gain ↑/↓ buttons;
+  delete/duplicate/save/import maintain order. Tests added.
+- **Session paths + copy line + search history**: palette actions “Open session
+  folder” / “Copy session path” and “Copy current line” (`copy_current_line`
+  unbound action); Find box ↑/↓ recalls up to 20 recent queries (deduped), typing
+  resets history cursor.
+- **Conformance matrix**: new `crates/vt/tests/conformance_matrix.rs` integration
+  tests for DEC private mode matrix (mouse/SGR/alt-screen/DECTCEM/DECSCUSR/
+  bracketed paste/focus/DECCKM) and wide-glyph exact-fit, margin wrap, overwrite
+  and combining-mark edges.
+- **Search options**: `Terminal::search_with_options(query, case_sensitive,
+  whole_word)` with word-boundary checks (`alphanumeric`/`_`); Find overlay shows
+  `[Aa]` / `[W]` indicators and `Ctrl+W` toggles whole-word. Tests added.
+- **Search case toggle**: `Terminal::search_with_case(query, case_sensitive)`; Find
+  overlay shows `[Aa]` when active and `Ctrl+I` toggles case sensitivity while
+  typing (re-runs search); default remains case-insensitive.
+- **Config/layouts path actions**: palette entries “Copy config path”, “Open
+  layouts folder” and “Copy layouts path”. Added VT tests for SGR dim/hidden and
+  SGR attribute resets (22/23/24/29).
+- **Focus reporting (DECSET 1004)**: `Terminal::focus_reporting()` reports mode
+  1004; window focus in/out subscriptions send `ESC[I` / `ESC[O` to the active
+  pane when enabled; tested mode toggle.
+- **DECCKM application cursor keys**: `Terminal::application_cursor_keys()`
+  reports `CSI ?1h/l`; legacy key encoding sends SS3 (`ESC O A/B/C/D/H/F`) for
+  arrows/home/end while active (CSI otherwise); kitty protocol path unchanged.
+  Added VT DECCKM test + app encoding test.
+- **Confirmations + config folder**: generic `AlertDialog` confirmation flow
+  (Enter/Esc or Cancel/Confirm buttons) used for “Reset configuration to
+  defaults…” (palette + Settings → General) and overwriting an existing layout
+  when saving; palette “Open config folder” action opens the config directory.
+- **Profile export/import**: `config::export_profiles` writes a compact
+  config-compatible `[profiles.<name>]` TOML file and `import_profiles` reads it
+  back with strict schema checks; palette + Settings → Profiles buttons; imported
+  profiles replace same-named ones, new ones are added and persisted.
+- **Config normalization**: `Config::normalize()` runs on load, clamping font
+  size (6–72), scrollback (≤100k), window opacity (0.2–1.0, NaN→1.0), repairing
+  blank font family, trimming/filtering fallbacks, and clearing blank shell/
+  default profile/layout fields.
+- **SGR rendering fix**: `vt` now maps all `alacritty_terminal` underline flags
+  (single/double/curly/dotted/dashed) to `Style.underline`, and the view passes
+  underline + strikethrough styles into GPUI `TextRun`s (previously neither was
+  painted); added combining-mark and SGR colon underline/truecolor tests.
+- **Layout export/import**: Layouts settings page + palette gain export/import
+  prompts; import validates file existence/non-empty layouts and merges by name
+  (imported replaces same-named in place, new appends); `session::merge_layouts`
+  helper tested.
+- **Palette polish + conformance**: palette can clear the selection
+  (`clear_selection` action, unbound) and open specific Settings pages directly
+  (General/Profiles/Appearance/Layouts/Keys). Added VT tests for wide characters
+  wrapping from the right margin and SGR colon-form truecolor (`38:2::R:G:B`).
+- **Config export/import**: palette actions and Settings → General buttons
+  "Export config…" / "Import config…" open a path prompt (`~` expansions);
+  export writes current config via `config::save`, import validates file
+  existence, TOML parsing and theme resolution before applying + persisting to
+  the live config path; errors show inline in the prompt.
+- **Palette swatch editing**: clicking any palette preview swatch (bg/fg/cursor/
+  selection/ANSI) opens the theme editor with the matching field focused; label
+  text now reads “Edit … #hex”. Added DECSC/DECRC and HTS tab-stop VT tests.
+- **Reset/copy screen + conformance tests**: `Terminal::reset()` performs a full
+  RIS reset (grid, scrollback, modes, OSC palette/tap state, title, bells,
+  clipboard queues); palette action + bindable `reset_terminal`. Palette action
+  `copy_screen` copies the visible screen text. Added tests for DECOM origin
+  mode, IRM insert mode, and alt-screen cursor/text restore.
+- **Select all + conformance tests**: `Terminal::select_all()` selects the whole
+  buffer (scrollback + visible screen); palette action + `select_all` bound to
+  `Ctrl+Shift+A`. Added VT tests for DECAWM overwrite behaviour, DECSTBM scroll
+  regions and wrapped-line reflow on resize.
+- **Clear scrollback**: `Terminal::clear_scrollback()` purges history while
+  keeping the visible screen and rebasing/dropping OSC 8 links, OSC 133 prompts
+  and command blocks; palette action + `clear_scrollback` bound to `Ctrl+Shift+K`
+  by default.
+- **Split manipulation**: `SplitTree::rotate_parent` toggles the focused pane's
+  parent split between horizontal/vertical; `SplitTree::resize_pane` grows/shrinks
+  the focused pane's share (clamped 8–92%); palette entries plus bindable
+  `grow_pane`, `shrink_pane`, `rotate_split` actions (unbound by default).
+- **Pane swap + profile duplicate**: swap focused pane with its visual neighbour
+  via palette entries or bindable `swap_pane_next` / `swap_pane_prev` actions
+  (leaf positions swap while pane ids/contents stay intact; `SplitTree::swap_leaves`
+  tested); Settings → Profiles rows have a Duplicate button creating
+  `name-copy`, `name-copy-2`, … profiles.
+- **Layouts settings page**: new Settings → Layouts tab lists saved layouts with
+  Load / Set Default / Rename / Delete, Save current layout as…, and a reset to
+  “last session” launch behavior.
+- **Appearance preview + fuzz CI**: Appearance settings renders the active
+  palette as accessible color swatches (bg/fg/cursor/selection + 16 ANSI);
+  `.github/workflows/fuzz.yml` runs the `vt_feed` fuzz target weekly/manually.
+- **Window actions**: command palette entries for minimize window, maximize/
+  restore (zoom) window, and toggle fullscreen; bindable `minimize_window`,
+  `maximize_window` and `toggle_fullscreen` actions (unbound by default).
+- **Palette/config actions**: command palette can load, set default, **rename**
+  and delete saved layouts (rename/delete update `default_layout` when needed;
+  renaming onto an existing name replaces it in place), reload configuration
+  immediately (shared `apply_config` path with hot reload), and open the config
+  file.
+- **Window geometry persistence**: session files now store an optional leading
+  `window x y w h maximized` line; primary and secondary windows open at their
+  saved size/position/maximized state where supported (Wayland may ignore
+  position), with backward-compatible parsing of old session files.
+- **Font picker**: Appearance → Font → Choose… opens a keyboard/mouse
+  `ListBox` of installed monospace-ish families (plus the current family) from
+  GPUI's font list; also available from the command palette (`Choose font…`).
+- **Tab context menu**: right-click a tab for Rename Tab… / Duplicate Tab / New
+  Tab / Close Tab (mouse + keyboard navigation, accessible menu/menu-item roles).
+- **Window transparency/blur**: new `[window] opacity` (0.2–1.0) and `blur`
+  settings with Appearance controls; translucent backdrop delegates to GPUI
+  `WindowBackgroundAppearance::{Transparent,Blurred}` and the terminal view
+  skips its opaque background quad so the compositor shows through (where
+  supported by the compositor).
+- **Multi-window session restore**: each secondary window saves its layout to
+  `$XDG_CONFIG_HOME/aspi-k/windows/window-N`; all saved secondary windows reopen
+  on launch; closing the primary window quits gracefully and `on_app_quit` saves
+  every window; closing a secondary window removes its saved file.
+- **Tab titles**: rename current tab from the command palette (`rename_tab`
+  action, unbound by default); empty title resets to automatic; custom titles
+  persist in the session/layouts format via a backward-compatible `(titled ...)`
+  node; duplicate tab copies the title.
+- **Dirty-row tracking**: `aspi-k-vt` exposes emulator damage (`take_damage`,
+  `DirtyRow`, `Damage`) and incremental `update_snapshot`; the app re-snapshots
+  only damaged rows; `aspi-k-view` keeps a shared per-row prepared-run cache and
+  reports rows rebuilt/frame in `ASPI_STATS`; bench example measures incremental
+  snapshot; CI perf smoke job reports throughput.
+
+## [0.1.0] - 2026-12-16
+
+### Added
+- **Packaging**: `cargo-dist` config (`dist-workspace.toml`) and generated GitHub
+  release workflow for Linux x86_64 and macOS arm64/x86_64 tarballs plus a shell
+  installer; version bumped to 0.1.0.
 - **Terminal core**: `alacritty_terminal`-backed grid and scrollback, selection,
   copy/paste, bracketed paste, mouse reporting, cursor shapes/blink, search,
   scrollbar (click/drag), font fallback (`[font] fallbacks`), font zoom, IME input.
@@ -59,7 +295,5 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-<!--
 [Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0
--->
