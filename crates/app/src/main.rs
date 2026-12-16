@@ -846,6 +846,9 @@ enum Command {
     CopyConfigPath,
     OpenLayoutsFolder,
     CopyLayoutsPath,
+    OpenSessionFolder,
+    CopySessionPath,
+    CopyCurrentLine,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -876,6 +879,7 @@ struct SearchState {
     current: usize,
     case_sensitive: bool,
     whole_word: bool,
+    history_pos: Option<usize>,
 }
 
 /// A tab: a tree of panes, one of which has focus.
@@ -1150,6 +1154,8 @@ struct TerminalApp {
     last_input: Instant,
     /// Recently closed tabs (session trees) for Reopen closed tab.
     closed_tabs: Vec<session::SessionNode>,
+    /// Recent Find queries (oldest first, capped).
+    search_history: Vec<String>,
     /// Resolved keymap: action name -> chord, from config defaults + [keys].
     keys: std::collections::BTreeMap<String, String>,
     /// Left button is dragging the scrollbar thumb/track.
@@ -1406,6 +1412,7 @@ impl TerminalApp {
             last_geometry: None,
             last_input: Instant::now(),
             closed_tabs: Vec::new(),
+            search_history: Vec::new(),
             keys,
             scrollbar_drag: false,
             tab_drag: None,
@@ -1785,6 +1792,7 @@ impl TerminalApp {
                         for (name, profile) in imported {
                             self.config.profiles.insert(name, profile);
                         }
+                        self.config.normalize();
                         self.persist_config();
                         if stats_enabled() {
                             eprintln!("aspi-k profiles: imported {count} from {}", path.display());
@@ -2281,6 +2289,12 @@ impl TerminalApp {
         ));
         items.push(("Copy layouts path".to_string(), Command::CopyLayoutsPath));
         items.push((
+            "Open session folder".to_string(),
+            Command::OpenSessionFolder,
+        ));
+        items.push(("Copy session path".to_string(), Command::CopySessionPath));
+        items.push(("Copy current line".to_string(), Command::CopyCurrentLine));
+        items.push((
             "Reset configuration to defaults…".to_string(),
             Command::ResetConfig,
         ));
@@ -2463,6 +2477,20 @@ impl TerminalApp {
                 ));
                 cx.notify();
             }
+            Command::OpenSessionFolder => {
+                let session = session::default_path();
+                if let Some(parent) = session.parent() {
+                    open_external(&parent.display().to_string());
+                }
+                cx.notify();
+            }
+            Command::CopySessionPath => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    session::default_path().display().to_string(),
+                ));
+                cx.notify();
+            }
+            Command::CopyCurrentLine => self.copy_current_line(cx),
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -2717,6 +2745,7 @@ impl TerminalApp {
         };
         let summary = profile_command_preview(&profile);
         self.config.profiles.insert(name.to_string(), profile);
+        self.config.normalize();
         self.persist_config();
         if stats_enabled() {
             eprintln!("aspi-k profile: saved {name:?} ({summary})");
@@ -3129,6 +3158,79 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn copy_current_line(&mut self, cx: &mut Context<Self>) {
+        let row = self.active().term.cursor().0;
+        let text = self.active().snapshot.row_text(row);
+        if !text.is_empty() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
+    fn remember_search(&mut self) {
+        if let Some(state) = &self.search {
+            let query = state.query.trim().to_string();
+            if !query.is_empty() {
+                self.search_history.retain(|existing| existing != &query);
+                self.search_history.push(query);
+                if self.search_history.len() > 20 {
+                    self.search_history.remove(0);
+                }
+            }
+        }
+    }
+
+    fn search_history_step(&mut self, older: bool, cx: &mut Context<Self>) {
+        let history = self.search_history.clone();
+        if history.is_empty() {
+            return;
+        }
+        let Some(state) = &mut self.search else {
+            return;
+        };
+        match (older, state.history_pos) {
+            (true, None) => {
+                let pos = history.len() - 1;
+                state.history_pos = Some(pos);
+                state.query = history[pos].clone();
+            }
+            (true, Some(pos)) => {
+                let next = pos.saturating_sub(1);
+                state.history_pos = Some(next);
+                state.query = history[next].clone();
+            }
+            (false, Some(pos)) if pos + 1 < history.len() => {
+                state.history_pos = Some(pos + 1);
+                state.query = history[pos + 1].clone();
+            }
+            (false, Some(_)) => {
+                state.history_pos = None;
+                state.query.clear();
+            }
+            (false, None) => return,
+        }
+        self.run_search(cx);
+    }
+
+    fn move_profile(&mut self, name: &str, delta: isize, cx: &mut Context<Self>) {
+        self.config.normalize();
+        let Some(index) = self
+            .config
+            .profile_order
+            .iter()
+            .position(|existing| existing == name)
+        else {
+            return;
+        };
+        let target = index as isize + delta;
+        if target < 0 || target as usize >= self.config.profile_order.len() {
+            return;
+        }
+        self.config.profile_order.swap(index, target as usize);
+        self.persist_config();
+        cx.notify();
+    }
+
     fn duplicate_profile(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(profile) = self.config.profiles.get(name).cloned() else {
             return;
@@ -3140,6 +3242,7 @@ impl TerminalApp {
             n += 1;
         }
         self.config.profiles.insert(candidate.clone(), profile);
+        self.config.normalize();
         self.persist_config();
         if stats_enabled() {
             eprintln!("aspi-k profile: duplicated {name:?} -> {candidate:?}");
@@ -3491,6 +3594,7 @@ impl TerminalApp {
                             env,
                         },
                     );
+                    self.config.normalize();
                     Ok(None)
                 }
             }
@@ -3557,6 +3661,9 @@ impl TerminalApp {
 
     fn delete_profile(&mut self, name: &str, cx: &mut Context<Self>) {
         self.config.profiles.remove(name);
+        self.config
+            .profile_order
+            .retain(|existing| existing != name);
         if self.config.default_profile.as_deref() == Some(name) {
             self.config.default_profile = None;
         }
@@ -3887,12 +3994,17 @@ impl TerminalApp {
     }
 
     fn render_settings_profiles(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let profiles: Vec<(String, aspi_k_config::Profile)> = self
-            .config
-            .profiles
-            .iter()
-            .map(|(name, profile)| (name.clone(), profile.clone()))
-            .collect();
+        let profiles: Vec<(String, aspi_k_config::Profile)> =
+            aspi_k_config::profile_names(&self.config)
+                .into_iter()
+                .filter(|name| name != "default" && self.config.profiles.contains_key(name))
+                .filter_map(|name| {
+                    self.config
+                        .profiles
+                        .get(&name)
+                        .map(|profile| (name, profile.clone()))
+                })
+                .collect();
         let default_name = self.config.default_profile.clone();
         let rows: Vec<_> = profiles
             .iter()
@@ -3910,6 +4022,8 @@ impl TerminalApp {
                 let default_for = name.clone();
                 let delete_name = name.clone();
                 let duplicate_name = name.clone();
+                let up_name = name.clone();
+                let down_name = name.clone();
                 div()
                     .id(SharedString::from(format!("profile-row-{index}")))
                     .flex()
@@ -3959,6 +4073,42 @@ impl TerminalApp {
                                             }))
                                             .child("Edit"),
                                     )
+                                    .when(index > 0, |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "profile-up-{index}"
+                                                )))
+                                                .role(Role::Button)
+                                                .aria_label(format!("Move profile {name} up"))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                    this.move_profile(&up_name, -1, cx);
+                                                }))
+                                                .child("↑"),
+                                        )
+                                    })
+                                    .when(index + 1 < profiles.len(), |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "profile-down-{index}"
+                                                )))
+                                                .role(Role::Button)
+                                                .aria_label(format!("Move profile {name} down"))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                    this.move_profile(&down_name, 1, cx);
+                                                }))
+                                                .child("↓"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id(SharedString::from(format!(
@@ -5305,6 +5455,7 @@ impl TerminalApp {
             "select_all" => self.select_all(cx),
             "reset_terminal" => self.reset_terminal(cx),
             "copy_screen" => self.copy_screen(cx),
+            "copy_current_line" => self.copy_current_line(cx),
             "clear_selection" => self.clear_selection(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
@@ -5374,6 +5525,7 @@ impl TerminalApp {
                     current: 0,
                     case_sensitive: false,
                     whole_word: false,
+                    history_pos: None,
                 });
                 cx.notify();
             }
@@ -6284,15 +6436,23 @@ impl TerminalApp {
             }
             match event.keystroke.key.as_str() {
                 "escape" => {
+                    self.remember_search();
                     let palette = self.palette;
                     self.search = None;
                     self.active_mut().refresh(&palette);
                     cx.notify();
                 }
                 "enter" => self.step_search(!event.keystroke.modifiers.shift, cx),
+                "up" => {
+                    self.search_history_step(true, cx);
+                }
+                "down" => {
+                    self.search_history_step(false, cx);
+                }
                 "backspace" => {
                     if let Some(state) = &mut self.search {
                         state.query.pop();
+                        state.history_pos = None;
                     }
                     self.run_search(cx);
                 }
@@ -6320,6 +6480,7 @@ impl TerminalApp {
                     {
                         if let Some(state) = &mut self.search {
                             state.query.push(ch);
+                            state.history_pos = None;
                         }
                         self.run_search(cx);
                     }

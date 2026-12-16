@@ -31,6 +31,9 @@ pub struct Config {
     pub shell: Option<String>,
     /// Named launch profiles: a shell plus args, working directory and environment.
     pub profiles: BTreeMap<String, Profile>,
+    /// User-chosen profile order (names; unknown names are ignored). Missing
+    /// names are appended sorted by `profile_names`.
+    pub profile_order: Vec<String>,
     /// Which profile new tabs use. `None` falls back to the `default` profile if it
     /// exists, then to the top-level `shell`.
     pub default_profile: Option<String>,
@@ -54,6 +57,7 @@ impl Default for Config {
             scrollback: 10_000,
             shell: None,
             profiles: BTreeMap::new(),
+            profile_order: Vec::new(),
             default_profile: None,
             keys: BTreeMap::new(),
             default_layout: None,
@@ -113,6 +117,24 @@ impl Config {
         {
             self.default_layout = None;
         }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut order = Vec::new();
+        for name in self.profile_order.drain(..) {
+            let name = name.trim().to_string();
+            if !name.is_empty()
+                && name != "default"
+                && self.profiles.contains_key(&name)
+                && seen.insert(name.clone())
+            {
+                order.push(name);
+            }
+        }
+        for name in self.profiles.keys() {
+            if name != "default" && seen.insert(name.clone()) {
+                order.push(name.clone());
+            }
+        }
+        self.profile_order = order;
     }
 }
 
@@ -292,6 +314,7 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("reset_terminal", ""),
         ("copy_screen", ""),
         ("clear_selection", ""),
+        ("copy_current_line", ""),
         ("pane_maximize", "ctrl-shift-m"),
     ]
     .into_iter()
@@ -464,8 +487,14 @@ pub fn profile_named(config: &Config, name: Option<&str>) -> Profile {
 #[must_use]
 pub fn profile_names(config: &Config) -> Vec<String> {
     let mut names = vec!["default".to_string()];
+    let mut seen = std::collections::BTreeSet::new();
+    for name in &config.profile_order {
+        if name != "default" && config.profiles.contains_key(name) && seen.insert(name.clone()) {
+            names.push(name.clone());
+        }
+    }
     for name in config.profiles.keys() {
-        if name != "default" {
+        if name != "default" && seen.insert(name.clone()) {
             names.push(name.clone());
         }
     }
@@ -624,6 +653,23 @@ mod tests {
         assert_eq!(names[0], "default");
         assert!(names.contains(&"work".to_string()));
         assert!(names.contains(&"mail".to_string()));
+    }
+
+    #[test]
+    fn profile_order_is_respected_and_normalized() {
+        let cfg = parse(
+            "profile_order = [\"mail\", \"work\"]\n[profiles.work]\nshell = \"/bin/zsh\"\n[profiles.mail]\nshell = \"/bin/sh\"\n[profiles.extra]\nshell = \"/bin/dash\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            profile_names(&cfg),
+            vec!["default", "mail", "work", "extra"]
+        );
+
+        let mut cfg = cfg;
+        cfg.profile_order = vec!["work".into(), "missing".into(), "work".into()];
+        cfg.normalize();
+        assert_eq!(cfg.profile_order, vec!["work", "extra", "mail"]);
     }
 
     #[test]
