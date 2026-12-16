@@ -65,6 +65,14 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Config normalization**: `Config::normalize()` runs on load, clamping font
+  size (6–72), scrollback (≤100k), window opacity (0.2–1.0, NaN→1.0), repairing
+  blank font family, trimming/filtering fallbacks, and clearing blank shell/
+  default profile/layout fields.
+- **SGR rendering fix**: `vt` now maps all `alacritty_terminal` underline flags
+  (single/double/curly/dotted/dashed) to `Style.underline`, and the view passes
+  underline + strikethrough styles into GPUI `TextRun`s (previously neither was
+  painted); added combining-mark and SGR colon underline/truecolor tests.
 - **Layout export/import**: Layouts settings page + palette gain export/import
   prompts; import validates file existence/non-empty layouts and merges by name
   (imported replaces same-named in place, new appends); `session::merge_layouts`

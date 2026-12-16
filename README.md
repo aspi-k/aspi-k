@@ -58,7 +58,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
   prompt/output anchors, exit code; palette can copy last command/output or
-  scroll to output), **ligature toggle** (`[font] ligatures`), **visual bell**
+  scroll to output), SGR underline variants (single/double/curly/dotted/dashed)
+  and strikethrough rendering, **ligature toggle** (`[font] ligatures`), **visual bell**
   indicator on tabs, clear scrollback with OSC 8/133 anchor rebasing; **AccessKit accessibility** exposing each terminal as
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
