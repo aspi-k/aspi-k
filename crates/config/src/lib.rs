@@ -117,6 +117,38 @@ impl Config {
         {
             self.default_layout = None;
         }
+        for profile in self.profiles.values_mut() {
+            for slot in [
+                &mut profile.shell,
+                &mut profile.ssh,
+                &mut profile.remote_command,
+                &mut profile.serial,
+                &mut profile.group,
+            ] {
+                if let Some(value) = slot.take() {
+                    let value = value.trim();
+                    *slot = if value.is_empty() {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    };
+                }
+            }
+            if let Some(baud) = profile.baud {
+                if baud == 0 {
+                    profile.baud = None;
+                } else {
+                    profile.baud = Some(baud.clamp(300, 4_000_000));
+                }
+            }
+            profile.forwards = profile
+                .forwards
+                .iter()
+                .map(|spec| spec.trim())
+                .filter(|spec| !spec.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
         let mut seen = std::collections::BTreeSet::new();
         let mut order = Vec::new();
         for name in self.profile_order.drain(..) {
@@ -154,6 +186,16 @@ pub struct Profile {
     /// Optional command run on the remote host after connecting (e.g. `tmux attach`).
     /// Only used when `ssh` is set.
     pub remote_command: Option<String>,
+    /// Serial device path (e.g. `/dev/ttyUSB0` or `COM3`). When set this profile
+    /// opens a raw serial port instead of a pty/ssh session.
+    pub serial: Option<String>,
+    /// Baud rate for a serial profile (defaults to 115200).
+    pub baud: Option<u32>,
+    /// SSH port-forwarding specs used by the background tunnel manager.
+    /// Each entry is `L <spec>`, `R <spec>` or `D <port>` (e.g. `L 8080:localhost:80`).
+    pub forwards: Vec<String>,
+    /// Optional grouping label for the connection picker/settings list.
+    pub group: Option<String>,
     /// Local shell arguments, or extra `ssh` options when `ssh` is set.
     pub args: Vec<String>,
     /// Working directory. A leading `~` is expanded to `$HOME`.
@@ -163,6 +205,14 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// True when this profile opens a serial device.
+    #[must_use]
+    pub fn is_serial(&self) -> bool {
+        self.serial
+            .as_deref()
+            .is_some_and(|device| !device.trim().is_empty())
+    }
+
     /// True when this profile launches a remote SSH session via system `ssh`.
     #[must_use]
     pub fn is_ssh(&self) -> bool {
@@ -801,6 +851,7 @@ mod profile_io_tests {
                 args: vec!["-l".to_string()],
                 cwd: Some("~/projects".to_string()),
                 env: BTreeMap::from([("EDITOR".to_string(), "nvim".to_string())]),
+                ..Profile::default()
             },
         );
         profiles.insert(
@@ -840,6 +891,7 @@ mod save_tests {
                 args: vec!["-l".into()],
                 cwd: Some("/tmp".into()),
                 env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
+                ..Profile::default()
             },
         );
         let dir = std::env::temp_dir().join(format!("aspi-k-config-{}", std::process::id()));
@@ -971,5 +1023,35 @@ mod import_tests {
         assert_eq!(palette.background, aspi_k_vt::Rgb::new(1, 2, 3));
         assert_eq!(palette.foreground, aspi_k_vt::Rgb::new(0x0a, 0x0b, 0x0c));
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    #[test]
+    fn serial_and_tunnel_profile_fields_round_trip_and_normalize() {
+        let text = r#"
+[profiles.board]
+serial = "  /dev/ttyUSB0  "
+baud = 100
+forwards = ["  L 8080:localhost:80  ", " ", "D 1080"]
+group = "  lab  "
+"#;
+        let mut config = parse(text).expect("parse");
+        config.normalize();
+        let profile = &config.profiles["board"];
+        assert_eq!(profile.serial.as_deref(), Some("/dev/ttyUSB0"));
+        assert_eq!(profile.baud, Some(300));
+        assert_eq!(profile.forwards, vec!["L 8080:localhost:80", "D 1080"]);
+        assert_eq!(profile.group.as_deref(), Some("lab"));
+        assert!(profile.is_serial());
+
+        let mut blank = parse("[profiles.x]\nserial = \"\"\ngroup = \" \"\n").unwrap();
+        blank.normalize();
+        assert!(blank.profiles["x"].serial.is_none());
+        assert!(blank.profiles["x"].group.is_none());
+        assert!(!blank.profiles["x"].is_serial());
     }
 }

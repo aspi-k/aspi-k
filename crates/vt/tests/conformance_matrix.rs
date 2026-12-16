@@ -69,3 +69,27 @@ fn combining_mark_stays_on_previous_cell() {
     assert_eq!(t.cursor().1, 2);
     assert_eq!(t.lines()[0].chars().next(), Some('e'));
 }
+
+#[test]
+fn cursor_save_restore_and_erase_operations() {
+    let mut t = Terminal::new(6, 3, 0);
+    t.feed(b"abc\r\nde");
+    t.feed(b"\x1b7\x1b[1;1HXY\x1b8Z");
+    let lines = t.lines();
+    assert_eq!(lines[0], "XYc");
+    assert_eq!(lines[1], "deZ");
+
+    let mut e = Terminal::new(4, 2, 0);
+    e.feed(b"abcd\x1b[1;1H\x1b[1C\x1b[K");
+    assert_eq!(e.lines()[0], "a");
+    e.feed(b"\x1b[1;1H\x1b[2CX");
+    assert_eq!(e.lines()[0], "a X");
+}
+
+#[test]
+fn alternate_screen_restores_primary_contents() {
+    let mut t = Terminal::new(8, 2, 0);
+    t.feed(b"main\x1b[?1049hALT\x1b[?1049l!");
+    assert_eq!(t.lines()[0], "main!");
+    assert!(!t.alt_screen());
+}

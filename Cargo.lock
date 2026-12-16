@@ -293,6 +293,8 @@ dependencies = [
  "aspi-k-vt",
  "gpui",
  "gpui_platform",
+ "serde_json",
+ "serial2",
 ]
 
 [[package]]

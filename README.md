@@ -99,6 +99,17 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   open config file/folder, export/import configuration to/from a path, reset
   configuration to defaults (confirmed), layout overwrite confirmation, config
   error display; writes through to `config.toml`.
+- **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
+  opens a raw serial console in a tab (default 115200; `baud` clamped on load).
+- **SSH port-forward profiles** — `forwards = ["L 8080:localhost:80", "D 1080"]`
+  plus `ssh = "user@host"`; palette **Start SSH tunnels: <profile>** runs
+  `ssh -N ...` in the background, **Stop SSH tunnels** kills them; tunnel specs
+  are validated in the profile editor.
+- **Connection groups** — optional `group = "work"` on profiles shown as
+  `[work] name` in the profile picker and settings list.
+- **Update check scaffold** — palette **Check for updates (GitHub)** queries the
+  latest GitHub release tag via `curl` and reports it in the settings notice
+  banner (does not self-install yet).
 - **Shell integration** — installable bash/zsh/fish scripts embedded in the
   binary (Settings → General or palette "Install shell integration scripts")
   emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes.
@@ -207,6 +218,11 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`
 (visible font families), `ASPI_DUMP=1` (grid geometry), `ASPI_RESIZE_TEST=1`.
 
+Packaging: `packaging/build-deb.sh` installs the binary, desktop entry, icons,
+docs, shell integration scripts and runs desktop/icon cache hooks via
+`postinst`/`postrm`; `packaging/build-dmg.sh` builds a real `aspi-k.app` bundle
+(Info.plist + generated icns when `sips`/`iconutil` are available) inside the DMG.
+
 ## Shell integration
 
 Run palette **Install shell integration scripts** or Settings → General →
@@ -254,7 +270,9 @@ packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets. Linux needs
 Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
 
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
-alternate `config.toml`; session, layouts and per-window files live beside it).
+alternate `config.toml`; session, layouts and per-window files live beside it),
+`aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
+useful for a compositor-bound shortcut).
 Version and source link are also shown in the settings panel (General → About).
 
 ```bash

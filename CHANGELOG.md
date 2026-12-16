@@ -10,6 +10,29 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Serial profiles**: `Profile.serial` / `Profile.baud` open a raw serial port
+  directly (`serial2`, already in the dependency graph) as a tab pane; palette/
+  settings forms expose Serial device/Baud fields; reader thread feeds the VT;
+  pane writes go to the serial port; save-profile captures device + baud.
+- **SSH port forwarding**: `Profile.forwards` (`L`/`R`/`D` specs) + palette
+  **Start SSH tunnels: <profile>** / **Stop SSH tunnels**; background `ssh -N`
+  processes with profile args/-p, torn down when the window closes; forms and
+  tests validate specs and arg construction.
+- **SSH connection groups**: `Profile.group` shown in profile picker and
+  settings rows; profile picker previews serial/ssh/tunnel summaries.
+- **Update-check scaffold**: palette **Check for updates (GitHub)** runs `curl`
+  in a background thread, parses `tag_name` with serde_json, reports up-to-date
+  or available tag in a settings notice banner.
+- **Single-instance toggle**: Unix socket at `<config-dir>/aspi-k.sock`;
+  `aspi-k --toggle` activates the primary window (or minimizes it when active);
+  `--help` documents it.
+- **Packaging polish**: DMG builds a proper `aspi-k.app` bundle (Info.plist,
+  icon generation via `sips`/`iconutil`, Applications symlink); deb installs
+  shell-integration scripts, gains `Installed-Size`, `Recommends: xdg-utils`,
+  and `postinst`/`postrm` desktop-database/icon-cache hooks.
+- **Conformance tests**: DECSC/DECRC, EL/CUP, alternate-screen restore tests
+  added to the matrix (6 integration tests).
+
 ### Added
 - **Settings panel**: tabbed General / Profiles / Appearance / Keys views.
   - Profile CRUD editor: create, edit, rename, delete, set default; shell, args,

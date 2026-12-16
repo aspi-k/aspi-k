@@ -73,6 +73,9 @@ const MAX_CHUNKS_PER_TICK: usize = 64;
 const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 
 /// Grid size used for the very first frame, before layout has been measured.
+/// Set by the single-instance Unix-socket listener when `aspi-k --toggle` runs.
+static TOGGLE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 const COLS: u16 = 100;
 const ROWS: u16 = 30;
 
@@ -218,6 +221,18 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             if let Err(err) = parse_env_list(field(6)) {
                 return Some(err);
             }
+            if !field(2).is_empty() && !field(7).is_empty() {
+                return Some("set either SSH target or serial device, not both".to_string());
+            }
+            if !field(8).is_empty() && field(8).parse::<u32>().is_err() {
+                return Some("baud must be a positive integer".to_string());
+            }
+            if field(8).parse::<u32>().is_ok_and(|baud| baud == 0) {
+                return Some("baud must be greater than zero".to_string());
+            }
+            if let Err(err) = parse_forward_specs(field(9)) {
+                return Some(err);
+            }
             None
         }
         FormKind::Font => {
@@ -281,9 +296,106 @@ fn key_conflicts(
         .collect()
 }
 
+/// Process-wide background tunnel manager entry. Killed when the window closes.
+struct TunnelProcess {
+    child: std::process::Child,
+}
+
+impl Drop for TunnelProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Parse `tag_name` from a GitHub release JSON response.
+fn latest_release_tag(json: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|err| format!("invalid release JSON: {err}"))?;
+    value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "release JSON has no tag_name".to_string())
+}
+
+fn instance_socket_path() -> std::path::PathBuf {
+    let config = aspi_k_config::default_path();
+    config
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("aspi-k.sock")
+}
+
+#[cfg(unix)]
+fn start_instance_listener() {
+    use std::io::Read;
+    use std::os::unix::net::UnixListener;
+    let path = instance_socket_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&path);
+    match UnixListener::bind(&path) {
+        Ok(listener) => {
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut buf = [0_u8; 32];
+                    if let Ok(n) = stream.read(&mut buf)
+                        && n > 0
+                        && String::from_utf8_lossy(&buf[..n]).trim() == "toggle"
+                    {
+                        TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            });
+        }
+        Err(err) => eprintln!("aspi-k: could not bind {}: {err}", path.display()),
+    }
+}
+
+#[cfg(not(unix))]
+fn start_instance_listener() {}
+
+#[cfg(unix)]
+fn send_instance_toggle() -> bool {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let path = instance_socket_path();
+    match UnixStream::connect(&path) {
+        Ok(mut stream) => match stream.write_all(b"toggle\n") {
+            Ok(()) => true,
+            Err(err) => {
+                eprintln!("aspi-k: could not toggle running instance: {err}");
+                false
+            }
+        },
+        Err(err) => {
+            eprintln!("aspi-k: no running instance at {}: {err}", path.display());
+            false
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn send_instance_toggle() -> bool {
+    eprintln!("aspi-k: --toggle is only supported on Unix");
+    false
+}
+
 /// Human summary of a profile's command for the picker/settings lists.
 fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
-    let mut summary = if profile.is_ssh() {
+    let mut summary = if profile.is_serial() {
+        format!(
+            "serial {} @ {} baud",
+            profile.serial.as_deref().unwrap_or_default().trim(),
+            profile.baud.unwrap_or(115200)
+        )
+    } else if profile.is_ssh() {
         format!("ssh {}", profile.ssh.as_deref().unwrap_or_default().trim())
     } else {
         profile
@@ -300,6 +412,9 @@ fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
     {
         summary.push_str(" · ");
         summary.push_str(command.trim());
+    }
+    if !profile.forwards.is_empty() {
+        summary.push_str(&format!(" · {} tunnel(s)", profile.forwards.len()));
     }
     summary
 }
@@ -326,6 +441,10 @@ struct Pane {
     bell: bool,
     /// SSH destination for panes spawned with an SSH profile.
     ssh_target: Option<String>,
+    /// Open serial port for serial profiles (no pty).
+    serial: Option<serial2::SerialPort>,
+    serial_device: Option<String>,
+    serial_baud: Option<u32>,
     /// Title shown in the tab strip: the application's OSC 0/2 title when set,
     /// otherwise the shell's name.
     display_title: String,
@@ -335,6 +454,29 @@ struct Pane {
     profile: Option<String>,
     /// Working directory requested at spawn (profile cwd or restored cwd).
     spawn_cwd: Option<std::path::PathBuf>,
+}
+
+fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            match port.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    eprintln!("aspi-k: serial read failed: {err}");
+                    break;
+                }
+            }
+        }
+    });
+    rx
 }
 
 impl Pane {
@@ -349,6 +491,54 @@ impl Pane {
         cwd: Option<&std::path::Path>,
     ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
+        if let Some(device) = profile
+            .serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|device| !device.is_empty())
+            .map(str::to_string)
+        {
+            let baud = profile.baud.unwrap_or(115200);
+            let (serial, rx) = match serial2::SerialPort::open(&device, baud) {
+                Ok(port) => match port.try_clone() {
+                    Ok(reader) => (Some(port), spawn_serial_reader(reader)),
+                    Err(err) => {
+                        eprintln!("aspi-k: could not clone serial reader for {device}: {err}");
+                        let (_tx, rx) = std::sync::mpsc::channel();
+                        (Some(port), rx)
+                    }
+                },
+                Err(err) => {
+                    eprintln!("aspi-k: could not open serial {device} at {baud} baud: {err}");
+                    let (_tx, rx) = std::sync::mpsc::channel();
+                    (None, rx)
+                }
+            };
+            let term = Terminal::new(COLS, ROWS, config.scrollback);
+            let snapshot = Arc::new(term.snapshot(palette));
+            let display_title = display_title(&device);
+            return Self {
+                pty: None,
+                serial,
+                rx,
+                term,
+                snapshot,
+                layout: LayoutWatcher::new(),
+                cache: ShapedCache::new(),
+                rows: RowCache::new(),
+                exit: None,
+                shell: format!("serial {device}"),
+                bell: false,
+                ssh_target: None,
+                serial_device: Some(device),
+                serial_baud: Some(baud),
+                display_title,
+                cursor_on: true,
+                last_blink: Instant::now(),
+                profile: profile_name.map(str::to_string),
+                spawn_cwd: None,
+            };
+        }
         let local_shell = profile
             .shell
             .as_ref()
@@ -445,6 +635,9 @@ impl Pane {
             shell: shell_name,
             bell: false,
             ssh_target,
+            serial: None,
+            serial_device: None,
+            serial_baud: None,
             display_title,
             cursor_on: true,
             last_blink: Instant::now(),
@@ -546,6 +739,7 @@ impl Pane {
                         self.exit = self.pty.as_mut().and_then(|p| p.try_wait().ok().flatten());
                     }
                     self.pty = None;
+                    self.serial = None;
                     if got_data {
                         self.refresh(palette);
                     }
@@ -658,17 +852,19 @@ impl Pane {
         if stats_enabled() {
             eprintln!("aspi-k mouse: {seq:?}");
         }
-        if let Some(pty) = self.pty.as_mut() {
-            let _ = pty.write(seq.as_bytes());
-        }
+        self.write(seq.as_bytes());
         true
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        if let Some(pty) = self.pty.as_mut()
-            && let Err(err) = pty.write(bytes)
+        if let Some(pty) = self.pty.as_mut() {
+            if let Err(err) = pty.write(bytes) {
+                eprintln!("aspi-k: write to pty failed: {err}");
+            }
+        } else if let Some(serial) = self.serial.as_ref()
+            && let Err(err) = serial.write_all(bytes)
         {
-            eprintln!("aspi-k: write to pty failed: {err}");
+            eprintln!("aspi-k: write to serial failed: {err}");
         }
     }
 
@@ -761,6 +957,61 @@ struct ConfigForm {
 }
 
 /// Parse comma-separated `KEY=VALUE` entries into the profile env map.
+fn parse_forward_specs(raw: &str) -> Result<Vec<String>, String> {
+    let mut specs = Vec::new();
+    for part in raw.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let kind = part.chars().next().unwrap_or_default().to_ascii_uppercase();
+        if !matches!(kind, 'L' | 'R' | 'D') {
+            return Err(format!("forward {part:?} must start with L, R or D"));
+        }
+        let rest = part[1..].trim_start_matches([' ', ':']).trim();
+        if rest.is_empty() {
+            return Err(format!("forward {part:?} is missing its target"));
+        }
+        specs.push(format!("{kind} {rest}"));
+    }
+    Ok(specs)
+}
+
+/// Build the argument list for `ssh -N` port forwards from an SSH profile.
+fn ssh_tunnel_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
+    let target = profile.ssh.as_deref()?.trim();
+    if target.is_empty() || profile.forwards.is_empty() {
+        return None;
+    }
+    let (destination, port) = parse_ssh_target(target);
+    let mut args = profile.args.clone();
+    args.push("-N".to_string());
+    if let Some(port) = port {
+        args.push("-p".to_string());
+        args.push(port);
+    }
+    let mut forwards = 0_usize;
+    for spec in &profile.forwards {
+        let spec = spec.trim();
+        let kind = spec.chars().next().unwrap_or_default().to_ascii_uppercase();
+        if !matches!(kind, 'L' | 'R' | 'D') {
+            continue;
+        }
+        let rest = spec[1..].trim_start_matches([' ', ':']).trim();
+        if rest.is_empty() {
+            continue;
+        }
+        args.push(format!("-{kind}"));
+        args.push(rest.to_string());
+        forwards += 1;
+    }
+    if forwards == 0 {
+        return None;
+    }
+    args.push(destination);
+    Some(args)
+}
+
 fn parse_env_list(raw: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
     let mut env = std::collections::BTreeMap::new();
     for item in raw.split(',') {
@@ -850,6 +1101,9 @@ enum Command {
     CopySessionPath,
     CopyCurrentLine,
     InstallShellIntegration,
+    StartTunnels(String),
+    StopTunnels,
+    CheckUpdates,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1132,6 +1386,12 @@ struct TerminalApp {
     settings_page: SettingsPage,
     /// Last config load/save/validation error, shown in the settings panel.
     config_error: Option<String>,
+    /// Informational status (update check, tunnel manager) shown in settings.
+    notice: Option<String>,
+    /// Background update-check result channel.
+    update_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Background SSH port-forward processes owned by this window.
+    tunnels: Vec<TunnelProcess>,
     /// Modal multi-field editor (profile, font, theme) when open.
     form: Option<ConfigForm>,
     /// Action currently waiting for a key chord to rebind.
@@ -1403,6 +1663,9 @@ impl TerminalApp {
             settings_open: false,
             settings_page: SettingsPage::General,
             config_error,
+            notice: None,
+            update_rx: None,
+            tunnels: Vec::new(),
             form: None,
             key_capture: None,
             commands: None,
@@ -1492,7 +1755,25 @@ impl TerminalApp {
 
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
-                    let mut changed = false;
+                    let mut changed = app.poll_updates();
+                    app.tunnels
+                        .retain_mut(|tunnel| !matches!(tunnel.child.try_wait(), Ok(Some(_))));
+                    if TOGGLE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        let handles: Vec<_> = cx
+                            .windows()
+                            .into_iter()
+                            .filter_map(|handle| handle.downcast::<TerminalApp>())
+                            .collect();
+                        if let Some(handle) = handles.first().copied() {
+                            let _ = handle.update(cx, |_app, window, _cx| {
+                                if window.is_window_active() {
+                                    window.minimize_window();
+                                } else {
+                                    window.activate_window();
+                                }
+                            });
+                        }
+                    }
                     let mut any_alive = false;
                     let mut pty_activity = false;
                     for tab in &mut app.tabs {
@@ -2300,6 +2581,26 @@ impl TerminalApp {
             "Install shell integration scripts".to_string(),
             Command::InstallShellIntegration,
         ));
+        for name in aspi_k_config::profile_names(&self.config) {
+            if let Some(profile) = self.config.profiles.get(&name)
+                && ssh_tunnel_args(profile).is_some()
+            {
+                items.push((
+                    format!("Start SSH tunnels: {name}"),
+                    Command::StartTunnels(name),
+                ));
+            }
+        }
+        if !self.tunnels.is_empty() {
+            items.push((
+                format!("Stop SSH tunnels ({})", self.tunnels.len()),
+                Command::StopTunnels,
+            ));
+        }
+        items.push((
+            "Check for updates (GitHub)".to_string(),
+            Command::CheckUpdates,
+        ));
         items.push((
             "Reset configuration to defaults…".to_string(),
             Command::ResetConfig,
@@ -2498,6 +2799,9 @@ impl TerminalApp {
             }
             Command::CopyCurrentLine => self.copy_current_line(cx),
             Command::InstallShellIntegration => self.install_shell_integration(cx),
+            Command::StartTunnels(name) => self.start_tunnels(&name, cx),
+            Command::StopTunnels => self.stop_tunnels(cx),
+            Command::CheckUpdates => self.check_updates(cx),
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -2741,13 +3045,18 @@ impl TerminalApp {
         let pane = self.active_tab().focused();
         let shell = pane.shell.clone();
         let ssh = pane.ssh_target.clone();
-        let is_ssh = ssh.is_some();
+        let serial = pane.serial_device.clone();
+        let is_remote = ssh.is_some() || serial.is_some();
         let profile = aspi_k_config::Profile {
-            shell: if is_ssh { None } else { Some(shell.clone()) },
+            shell: if is_remote { None } else { Some(shell.clone()) },
             ssh,
             remote_command: None,
+            serial,
+            baud: pane.serial_baud,
+            forwards: Vec::new(),
+            group: None,
             args: Vec::new(),
-            cwd: if is_ssh { None } else { pane.current_cwd() },
+            cwd: if is_remote { None } else { pane.current_cwd() },
             env: std::collections::BTreeMap::new(),
         };
         let summary = profile_command_preview(&profile);
@@ -3209,6 +3518,102 @@ impl TerminalApp {
         }
     }
 
+    fn start_tunnels(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self.config.profiles.get(name).cloned() else {
+            return;
+        };
+        let Some(args) = ssh_tunnel_args(&profile) else {
+            self.notice = Some(format!("Profile {name:?} has no SSH target/forwards"));
+            cx.notify();
+            return;
+        };
+        match std::process::Command::new("ssh")
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                self.tunnels.push(TunnelProcess { child });
+                self.notice = Some(format!("Started SSH tunnels for {name}"));
+                if stats_enabled() {
+                    eprintln!("aspi-k: tunnel start {name}: ssh {}", args.join(" "));
+                }
+            }
+            Err(err) => {
+                self.notice = Some(format!("Could not start ssh tunnels: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn stop_tunnels(&mut self, cx: &mut Context<Self>) {
+        let count = self.tunnels.len();
+        self.tunnels.clear();
+        self.notice = Some(format!("Stopped {count} SSH tunnel process(es)"));
+        if stats_enabled() {
+            eprintln!("aspi-k: stopped {count} tunnel process(es)");
+        }
+        cx.notify();
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_rx.is_some() {
+            self.notice = Some("Update check already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let url = "https://api.github.com/repos/aspi-k/aspi-k/releases/latest";
+            let result = match std::process::Command::new("curl")
+                .args(["-fsSL", "--max-time", "10", url])
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    let text = String::from_utf8_lossy(&output.stdout);
+                    latest_release_tag(&text)
+                }
+                Ok(output) => Err(format!("curl exited with {}", output.status)),
+                Err(err) => Err(format!("curl unavailable: {err}")),
+            };
+            let _ = tx.send(result);
+        });
+        self.update_rx = Some(rx);
+        self.notice = Some("Checking for updates…".to_string());
+        cx.notify();
+    }
+
+    fn poll_updates(&mut self) -> bool {
+        let Some(rx) = self.update_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(tag)) => {
+                let latest = tag.trim_start_matches(['v', 'V']);
+                let current = env!("CARGO_PKG_VERSION");
+                self.notice = Some(if latest == current {
+                    format!("Up to date (v{current})")
+                } else {
+                    format!("Update available: {tag} (current v{current})")
+                });
+                self.update_rx = None;
+                true
+            }
+            Ok(Err(err)) => {
+                self.notice = Some(format!("Update check failed: {err}"));
+                self.update_rx = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                true
+            }
+        }
+    }
+
     fn remember_search(&mut self) {
         if let Some(state) = &self.search {
             let query = state.query.trim().to_string();
@@ -3418,11 +3823,30 @@ impl TerminalApp {
                         label: "Env",
                         value: format_env(&profile.env),
                     },
+                    FormField {
+                        label: "Serial device",
+                        value: profile.serial.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Baud",
+                        value: profile
+                            .baud
+                            .map(|baud| baud.to_string())
+                            .unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Forwards",
+                        value: profile.forwards.join(", "),
+                    },
+                    FormField {
+                        label: "Group",
+                        value: profile.group.clone().unwrap_or_default(),
+                    },
                 ],
             )
         } else {
             let pane = self.active_tab().focused();
-            let is_ssh = pane.ssh_target.is_some();
+            let is_ssh = pane.ssh_target.is_some() || pane.serial_device.is_some();
             (
                 "New profile".to_string(),
                 None,
@@ -3461,6 +3885,25 @@ impl TerminalApp {
                     },
                     FormField {
                         label: "Env",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Serial device",
+                        value: pane.serial_device.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Baud",
+                        value: pane
+                            .serial_baud
+                            .map(|baud| baud.to_string())
+                            .unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Forwards",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Group",
                         value: String::new(),
                     },
                 ],
@@ -3598,10 +4041,23 @@ impl TerminalApp {
                 let name = value(0);
                 let ssh = value(2);
                 let remote_command = value(3);
+                let serial = value(7);
+                let group = value(10);
+                let baud = if value(8).is_empty() {
+                    None
+                } else {
+                    match value(8).parse::<u32>() {
+                        Ok(baud) if baud > 0 => Some(baud),
+                        _ => return Err("baud must be a positive integer".to_string()),
+                    }
+                };
+                let forwards = parse_forward_specs(&value(9))?;
                 if name.is_empty() {
                     Err("Profile name cannot be empty".to_string())
                 } else if ssh.chars().any(char::is_whitespace) {
                     Err("SSH target cannot contain whitespace".to_string())
+                } else if !ssh.is_empty() && !serial.is_empty() {
+                    Err("Set either SSH target or serial device, not both".to_string())
                 } else if remote_command.chars().any(char::is_control) {
                     Err("Remote command cannot contain control characters".to_string())
                 } else if original.as_deref() != Some(name.as_str())
@@ -3631,6 +4087,14 @@ impl TerminalApp {
                             } else {
                                 Some(remote_command)
                             },
+                            serial: if serial.is_empty() {
+                                None
+                            } else {
+                                Some(serial)
+                            },
+                            baud,
+                            forwards,
+                            group: if group.is_empty() { None } else { Some(group) },
                             args,
                             cwd: if cwd.is_empty() { None } else { Some(cwd) },
                             env,
@@ -4080,6 +4544,7 @@ impl TerminalApp {
                 let mut summary = profile_command_preview(profile);
                 if let Some(cwd) = &profile.cwd
                     && !profile.is_ssh()
+                    && !profile.is_serial()
                 {
                     summary.push_str(" · ");
                     summary.push_str(cwd);
@@ -4111,7 +4576,12 @@ impl TerminalApp {
                                     .flex_col()
                                     .gap_0p5()
                                     .child(SharedString::from(format!(
-                                        "{name}{}",
+                                        "{}{name}{}",
+                                        profile
+                                            .group
+                                            .as_deref()
+                                            .map(|group| format!("[{group}] "))
+                                            .unwrap_or_default(),
                                         if is_default { " (default)" } else { "" }
                                     )))
                                     .child(
@@ -5048,6 +5518,19 @@ impl TerminalApp {
                     .child(SharedString::from(format!("⚠ {err}"))),
             );
         }
+        if let Some(notice) = &self.notice {
+            panel = panel.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x001f_3548))
+                    .text_color(rgb(0x009e_d8ff))
+                    .child(SharedString::from(notice.clone())),
+            );
+        }
         panel
             .child(
                 div()
@@ -5345,11 +5828,12 @@ impl TerminalApp {
             .enumerate()
             .map(|(index, name)| {
                 let profile = aspi_k_config::profile_named(&self.config, Some(name));
-                let shell = if profile.is_ssh() {
-                    profile_command_preview(&profile)
-                } else {
-                    profile.shell.unwrap_or_else(|| "default".to_string())
-                };
+                let shell = profile_command_preview(&profile);
+                let label = profile
+                    .group
+                    .as_deref()
+                    .map(|group| format!("[{group}] {name}"))
+                    .unwrap_or_else(|| name.clone());
                 div()
                     .id(SharedString::from(format!("picker-{index}")))
                     .role(Role::ListBoxOption)
@@ -5373,7 +5857,7 @@ impl TerminalApp {
                         this.picker = Some(index);
                         this.confirm_picker(cx);
                     }))
-                    .child(SharedString::from(name.clone()))
+                    .child(SharedString::from(label))
                     .child(SharedString::from(shell))
             })
             .collect();
@@ -7594,6 +8078,7 @@ fn print_help() {
          \x20 -h, --help           Show this help\n\
          \x20 -V, --version        Print the version\n\
          \x20 --config <PATH>      Use an alternate config.toml (session/layouts/windows live beside it)\n\
+         \x20 --toggle             Toggle/minimize the running window via the instance socket (Unix)\n\
          \n\
          Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
          Diagnostics: ASPI_STATS=1, ASPI_FONTS=1, ASPI_DUMP=1, ASPI_RESIZE_TEST=1",
@@ -7604,6 +8089,7 @@ fn print_help() {
 fn main() {
     // Handle CLI flags before touching the GPU/window system.
     let mut args = std::env::args().skip(1);
+    let mut toggle = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -7614,6 +8100,7 @@ fn main() {
                 println!("aspi-k {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
+            "--toggle" => toggle = true,
             "--config" => {
                 let Some(path) = args.next() else {
                     eprintln!("aspi-k: --config requires a path");
@@ -7640,6 +8127,13 @@ fn main() {
             }
         }
     }
+    if toggle {
+        if !send_instance_toggle() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    start_instance_listener();
     application().run(|cx: &mut App| {
         // `ASPI_FONTS=1` dumps what GPUI can actually see.
         if std::env::var_os("ASPI_FONTS").is_some() {
@@ -8026,6 +8520,54 @@ mod keymap_tests {
             TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
             Some(b"\x1b[97;1;97u".as_slice())
         );
+    }
+
+    #[test]
+    fn forward_specs_and_tunnel_args_are_built_for_ssh_profiles() {
+        assert_eq!(
+            parse_forward_specs("L 8080:localhost:80, R:9000:localhost:22, D 1080").unwrap(),
+            vec!["L 8080:localhost:80", "R 9000:localhost:22", "D 1080"]
+        );
+        assert!(parse_forward_specs("8080:localhost:80").is_err());
+        assert!(parse_forward_specs("L").is_err());
+        assert!(parse_forward_specs("X 1:2").is_err());
+
+        let profile = aspi_k_config::Profile {
+            ssh: Some("user@host:2222".to_string()),
+            args: vec!["-o".to_string(), "ServerAliveInterval=30".to_string()],
+            forwards: vec!["L 8080:localhost:80".to_string(), "D 1080".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            ssh_tunnel_args(&profile).unwrap(),
+            vec![
+                "-o",
+                "ServerAliveInterval=30",
+                "-N",
+                "-p",
+                "2222",
+                "-L",
+                "8080:localhost:80",
+                "-D",
+                "1080",
+                "user@host"
+            ]
+        );
+        let no_forwards = aspi_k_config::Profile {
+            ssh: Some("host".to_string()),
+            ..Default::default()
+        };
+        assert!(ssh_tunnel_args(&no_forwards).is_none());
+    }
+
+    #[test]
+    fn latest_release_tag_parses_github_payload() {
+        assert_eq!(
+            latest_release_tag(r#"{"tag_name":"v0.2.0","name":"x"}"#).unwrap(),
+            "v0.2.0"
+        );
+        assert!(latest_release_tag(r#"{"name":"x"}"#).is_err());
+        assert!(latest_release_tag("not json").is_err());
     }
 
     #[test]

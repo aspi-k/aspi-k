@@ -22,6 +22,8 @@ aspi-k-pty.workspace = true
 aspi-k-themes.workspace = true
 aspi-k-vt.workspace = true
 aspi-k-view.workspace = true
+serde_json.workspace = true
+serial2.workspace = true
 
 [lints]
 workspace = true
