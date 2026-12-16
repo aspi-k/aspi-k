@@ -6295,7 +6295,10 @@ impl TerminalApp {
         // the commit only lands when the *next* key updates the composition.
         let flags = self.active().term.kitty_keyboard_flags();
         let event_type = if event.is_held { 2 } else { 1 };
-        let Some(bytes) = Self::encode_key_with_mode(&event.keystroke, flags, event_type) else {
+        let app_cursor = self.active().term.application_cursor_keys();
+        let Some(bytes) =
+            Self::encode_key_with_options(&event.keystroke, flags, event_type, app_cursor)
+        else {
             return;
         };
         self.typed += 1;
@@ -6314,10 +6317,10 @@ impl TerminalApp {
     #[cfg(test)]
     #[must_use]
     pub fn encode_key(keystroke: &gpui::Keystroke) -> Option<Vec<u8>> {
-        Self::encode_key_legacy(keystroke)
+        Self::encode_key_legacy(keystroke, false)
     }
 
-    fn encode_key_legacy(keystroke: &gpui::Keystroke) -> Option<Vec<u8>> {
+    fn encode_key_legacy(keystroke: &gpui::Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         let ctrl = keystroke.modifiers.control;
         let alt = keystroke.modifiers.alt;
 
@@ -6326,12 +6329,12 @@ impl TerminalApp {
             "tab" => "\t".to_string(),
             "backspace" => "\x7f".to_string(),
             "escape" => "\x1b".to_string(),
-            "up" => "\x1b[A".to_string(),
-            "down" => "\x1b[B".to_string(),
-            "right" => "\x1b[C".to_string(),
-            "left" => "\x1b[D".to_string(),
-            "home" => "\x1b[H".to_string(),
-            "end" => "\x1b[F".to_string(),
+            "up" => if app_cursor { "\x1bOA" } else { "\x1b[A" }.to_string(),
+            "down" => if app_cursor { "\x1bOB" } else { "\x1b[B" }.to_string(),
+            "right" => if app_cursor { "\x1bOC" } else { "\x1b[C" }.to_string(),
+            "left" => if app_cursor { "\x1bOD" } else { "\x1b[D" }.to_string(),
+            "home" => if app_cursor { "\x1bOH" } else { "\x1b[H" }.to_string(),
+            "end" => if app_cursor { "\x1bOF" } else { "\x1b[F" }.to_string(),
             "pageup" => "\x1b[5~".to_string(),
             "pagedown" => "\x1b[6~".to_string(),
             "delete" => "\x1b[3~".to_string(),
@@ -6417,8 +6420,17 @@ impl TerminalApp {
         flags: u8,
         event_type: u8,
     ) -> Option<Vec<u8>> {
+        Self::encode_key_with_options(keystroke, flags, event_type, false)
+    }
+
+    fn encode_key_with_options(
+        keystroke: &gpui::Keystroke,
+        flags: u8,
+        event_type: u8,
+        app_cursor: bool,
+    ) -> Option<Vec<u8>> {
         if flags == 0 {
-            return Self::encode_key_legacy(keystroke);
+            return Self::encode_key_legacy(keystroke, app_cursor);
         }
         let ctrl = keystroke.modifiers.control;
         let alt = keystroke.modifiers.alt;
@@ -6434,7 +6446,7 @@ impl TerminalApp {
             || alt
             || platform;
         if !use_csi {
-            return Self::encode_key_legacy(keystroke);
+            return Self::encode_key_legacy(keystroke, app_cursor);
         }
         let mut mods = 0_u8;
         if shift {
@@ -6467,7 +6479,7 @@ impl TerminalApp {
             } else if let Some(ch) = key_char {
                 ch
             } else {
-                return Self::encode_key_legacy(keystroke);
+                return Self::encode_key_legacy(keystroke, app_cursor);
             };
             let base_cp = base_ch as u32;
             let mut shifted_cp = None;
@@ -7600,6 +7612,24 @@ mod keymap_tests {
     fn kitty(spec: &'static str, flags: u8, event: u8) -> Option<Vec<u8>> {
         let ks = gpui::Keystroke::parse(spec).expect("valid keystroke");
         TerminalApp::encode_key_with_mode(&ks, flags, event)
+    }
+
+    #[test]
+    fn application_cursor_mode_sends_ss3_sequences() {
+        let up = gpui::Keystroke::parse("up").unwrap();
+        let home = gpui::Keystroke::parse("home").unwrap();
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&up, 0, 1, true).as_deref(),
+            Some(b"\x1bOA".as_slice())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&up, 0, 1, false).as_deref(),
+            Some(b"\x1b[A".as_slice())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&home, 0, 1, true).as_deref(),
+            Some(b"\x1bOH".as_slice())
+        );
     }
 
     #[test]

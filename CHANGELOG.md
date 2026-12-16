@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **DECCKM application cursor keys**: `Terminal::application_cursor_keys()`
+  reports `CSI ?1h/l`; legacy key encoding sends SS3 (`ESC O A/B/C/D/H/F`) for
+  arrows/home/end while active (CSI otherwise); kitty protocol path unchanged.
+  Added VT DECCKM test + app encoding test.
 - **Confirmations + config folder**: generic `AlertDialog` confirmation flow
   (Enter/Esc or Cancel/Confirm buttons) used for “Reset configuration to
   defaults…” (palette + Settings → General) and overwriting an existing layout

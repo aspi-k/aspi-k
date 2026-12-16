@@ -1368,6 +1368,13 @@ impl Terminal {
         self.term.mode().contains(TermMode::SGR_MOUSE)
     }
 
+    /// DECCKM (`CSI ?1h`): cursor keys should send SS3 (`ESC O A`) instead of
+    /// CSI (`ESC [ A`).
+    #[must_use]
+    pub fn application_cursor_keys(&self) -> bool {
+        self.term.mode().contains(TermMode::APP_CURSOR)
+    }
+
     /// True while the alternate screen is active (`vim`, `htop`, `less`).
     #[must_use]
     pub fn alt_screen(&self) -> bool {
@@ -2351,6 +2358,16 @@ mod reset_and_mode_tests {
             t.snapshot(&p).cell(0, 0).unwrap().style.fg,
             Rgb::new(1, 2, 3)
         );
+    }
+
+    #[test]
+    fn application_cursor_mode_follows_decckm() {
+        let mut t = Terminal::new(10, 2, 0);
+        assert!(!t.application_cursor_keys());
+        t.feed(b"\x1b[?1h");
+        assert!(t.application_cursor_keys());
+        t.feed(b"\x1b[?1l");
+        assert!(!t.application_cursor_keys());
     }
 
     #[test]
