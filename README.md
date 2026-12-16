@@ -57,7 +57,9 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,
   alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
-  prompt/output anchors, exit code), **ligature toggle** (`[font] ligatures`).
+  prompt/output anchors, exit code; palette can copy last command/output or
+  scroll to output), **ligature toggle** (`[font] ligatures`), **visual bell**
+  indicator on tabs.
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.

@@ -68,6 +68,7 @@ const MAX_COMMAND_BLOCKS: usize = 1024;
 struct Listener {
     title: Arc<Mutex<Option<String>>>,
     replies: Arc<Mutex<Vec<String>>>,
+    bells: Arc<Mutex<u32>>,
 }
 
 impl EventListener for Listener {
@@ -87,6 +88,11 @@ impl EventListener for Listener {
             Event::PtyWrite(text) => {
                 if let Ok(mut guard) = self.replies.lock() {
                     guard.push(text);
+                }
+            }
+            Event::Bell => {
+                if let Ok(mut guard) = self.bells.lock() {
+                    *guard = guard.saturating_add(1);
                 }
             }
             _ => {}
@@ -422,8 +428,12 @@ pub struct CommandBlock {
     pub prompt_line: Option<i32>,
     /// Anchored line at OSC 133;C (start of command output).
     pub output_start: i32,
+    /// Column at OSC 133;C.
+    pub output_start_col: usize,
     /// Anchored line at OSC 133;D (command finished), once seen.
     pub output_end: Option<i32>,
+    /// Column at OSC 133;D, once seen.
+    pub output_end_col: Option<usize>,
     /// Exit status from OSC 133;D, if the shell reported one.
     pub exit_code: Option<i32>,
 }
@@ -649,7 +659,9 @@ impl Terminal {
                     command,
                     prompt_line,
                     output_start: cursor.0,
+                    output_start_col: cursor.1,
                     output_end: None,
+                    output_end_col: None,
                     exit_code: None,
                 });
                 if self.commands.len() > MAX_COMMAND_BLOCKS {
@@ -665,6 +677,7 @@ impl Terminal {
                     .find(|c| c.output_end.is_none())
                 {
                     command.output_end = Some(cursor.0);
+                    command.output_end_col = Some(cursor.1);
                     command.exit_code = code;
                 }
             } else if rest == "D" {
@@ -676,6 +689,7 @@ impl Terminal {
                     .find(|c| c.output_end.is_none())
                 {
                     command.output_end = Some(cursor.0);
+                    command.output_end_col = Some(cursor.1);
                     command.exit_code = None;
                 }
             }
@@ -689,9 +703,11 @@ impl Terminal {
             return String::new();
         }
         let history = self.term.history_size() as i32;
+        let top = self.term.grid().topmost_line().0;
+        let bottom = self.term.grid().bottommost_line().0;
         let mut lines = Vec::new();
         for anchor in start.0..=end.0 {
-            let line = Line(anchor - history);
+            let line = Line((anchor - history).clamp(top, bottom));
             let row = &self.term.grid()[line];
             let from = if anchor == start.0 { start.1 } else { 0 };
             let to = if anchor == end.0 { end.1 } else { self.cols };
@@ -853,6 +869,34 @@ impl Terminal {
     #[must_use]
     pub fn last_command(&self) -> Option<&CommandBlock> {
         self.commands.last()
+    }
+
+    /// Text output by an OSC 133 command block, extracted from the grid between
+    /// the C (output start) and D (command finished) marks. If D was never seen,
+    /// extracts up to the current cursor.
+    #[must_use]
+    pub fn command_output(&self, command: &CommandBlock) -> String {
+        let history = self.term.history_size() as i32;
+        let (end_line, end_col) = match command.output_end {
+            Some(line) => (line, command.output_end_col.unwrap_or(self.cols)),
+            None => {
+                let point = self.term.grid().cursor.point;
+                (point.line.0 + history, point.column.0)
+            }
+        };
+        self.grid_slice_text(
+            (command.output_start, command.output_start_col),
+            (end_line, end_col),
+        )
+    }
+
+    /// Drain queued BEL events (the app turns them into a visual bell).
+    pub fn take_bells(&mut self) -> u32 {
+        self.listener
+            .bells
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or(0)
     }
 
     /// Drain the emulator's damage since the previous call.
@@ -2073,6 +2117,19 @@ mod damage_tests {
 }
 
 #[cfg(test)]
+mod bell_tests {
+    use super::*;
+
+    #[test]
+    fn bel_events_are_counted_and_drained() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x07\x07");
+        assert_eq!(t.take_bells(), 2);
+        assert_eq!(t.take_bells(), 0);
+    }
+}
+
+#[cfg(test)]
 mod osc52_tests {
     use super::*;
 
@@ -2169,6 +2226,7 @@ mod command_capture_tests {
             t.last_command().map(|c| c.command.as_str()),
             Some("echo hi")
         );
+        assert_eq!(t.command_output(command), "hi");
     }
 
     #[test]

@@ -166,6 +166,8 @@ struct Pane {
     rows: RowCache,
     exit: Option<Exit>,
     shell: String,
+    /// Visual bell indicator until the tab is focused.
+    bell: bool,
     /// SSH destination for panes spawned with an SSH profile.
     ssh_target: Option<String>,
     /// Title shown in the tab strip: the application's OSC 0/2 title when set,
@@ -277,6 +279,7 @@ impl Pane {
             rows: RowCache::new(),
             exit: None,
             shell: shell_name,
+            bell: false,
             ssh_target,
             display_title,
             cursor_on: true,
@@ -606,6 +609,9 @@ enum Command {
     ReopenTab,
     DuplicateTab,
     TogglePaneMaximize,
+    CopyLastCmd,
+    CopyLastOutput,
+    ScrollToLastCommandOutput,
     SaveProfile,
     SaveLayout,
     LoadLayout(String),
@@ -799,7 +805,8 @@ impl Tab {
     }
 
     fn focus(&mut self, id: usize) {
-        if self.panes.contains_key(&id) {
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.bell = false;
             if self.focused != id {
                 self.maximized = None;
             }
@@ -1135,6 +1142,10 @@ impl TerminalApp {
                             any_alive |= alive;
                             pty_activity |= dirty;
                             changed |= dirty;
+                            if pane.term.take_bells() > 0 {
+                                pane.bell = true;
+                                changed = true;
+                            }
                         }
                     }
                     for tab in &mut app.tabs {
@@ -1642,6 +1653,22 @@ impl TerminalApp {
                 Command::Theme(theme.name.to_string()),
             ));
         }
+        if let Some(command) = self.active().term.last_command().cloned() {
+            if !command.command.is_empty() {
+                items.push(("Copy last command".to_string(), Command::CopyLastCmd));
+            }
+            let output = self.active().term.command_output(&command);
+            if !output.is_empty() {
+                items.push((
+                    "Copy last command output".to_string(),
+                    Command::CopyLastOutput,
+                ));
+            }
+            items.push((
+                "Scroll to last command output".to_string(),
+                Command::ScrollToLastCommandOutput,
+            ));
+        }
         items.push(("Open settings".to_string(), Command::Settings));
         items
     }
@@ -1677,6 +1704,33 @@ impl TerminalApp {
             Command::DuplicateTab => self.duplicate_tab(cx),
             Command::TogglePaneMaximize => {
                 self.active_tab_mut().toggle_maximize();
+                cx.notify();
+            }
+            Command::CopyLastCmd => {
+                if let Some(command) = self.active().term.last_command().cloned()
+                    && !command.command.is_empty()
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.command));
+                }
+                cx.notify();
+            }
+            Command::CopyLastOutput => {
+                if let Some(command) = self.active().term.last_command().cloned() {
+                    let output = self.active().term.command_output(&command);
+                    if !output.is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(output));
+                    }
+                }
+                cx.notify();
+            }
+            Command::ScrollToLastCommandOutput => {
+                if let Some(command) = self.active().term.last_command().cloned() {
+                    let history = self.active().term.history_size() as i32;
+                    let palette = self.palette;
+                    let tab = self.active_mut();
+                    tab.term.scroll_to_line(command.output_start - history);
+                    tab.refresh(&palette);
+                }
                 cx.notify();
             }
             Command::SaveProfile => {
@@ -3648,6 +3702,7 @@ impl TerminalApp {
         self.settings_open = false;
         if index < self.tabs.len() && index != self.active {
             self.active = index;
+            self.tabs[index].focused_mut().bell = false;
             if stats_enabled() {
                 eprintln!("aspi-k tabs: switch -> active {}", self.active);
             }
@@ -3665,6 +3720,7 @@ impl TerminalApp {
         } else {
             (self.active + len - 1) % len
         };
+        self.tabs[self.active].focused_mut().bell = false;
         if stats_enabled() {
             eprintln!("aspi-k tabs: cycle -> active {}", self.active);
         }
@@ -4326,6 +4382,7 @@ impl TerminalApp {
                 let title = self.tabs[index].title();
                 let exit = self.tabs[index].focused().term.last_exit_code();
                 let progress = self.tabs[index].focused().term.progress();
+                let bell = self.tabs[index].focused().bell;
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
                     .flex()
@@ -4395,6 +4452,17 @@ impl TerminalApp {
                                 .bg(rgb(0x005c_2626))
                                 .text_color(rgb(0x00ff_b0b0))
                                 .child(SharedString::from(format!("✗{}", exit.unwrap_or(0)))),
+                        )
+                    })
+                    .when(bell, |tab| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(rgb(0x004a_3a10))
+                                .text_color(rgb(0x00fbbf24))
+                                .child("●"),
                         )
                     })
                     .when_some(progress, |tab, progress| {

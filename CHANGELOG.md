@@ -32,7 +32,9 @@ via `git-cliff` and hand-curated before release.
   session-save cadence; no cursor-blink wakeups when hidden); release `dist`
   profile strips symbols; OpenType ligature toggle (`[font] ligatures`, settings
   Appearance toggle); reopen closed tab (`Ctrl+Shift+R`), duplicate tab, pane
-  maximize (`Ctrl+Shift+M`).
+  maximize (`Ctrl+Shift+M`); visual bell tab indicator; OSC 133 command output
+  extraction (`Terminal::command_output()`) with palette entries to copy the last
+  command, copy its output, or scroll to its output.
 - **Branding**: new water buffalo application icon (`packaging/aspi-k.png`, with
   256/1024 variants and the 2048 source), wired into the desktop entry and
   deb/AppImage/DMG packaging.
