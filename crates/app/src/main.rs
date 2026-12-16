@@ -704,6 +704,9 @@ enum Command {
     SaveLayout,
     LoadLayout(String),
     DefaultLayout(Option<String>),
+    DeleteLayout(String),
+    ReloadConfig,
+    OpenConfigFile,
     Tab(usize),
     Profile(Option<String>),
     Split(split::Direction),
@@ -1414,6 +1417,45 @@ impl TerminalApp {
         .detach();
     }
 
+    /// Apply an already-parsed config (shared by hot reload and manual reload).
+    fn apply_config(&mut self, config: Config, cx: &mut Context<Self>) {
+        let palette = match aspi_k_config::resolve_theme(&config) {
+            Ok(palette) => palette,
+            Err(err) => {
+                eprintln!("aspi-k: theme error, keeping the current palette: {err}");
+                self.palette
+            }
+        };
+        self.palette = palette;
+        self.config = config;
+        self.config_error = None;
+        self.keys = aspi_k_config::resolve_keys(&self.config);
+        let palette = self.palette;
+        for tab in &mut self.tabs {
+            for pane in tab.panes.values_mut() {
+                pane.refresh_full(&palette);
+            }
+        }
+        if stats_enabled() {
+            eprintln!("aspi-k: config reloaded");
+        }
+        cx.notify();
+    }
+
+    /// Re-read the config now (command palette / manual action).
+    fn reload_config_now(&mut self, cx: &mut Context<Self>) {
+        self.last_config_check = Instant::now();
+        self.config_mtime = aspi_k_config::modified(&self.config_path);
+        match aspi_k_config::load(&self.config_path) {
+            Ok(config) => self.apply_config(config, cx),
+            Err(err) => {
+                eprintln!("aspi-k: config error, keeping previous settings: {err}");
+                self.config_error = Some(format!("Config reload failed: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
     /// Re-read the config when its modification time changes, about once a second.
     fn reload_config_if_changed(&mut self, cx: &mut Context<Self>) -> bool {
         if self.last_config_check.elapsed() < Duration::from_millis(1000) {
@@ -1428,27 +1470,7 @@ impl TerminalApp {
 
         match aspi_k_config::load(&self.config_path) {
             Ok(config) => {
-                let palette = match aspi_k_config::resolve_theme(&config) {
-                    Ok(palette) => palette,
-                    Err(err) => {
-                        eprintln!("aspi-k: theme error, keeping the current palette: {err}");
-                        self.palette
-                    }
-                };
-                self.palette = palette;
-                self.config = config;
-                self.config_error = None;
-                self.keys = aspi_k_config::resolve_keys(&self.config);
-                let palette = self.palette;
-                for tab in &mut self.tabs {
-                    for pane in tab.panes.values_mut() {
-                        pane.refresh_full(&palette);
-                    }
-                }
-                if stats_enabled() {
-                    eprintln!("aspi-k: config reloaded");
-                }
-                cx.notify();
+                self.apply_config(config, cx);
                 true
             }
             Err(err) => {
@@ -1817,7 +1839,11 @@ impl TerminalApp {
             ));
             items.push((
                 format!("Set default layout: {name}"),
-                Command::DefaultLayout(Some(name)),
+                Command::DefaultLayout(Some(name.clone())),
+            ));
+            items.push((
+                format!("Delete layout: {name}"),
+                Command::DeleteLayout(name.clone()),
             ));
         }
         items.push((
@@ -1864,6 +1890,8 @@ impl TerminalApp {
                 Command::ScrollToLastCommandOutput,
             ));
         }
+        items.push(("Reload configuration".to_string(), Command::ReloadConfig));
+        items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Open settings".to_string(), Command::Settings));
         items
     }
@@ -1945,6 +1973,32 @@ impl TerminalApp {
             Command::DefaultLayout(name) => {
                 self.config.default_layout = name;
                 self.persist_config();
+                cx.notify();
+            }
+            Command::DeleteLayout(name) => {
+                let path = session::layouts_path();
+                let mut layouts = session::load_layouts(&path);
+                let before = layouts.len();
+                layouts.retain(|(existing, _)| existing != &name);
+                if layouts.len() != before {
+                    match session::save_layouts(&path, &layouts) {
+                        Ok(()) => {
+                            if self.config.default_layout.as_deref() == Some(name.as_str()) {
+                                self.config.default_layout = None;
+                                self.persist_config();
+                            }
+                            if stats_enabled() {
+                                eprintln!("aspi-k layout: deleted {name:?}");
+                            }
+                        }
+                        Err(err) => eprintln!("aspi-k: could not save layouts: {err}"),
+                    }
+                }
+                cx.notify();
+            }
+            Command::ReloadConfig => self.reload_config_now(cx),
+            Command::OpenConfigFile => {
+                open_external(&self.config_path.display().to_string());
                 cx.notify();
             }
             Command::Tab(index) => self.switch_tab(index, cx),

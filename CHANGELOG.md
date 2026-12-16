@@ -61,6 +61,9 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Palette/config actions**: command palette can delete saved layouts (clearing
+  `default_layout` if it pointed there), reload configuration immediately
+  (shared `apply_config` path with hot reload), and open the config file.
 - **Window geometry persistence**: session files now store an optional leading
   `window x y w h maximized` line; primary and secondary windows open at their
   saved size/position/maximized state where supported (Wayland may ignore
