@@ -237,6 +237,7 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("select_all", "ctrl-shift-a"),
         ("reset_terminal", ""),
         ("copy_screen", ""),
+        ("clear_selection", ""),
         ("pane_maximize", "ctrl-shift-m"),
     ]
     .into_iter()

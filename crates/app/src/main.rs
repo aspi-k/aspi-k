@@ -805,6 +805,8 @@ enum Command {
     SelectAll,
     ResetTerminal,
     CopyScreen,
+    ClearSelection,
+    OpenSettingsPage(SettingsPage),
     CopyLastCmd,
     CopyLastOutput,
     ScrollToLastCommandOutput,
@@ -2098,7 +2100,20 @@ impl TerminalApp {
         items.push(("Import configuration…".to_string(), Command::ImportConfig));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
+        items.push(("Clear selection".to_string(), Command::ClearSelection));
         items.push(("Open settings".to_string(), Command::Settings));
+        for (page, label) in [
+            (SettingsPage::General, "General"),
+            (SettingsPage::Profiles, "Profiles"),
+            (SettingsPage::Appearance, "Appearance"),
+            (SettingsPage::Layouts, "Layouts"),
+            (SettingsPage::Keys, "Keys"),
+        ] {
+            items.push((
+                format!("Open settings: {label}"),
+                Command::OpenSettingsPage(page),
+            ));
+        }
         items
     }
 
@@ -2149,6 +2164,12 @@ impl TerminalApp {
             Command::SelectAll => self.select_all(cx),
             Command::ResetTerminal => self.reset_terminal(cx),
             Command::CopyScreen => self.copy_screen(cx),
+            Command::ClearSelection => self.clear_selection(cx),
+            Command::OpenSettingsPage(page) => {
+                self.settings_open = true;
+                self.settings_page = page;
+                cx.notify();
+            }
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
                     && !command.command.is_empty()
@@ -2801,6 +2822,14 @@ impl TerminalApp {
         if !text.is_empty() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
+        cx.notify();
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.selection_clear();
+        tab.refresh(&palette);
         cx.notify();
     }
 
@@ -4880,6 +4909,7 @@ impl TerminalApp {
             "select_all" => self.select_all(cx),
             "reset_terminal" => self.reset_terminal(cx),
             "copy_screen" => self.copy_screen(cx),
+            "clear_selection" => self.clear_selection(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {

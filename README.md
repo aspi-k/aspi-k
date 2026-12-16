@@ -74,7 +74,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   tab close, right-click tab menu (Rename / Duplicate / New Tab / Close), rename
   tab (palette, persisted in session/layouts), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
-  splits, close pane, themes, settings, layouts (load/set default/rename/delete),
+  splits, close pane, themes, settings (including direct General/Profiles/
+  Appearance/Layouts/Keys pages), clear selection, layouts (load/set default/rename/delete),
   reload config / open config file / export / import configuration, copy visible
   screen, reset terminal, font
   picker, window minimize/maximize/fullscreen actions.

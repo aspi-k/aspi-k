@@ -2316,6 +2316,26 @@ mod reset_and_mode_tests {
     }
 
     #[test]
+    fn wide_char_at_right_margin_wraps_to_next_line() {
+        let mut t = Terminal::new(4, 2, 0);
+        t.feed("abc你".as_bytes());
+        let lines = t.lines();
+        assert_eq!(lines[0], "abc");
+        assert_eq!(lines[1], "你");
+    }
+
+    #[test]
+    fn sgr_colon_truecolor_form_is_preserved() {
+        let mut t = Terminal::new(4, 2, 0);
+        t.feed(b"\x1b[38:2::1:2:3mX");
+        let p = Palette::one_dark();
+        assert_eq!(
+            t.snapshot(&p).cell(0, 0).unwrap().style.fg,
+            Rgb::new(1, 2, 3)
+        );
+    }
+
+    #[test]
     fn hts_adds_custom_tab_stop() {
         let mut t = Terminal::new(30, 2, 0);
         t.feed(b"\t");
