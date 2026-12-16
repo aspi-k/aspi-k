@@ -36,6 +36,9 @@ pub struct Config {
     /// Key binding overrides: action name -> chord (`"ctrl-shift-t"`). An empty
     /// chord unbinds the action. See [`default_keys`] for the actions and defaults.
     pub keys: BTreeMap<String, String>,
+    /// Name of a saved layout to open at launch instead of the last session.
+    /// `None` restores the last session. See `session::layouts_path`.
+    pub default_layout: Option<String>,
 }
 
 impl Default for Config {
@@ -48,6 +51,7 @@ impl Default for Config {
             profiles: BTreeMap::new(),
             default_profile: None,
             keys: BTreeMap::new(),
+            default_layout: None,
         }
     }
 }
