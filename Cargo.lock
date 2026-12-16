@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "aspi-k"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "aspi-k-config",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "aspi-k-config"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aspi-k-themes",
  "aspi-k-vt",
@@ -307,7 +307,7 @@ dependencies = [
 
 [[package]]
 name = "aspi-k-pty"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -315,14 +315,15 @@ dependencies = [
 
 [[package]]
 name = "aspi-k-themes"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aspi-k-vt",
+ "serde_json",
 ]
 
 [[package]]
 name = "aspi-k-view"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aspi-k-vt",
  "gpui",
@@ -330,9 +331,10 @@ dependencies = [
 
 [[package]]
 name = "aspi-k-vt"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "aspi-k-pty",
 ]
 
 [[package]]

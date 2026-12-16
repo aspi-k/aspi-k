@@ -1,0 +1,20 @@
+# Extra steps injected into the cargo-dist release build jobs.
+# cargo-dist inserts these into each build-local-artifacts job after checkout.
+- name: Pin Rust toolchain
+  run: rustup toolchain install 1.100.1 --profile minimal --no-self-update && rustup default 1.100.1
+- name: Install GPUI build dependencies (Linux)
+  if: runner.os == 'Linux'
+  run: |
+    sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* || true
+    sudo apt-get update -o Acquire::Retries=3 || true
+    sudo apt-get install -y --no-install-recommends \
+      clang cmake pkg-config build-essential \
+      libfontconfig1-dev libfreetype-dev \
+      libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+      libvulkan-dev libegl1-mesa-dev libgl1-mesa-dev \
+      libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
+      libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+      libxcb-shm0-dev libxcb-composite0-dev libxcb-xkb-dev \
+      libxcb-image0-dev libxcb-keysyms1-dev libxcb-render0-dev \
+      libxcb-sync-dev libxcb-xinerama0-dev libxcb-icccm4-dev \
+      libxcb-xinput-dev libxcb-xcursor-dev
