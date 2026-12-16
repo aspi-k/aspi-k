@@ -20,7 +20,7 @@ serial2 = "0.2"
 sha2 = "0.11"
 global-hotkey = "0.11"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
-toml = "0.8"
+toml = "1.2"
 portable-pty = "0.9"
 
 # UI. GPUI was extracted from the Zed monorepo into its own published crate in 2026;
