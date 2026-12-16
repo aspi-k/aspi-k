@@ -347,6 +347,44 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
 }
 
+/// Write only the profiles section to `path` as a config-compatible TOML file
+/// (`[profiles.<name>]`), creating parent directories if needed.
+///
+/// # Errors
+///
+/// Returns a message when serialising or writing fails.
+pub fn export_profiles(path: &Path, profiles: &BTreeMap<String, Profile>) -> Result<(), String> {
+    let profiles_value = toml::Value::try_from(profiles)
+        .map_err(|err| format!("could not serialise profiles: {err}"))?;
+    let mut root = toml::map::Map::new();
+    root.insert("profiles".to_string(), profiles_value);
+    let mut text = toml::to_string_pretty(&toml::Value::Table(root))
+        .map_err(|err| format!("could not serialise profiles: {err}"))?;
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+/// Read profiles from a config-compatible TOML file. Unknown keys/fields are
+/// rejected by the same strict rules as `config.toml`.
+///
+/// # Errors
+///
+/// Returns a message when reading or parsing fails.
+pub fn import_profiles(path: &Path) -> Result<BTreeMap<String, Profile>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|err| format!("could not read {}: {err}", path.display()))?;
+    let config = parse(&text)?;
+    Ok(config.profiles)
+}
+
 /// Write `config` to `path` as TOML, creating parent directories if needed.
 ///
 /// # Errors
@@ -679,6 +717,42 @@ mod tests {
         let cfg = parse("[theme]\nname = \"nope\"\n").unwrap();
         let palette = resolve_theme(&cfg).unwrap();
         assert_eq!(palette, aspi_k_vt::Palette::one_dark());
+    }
+}
+
+#[cfg(test)]
+mod profile_io_tests {
+    use super::*;
+
+    #[test]
+    fn export_import_profiles_round_trips() {
+        let mut profiles = BTreeMap::new();
+        profiles.insert(
+            "work".to_string(),
+            Profile {
+                shell: Some("/bin/zsh".to_string()),
+                ssh: None,
+                remote_command: None,
+                args: vec!["-l".to_string()],
+                cwd: Some("~/projects".to_string()),
+                env: BTreeMap::from([("EDITOR".to_string(), "nvim".to_string())]),
+            },
+        );
+        profiles.insert(
+            "prod".to_string(),
+            Profile {
+                ssh: Some("deploy@example.com:2222".to_string()),
+                remote_command: Some("tmux attach".to_string()),
+                ..Default::default()
+            },
+        );
+        let dir = std::env::temp_dir().join(format!("aspi-k-profiles-{}", std::process::id()));
+        let path = dir.join("profiles.toml");
+        export_profiles(&path, &profiles).expect("export");
+        let text = std::fs::read_to_string(&path).expect("read export");
+        assert!(text.contains("[profiles.work]"), "{text}");
+        assert_eq!(import_profiles(&path).unwrap(), profiles);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

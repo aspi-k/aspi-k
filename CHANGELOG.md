@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Profile export/import**: `config::export_profiles` writes a compact
+  config-compatible `[profiles.<name>]` TOML file and `import_profiles` reads it
+  back with strict schema checks; palette + Settings → Profiles buttons; imported
+  profiles replace same-named ones, new ones are added and persisted.
 - **Config normalization**: `Config::normalize()` runs on load, clamping font
   size (6–72), scrollback (≤100k), window opacity (0.2–1.0, NaN→1.0), repairing
   blank font family, trimming/filtering fallbacks, and clearing blank shell/

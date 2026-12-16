@@ -689,6 +689,8 @@ enum ConfigIoKind {
     Import,
     LayoutsExport,
     LayoutsImport,
+    ProfilesExport,
+    ProfilesImport,
 }
 
 #[derive(Debug, Clone)]
@@ -824,6 +826,8 @@ enum Command {
     ImportConfig,
     ExportLayouts,
     ImportLayouts,
+    ExportProfiles,
+    ImportProfiles,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1692,6 +1696,63 @@ impl TerminalApp {
                     }
                 }
             }
+            ConfigIoKind::ProfilesExport => {
+                if self.config.profiles.is_empty() {
+                    prompt.error = Some("no profiles to export".to_string());
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match aspi_k_config::export_profiles(&path, &self.config.profiles) {
+                    Ok(()) => {
+                        if stats_enabled() {
+                            eprintln!(
+                                "aspi-k profiles: exported {} to {}",
+                                self.config.profiles.len(),
+                                path.display()
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+            ConfigIoKind::ProfilesImport => {
+                if !path.is_file() {
+                    prompt.error = Some(format!("file not found: {raw}"));
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match aspi_k_config::import_profiles(&path) {
+                    Ok(imported) => {
+                        if imported.is_empty() {
+                            prompt.error = Some("no profiles found in file".to_string());
+                            self.config_io_prompt = Some(prompt);
+                            cx.notify();
+                            return;
+                        }
+                        let count = imported.len();
+                        for (name, profile) in imported {
+                            self.config.profiles.insert(name, profile);
+                        }
+                        self.persist_config();
+                        if stats_enabled() {
+                            eprintln!("aspi-k profiles: imported {count} from {}", path.display());
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
         }
     }
 
@@ -2165,6 +2226,8 @@ impl TerminalApp {
         items.push(("Import configuration…".to_string(), Command::ImportConfig));
         items.push(("Export layouts…".to_string(), Command::ExportLayouts));
         items.push(("Import layouts…".to_string(), Command::ImportLayouts));
+        items.push(("Export profiles…".to_string(), Command::ExportProfiles));
+        items.push(("Import profiles…".to_string(), Command::ImportProfiles));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Clear selection".to_string(), Command::ClearSelection));
@@ -2312,6 +2375,12 @@ impl TerminalApp {
             }
             Command::ImportLayouts => {
                 self.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
+            }
+            Command::ExportProfiles => {
+                self.open_config_io_prompt(ConfigIoKind::ProfilesExport, cx);
+            }
+            Command::ImportProfiles => {
+                self.open_config_io_prompt(ConfigIoKind::ProfilesImport, cx);
             }
             Command::WindowMinimize => {
                 window.minimize_window();
@@ -2661,6 +2730,8 @@ impl TerminalApp {
             ConfigIoKind::Import => "Import configuration from",
             ConfigIoKind::LayoutsExport => "Export layouts to",
             ConfigIoKind::LayoutsImport => "Import layouts from",
+            ConfigIoKind::ProfilesExport => "Export profiles to",
+            ConfigIoKind::ProfilesImport => "Import profiles from",
         };
         let mut body = div()
             .id("config-io-prompt")
@@ -3824,6 +3895,45 @@ impl TerminalApp {
                         cx.notify();
                     }))
                     .child("Save current shell as profile…"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("profiles-export")
+                            .role(Role::Button)
+                            .aria_label("Export profiles")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::ProfilesExport, cx);
+                            }))
+                            .child("Export profiles…"),
+                    )
+                    .child(
+                        div()
+                            .id("profiles-import")
+                            .role(Role::Button)
+                            .aria_label("Import profiles")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::ProfilesImport, cx);
+                            }))
+                            .child("Import profiles…"),
+                    ),
             )
     }
 
