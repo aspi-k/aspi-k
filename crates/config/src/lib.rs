@@ -201,6 +201,7 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("settings", "ctrl-,"),
         ("reopen_tab", "ctrl-shift-r"),
         ("duplicate_tab", ""),
+        ("rename_tab", ""),
         ("pane_maximize", "ctrl-shift-m"),
     ]
     .into_iter()

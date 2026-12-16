@@ -69,7 +69,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
   pane focus navigation/maximize, reopen closed tab, duplicate tab, middle-click
-  tab close, profile picker for new tabs.
+  tab close, rename tab (palette, persisted in session/layouts), profile picker
+  for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings, layouts and window actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,

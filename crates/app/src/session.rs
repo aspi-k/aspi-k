@@ -30,6 +30,11 @@ pub enum SessionNode {
         profile: Option<String>,
         cwd: Option<String>,
     },
+    /// A tab with a user-chosen title wrapping its pane/split tree.
+    Titled {
+        title: String,
+        node: Box<SessionNode>,
+    },
     Split {
         direction: Direction,
         ratio: f32,
@@ -57,6 +62,13 @@ fn encode_node(node: &SessionNode, out: &mut String) {
             encode_opt(profile.as_deref(), out);
             out.push(' ');
             encode_opt(cwd.as_deref(), out);
+            out.push(')');
+        }
+        SessionNode::Titled { title, node } => {
+            out.push_str("(titled ");
+            encode_opt(Some(title), out);
+            out.push(' ');
+            encode_node(node, out);
             out.push(')');
         }
         SessionNode::Split {
@@ -169,6 +181,17 @@ fn parse_node<'a>(tokens: &mut impl Iterator<Item = &'a String>) -> Option<Sessi
                 return None;
             }
             Some(SessionNode::Leaf { profile, cwd })
+        }
+        "titled" => {
+            let title = tokens.next()?.clone();
+            let node = parse_node(tokens)?;
+            if tokens.next()?.as_str() != ")" {
+                return None;
+            }
+            Some(SessionNode::Titled {
+                title,
+                node: Box::new(node),
+            })
         }
         "split" => {
             let direction = match tokens.next()?.as_str() {
@@ -331,6 +354,20 @@ mod tests {
     fn quotes_and_backslashes_survive() {
         let tabs = vec![leaf(Some("a \"b\""), Some("/tmp/odd\\dir"))];
         assert_eq!(decode(&encode(&tabs)), tabs);
+    }
+
+    #[test]
+    fn titled_tabs_round_trip_and_old_format_still_loads() {
+        let tabs = vec![
+            SessionNode::Titled {
+                title: "work \"build\"".to_string(),
+                node: Box::new(leaf(Some("dev"), Some("/tmp"))),
+            },
+            leaf(None, None),
+        ];
+        assert_eq!(decode(&encode(&tabs)), tabs);
+        let old = "tab (leaf - \"/tmp\")\n";
+        assert_eq!(decode(old), vec![leaf(None, Some("/tmp"))]);
     }
 
     #[test]

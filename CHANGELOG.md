@@ -61,6 +61,10 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Tab titles**: rename current tab from the command palette (`rename_tab`
+  action, unbound by default); empty title resets to automatic; custom titles
+  persist in the session/layouts format via a backward-compatible `(titled ...)`
+  node; duplicate tab copies the title.
 - **Dirty-row tracking**: `aspi-k-vt` exposes emulator damage (`take_damage`,
   `DirtyRow`, `Damage`) and incremental `update_snapshot`; the app re-snapshots
   only damaged rows; `aspi-k-view` keeps a shared per-row prepared-run cache and

@@ -687,6 +687,7 @@ fn format_env(env: &std::collections::BTreeMap<String, String>) -> String {
 enum Command {
     NewWindow,
     ReopenTab,
+    RenameTab,
     DuplicateTab,
     TogglePaneMaximize,
     CopyLastCmd,
@@ -730,6 +731,8 @@ struct Tab {
     focused: usize,
     /// When set, only this pane is rendered (pane maximize/zoom).
     maximized: Option<usize>,
+    /// User-chosen tab title; overrides the focused pane's OSC/shell title.
+    custom_title: Option<String>,
 }
 
 impl Tab {
@@ -754,14 +757,19 @@ impl Tab {
             tree: split::SplitTree::new(),
             focused: 0,
             maximized: None,
+            custom_title: None,
         }
     }
 
     /// Rebuild a tab from a saved session node; pane ids are assigned in order.
     fn from_session(palette: &Palette, config: &Config, node: &session::SessionNode) -> Self {
+        let (custom_title, content) = match node {
+            session::SessionNode::Titled { title, node } => (Some(title.clone()), node.as_ref()),
+            other => (None, other),
+        };
         let mut panes = std::collections::BTreeMap::new();
         let mut next_id = 0;
-        let root = Self::build_session_node(node, palette, config, &mut panes, &mut next_id);
+        let root = Self::build_session_node(content, palette, config, &mut panes, &mut next_id);
         let tree = split::SplitTree::from_root(root);
         let focused = tree.leaves().first().copied().unwrap_or(0);
         Self {
@@ -769,6 +777,7 @@ impl Tab {
             tree,
             focused,
             maximized: None,
+            custom_title,
         }
     }
 
@@ -780,6 +789,9 @@ impl Tab {
         next_id: &mut usize,
     ) -> split::Node {
         match node {
+            session::SessionNode::Titled { node, .. } => {
+                Self::build_session_node(node, palette, config, panes, next_id)
+            }
             session::SessionNode::Leaf { profile, cwd } => {
                 let id = *next_id;
                 *next_id += 1;
@@ -810,9 +822,16 @@ impl Tab {
         }
     }
 
-    /// This tab as a session node, with each pane's live cwd.
+    /// This tab as a session node, with each pane's live cwd and optional title.
     fn session_node(&self) -> session::SessionNode {
-        Self::node_to_session(self.tree.root(), &self.panes)
+        let content = Self::node_to_session(self.tree.root(), &self.panes);
+        match &self.custom_title {
+            Some(title) => session::SessionNode::Titled {
+                title: title.clone(),
+                node: Box::new(content),
+            },
+            None => content,
+        }
     }
 
     fn node_to_session(
@@ -863,7 +882,9 @@ impl Tab {
     }
 
     fn title(&self) -> String {
-        self.focused().title()
+        self.custom_title
+            .clone()
+            .unwrap_or_else(|| self.focused().title())
     }
 
     /// Split the focused pane. Returns the new pane id.
@@ -976,6 +997,8 @@ struct TerminalApp {
     layout_prompt: Option<String>,
     /// Profile-name prompt while saving the focused pane's shell/cwd.
     profile_prompt: Option<String>,
+    /// Rename-tab prompt: target tab index + title text.
+    rename_tab_prompt: Option<(usize, String)>,
     /// Split divider being dragged, if any.
     divider_drag: Option<DividerDrag>,
 }
@@ -1157,6 +1180,7 @@ impl TerminalApp {
             tab_dragged: false,
             layout_prompt: None,
             profile_prompt: None,
+            rename_tab_prompt: None,
             divider_drag: None,
         };
 
@@ -1691,6 +1715,7 @@ impl TerminalApp {
         if !self.closed_tabs.is_empty() {
             items.push(("Reopen closed tab".to_string(), Command::ReopenTab));
         }
+        items.push(("Rename current tab…".to_string(), Command::RenameTab));
         items.push(("Duplicate tab".to_string(), Command::DuplicateTab));
         items.push((
             "Toggle pane maximize".to_string(),
@@ -1789,6 +1814,16 @@ impl TerminalApp {
         match command {
             Command::NewWindow => self.open_new_window(cx),
             Command::ReopenTab => self.reopen_closed_tab(cx),
+            Command::RenameTab => {
+                let index = self.active;
+                let current = self
+                    .tabs
+                    .get(index)
+                    .and_then(|tab| tab.custom_title.clone())
+                    .unwrap_or_default();
+                self.rename_tab_prompt = Some((index, current));
+                cx.notify();
+            }
             Command::DuplicateTab => self.duplicate_tab(cx),
             Command::TogglePaneMaximize => {
                 self.active_tab_mut().toggle_maximize();
@@ -2158,6 +2193,52 @@ impl TerminalApp {
                     .px_3()
                     .text_color(rgb(0x0093_a4bb))
                     .child("Enter saves · Esc cancels · tabs, splits, profiles and cwd are kept"),
+            )
+    }
+
+    fn render_rename_tab_prompt(&self) -> impl IntoElement {
+        let query = self
+            .rename_tab_prompt
+            .as_ref()
+            .map(|(_, query)| query.clone())
+            .unwrap_or_default();
+        div()
+            .id("rename-tab-prompt")
+            .role(Role::Dialog)
+            .aria_label("Rename tab")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(380.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Rename tab"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Enter saves · empty resets to automatic title · Esc cancels"),
             )
     }
 
@@ -3632,6 +3713,16 @@ impl TerminalApp {
             "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
             "reopen_tab" => self.reopen_closed_tab(cx),
+            "rename_tab" => {
+                let index = self.active;
+                let current = self
+                    .tabs
+                    .get(index)
+                    .and_then(|tab| tab.custom_title.clone())
+                    .unwrap_or_default();
+                self.rename_tab_prompt = Some((index, current));
+                cx.notify();
+            }
             "duplicate_tab" => self.duplicate_tab(cx),
             "pane_maximize" => {
                 self.active_tab_mut().toggle_maximize();
@@ -3824,12 +3915,14 @@ impl TerminalApp {
         let focused = self.active_tab().focused();
         let profile = focused.profile.clone();
         let cwd = focused.current_cwd();
-        let tab = Tab::new_with_profile_at(
+        let custom_title = self.active_tab().custom_title.clone();
+        let mut tab = Tab::new_with_profile_at(
             &self.palette,
             &self.config,
             profile.as_deref(),
             cwd.as_deref().map(std::path::Path::new),
         );
+        tab.custom_title = custom_title;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         if stats_enabled() {
@@ -4052,6 +4145,66 @@ impl TerminalApp {
                     }
                     cx.notify();
                 }
+            }
+            return;
+        }
+
+        // The rename-tab prompt owns the keyboard while open.
+        if self.rename_tab_prompt.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.rename_tab_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    if let Some((index, title)) = self.rename_tab_prompt.take() {
+                        let title = title.trim();
+                        if let Some(tab) = self.tabs.get_mut(index) {
+                            tab.custom_title = if title.is_empty() {
+                                None
+                            } else {
+                                Some(display_title(title))
+                            };
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some((_, title)) = &mut self.rename_tab_prompt {
+                        title.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|c| {
+                        if c.chars().count() == 1 {
+                            c.chars().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let mut it = key.chars();
+                        match (it.next(), it.next()) {
+                            (Some(c), None) => Some(c),
+                            _ => None,
+                        }
+                    })
+                && let Some((_, title)) = &mut self.rename_tab_prompt
+            {
+                title.push(ch);
+                cx.notify();
             }
             return;
         }
@@ -4961,6 +5114,9 @@ impl Render for TerminalApp {
             })
             .when(self.layout_prompt.is_some(), |shell| {
                 shell.child(self.render_layout_prompt())
+            })
+            .when(self.rename_tab_prompt.is_some(), |shell| {
+                shell.child(self.render_rename_tab_prompt())
             })
             .when(self.commands.is_some(), |shell| {
                 shell.child(self.render_commands(cx))
