@@ -1645,6 +1645,7 @@ impl TerminalApp {
             })
             .child(
                 TerminalView::new(snapshot, self.palette)
+                    .element_id(format!("terminal-{id}"))
                     .on_layout(layout)
                     .with_cache(cache)
                     .with_row_cache(rows_cache)

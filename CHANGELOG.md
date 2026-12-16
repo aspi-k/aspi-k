@@ -28,6 +28,9 @@ via `git-cliff` and hand-curated before release.
   --example conformance`) wired for `vttest` in CI (esctest CLI accepted when
   installed); `fuzz/` cargo-fuzz target for the VT/OSC parser.
 - **Settings**: General page toggle for OSC 52 clipboard reads.
+- **Accessibility baseline**: `TerminalView` now has a stable element id and
+  exposes an AccessKit `Role::Terminal` node whose value is the visible screen
+  text (AccessKit is already provided by GPUI).
 - **UX & efficiency**: adaptive poll loop (8 ms while active, 40 ms idle; 2 s
   session-save cadence; no cursor-blink wakeups when hidden); release `dist`
   profile strips symbols; OpenType ligature toggle (`[font] ligatures`, settings

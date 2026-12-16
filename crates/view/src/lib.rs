@@ -493,6 +493,8 @@ pub const STATS_EVERY: u64 = 120;
 /// per frame (`ARCHITECTURE.md` rule R5).
 pub struct TerminalView {
     snapshot: Arc<Snapshot>,
+    /// Stable element/a11y id; set by the app per pane.
+    element_id: Option<ElementId>,
     palette: Palette,
     font: Font,
     font_size: Pixels,
@@ -522,6 +524,7 @@ impl TerminalView {
     pub fn new(snapshot: Arc<Snapshot>, palette: Palette) -> Self {
         Self {
             snapshot,
+            element_id: None,
             palette,
             font: Font {
                 family: "DejaVu Sans Mono".into(),
@@ -607,6 +610,14 @@ impl TerminalView {
     #[must_use]
     pub fn with_row_cache(mut self, cache: RowCache) -> Self {
         self.row_cache = cache;
+        self
+    }
+
+    /// Stable element id (also required for the terminal to appear in the
+    /// accessibility tree).
+    #[must_use]
+    pub fn element_id(mut self, id: impl Into<gpui::SharedString>) -> Self {
+        self.element_id = Some(ElementId::Name(id.into()));
         self
     }
 
@@ -757,7 +768,18 @@ impl Element for TerminalView {
     type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
-        None
+        self.element_id.clone()
+    }
+
+    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
+        self.element_id
+            .as_ref()
+            .map(|_| gpui::accesskit::Role::Terminal)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_label("Terminal");
+        node.set_value(accessible_text(&self.snapshot));
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -1081,6 +1103,17 @@ impl Element for TerminalView {
     }
 }
 
+/// Visible screen text for the accessibility tree, trailing blank rows removed.
+fn accessible_text(snapshot: &Snapshot) -> String {
+    let mut lines: Vec<String> = (0..snapshot.rows)
+        .map(|row| snapshot.row_text(row))
+        .collect();
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
 /// Our palette stores `0xRRGGBB`; GPUI wants `Hsla`.
 fn to_hsla(color: Rgb) -> Hsla {
     gpui::rgb(color.to_u32()).into()
@@ -1191,6 +1224,14 @@ mod tests {
         assert_eq!(at(450.0, 280.0), None);
         assert_eq!(at(20.0, 100.0), None);
         assert_eq!(at(880.0, 280.0), None);
+    }
+
+    #[test]
+    fn accessible_text_trims_trailing_blank_rows() {
+        let snap = snapshot_with(b"hello\r\nworld");
+        assert_eq!(accessible_text(&snap), "hello\nworld");
+        let blank = snapshot_with(b"");
+        assert_eq!(accessible_text(&blank), "");
     }
 
     #[test]

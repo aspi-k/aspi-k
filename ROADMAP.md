@@ -21,6 +21,7 @@ This file is the authoritative public roadmap.
 | **I. Dirty-row tracking** | `vt` exposes `alacritty_terminal` damage; snapshot updates only damaged rows; view reuses prepared runs in a shared row cache; bench reports incremental snapshot; perf smoke job in CI |
 | **J. SSH profiles (first slice)** | `ssh = "[user@]host[:port]"` profiles via system `ssh`; profile editor/picker/session restore/save-profile support; extra `args` become ssh options |
 | **K. CLI, importers & packages** | `--help`/`--version`, About/version + source link in settings; iTerm2/Windows Terminal/base16 theme importers; `.deb`/`.AppImage`/`.dmg` packaging workflow + notarisation hooks; local packaging scripts |
+| **M. Accessibility baseline** | `TerminalView` registers an AccessKit `Role::Terminal` node with visible screen text; remaining settings/chrome labels still pending |
 | **L. UX & efficiency polish** | Adaptive idle poll loop (8 ms active → 40 ms idle), session save time-based, strip release binary, ligature toggle (`[font] ligatures`), reopen closed tab, duplicate tab, pane maximize, OSC 133 output extraction + palette copy/scroll actions, visual bell tab indicator, middle-click tab close, quoted profile args, primary-window session ownership for multi-window |
 
 ## Now
@@ -39,7 +40,7 @@ profiles, quake mode / tray / global hotkey, auto-update.
 ## Later
 
 **P3 (probably never):** plugin system, cloud sync, sixel/kitty graphics,
-full Windows parity, accessibility.
+full Windows parity, full accessibility tree beyond the terminal node.
 
 ## Won't do
 
