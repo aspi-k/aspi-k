@@ -411,6 +411,34 @@ pub fn decode_layouts(text: &str) -> Vec<(String, Vec<SessionNode>)> {
     out
 }
 
+/// Rename a saved layout, preserving order. If `new` already exists it is
+/// overwritten (same semantics as saving a layout under an existing name).
+/// Returns `None` when `old` does not exist.
+#[must_use]
+pub fn rename_layout(
+    entries: &[(String, Vec<SessionNode>)],
+    old: &str,
+    new: &str,
+) -> Option<Vec<(String, Vec<SessionNode>)>> {
+    if old == new {
+        return slots_contains(entries, old).then(|| entries.to_vec());
+    }
+    let pos = entries.iter().position(|(name, _)| name == old)?;
+    let mut out = entries.to_vec();
+    let entry = out.remove(pos);
+    if let Some(existing) = out.iter().position(|(name, _)| name == new) {
+        out[existing] = (new.to_string(), entry.1);
+    } else {
+        let insert_at = pos.min(out.len());
+        out.insert(insert_at, (new.to_string(), entry.1));
+    }
+    Some(out)
+}
+
+fn slots_contains(entries: &[(String, Vec<SessionNode>)], name: &str) -> bool {
+    entries.iter().any(|(existing, _)| existing == name)
+}
+
 /// Read named layouts. Missing file or unreadable file is empty.
 #[must_use]
 pub fn load_layouts(path: &Path) -> Vec<(String, Vec<SessionNode>)> {
@@ -529,6 +557,13 @@ mod tests {
 mod layout_tests {
     use super::*;
 
+    fn leaf(profile: Option<&str>, cwd: Option<&str>) -> SessionNode {
+        SessionNode::Leaf {
+            profile: profile.map(str::to_string),
+            cwd: cwd.map(str::to_string),
+        }
+    }
+
     #[test]
     fn layouts_round_trip_with_multiple_tabs_and_splits() {
         let entries = vec![
@@ -563,6 +598,28 @@ mod layout_tests {
         ];
         let text = encode_layouts(&entries);
         assert_eq!(decode_layouts(&text), entries);
+    }
+
+    #[test]
+    fn rename_layout_preserves_order_and_overwrites_target() {
+        let entries = vec![
+            ("a".to_string(), vec![leaf(None, None)]),
+            ("b".to_string(), vec![leaf(Some("dev"), None)]),
+            ("c".to_string(), vec![leaf(None, Some("/tmp"))]),
+        ];
+        let renamed = rename_layout(&entries, "b", "work").unwrap();
+        let names: Vec<&str> = renamed.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["a", "work", "c"]);
+        assert_eq!(renamed[1].1, entries[1].1);
+
+        // Renaming onto an existing name replaces it, keeping the new content.
+        let overwritten = rename_layout(&entries, "c", "a").unwrap();
+        assert_eq!(overwritten.len(), 2);
+        assert_eq!(overwritten[0].0, "a");
+        assert_eq!(overwritten[0].1, entries[2].1);
+
+        assert!(rename_layout(&entries, "missing", "x").is_none());
+        assert_eq!(rename_layout(&entries, "a", "a").unwrap(), entries);
     }
 
     #[test]

@@ -72,7 +72,7 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   tab close, right-click tab menu (Rename / Duplicate / New Tab / Close), rename
   tab (palette, persisted in session/layouts), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
-  splits, close pane, themes, settings, layouts (load/set default/delete),
+  splits, close pane, themes, settings, layouts (load/set default/rename/delete),
   reload config / open config file, font picker and window actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
   hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,

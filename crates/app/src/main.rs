@@ -704,6 +704,7 @@ enum Command {
     SaveLayout,
     LoadLayout(String),
     DefaultLayout(Option<String>),
+    RenameLayout(String),
     DeleteLayout(String),
     ReloadConfig,
     OpenConfigFile,
@@ -1020,6 +1021,8 @@ struct TerminalApp {
     profile_prompt: Option<String>,
     /// Rename-tab prompt: target tab index + title text.
     rename_tab_prompt: Option<(usize, String)>,
+    /// Rename-layout prompt: (old name, edited name).
+    rename_layout_prompt: Option<(String, String)>,
     /// Monospace font family picker overlay.
     font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
@@ -1261,6 +1264,7 @@ impl TerminalApp {
             layout_prompt: None,
             profile_prompt: None,
             rename_tab_prompt: None,
+            rename_layout_prompt: None,
             font_picker: None,
             divider_drag: None,
         };
@@ -1842,6 +1846,10 @@ impl TerminalApp {
                 Command::DefaultLayout(Some(name.clone())),
             ));
             items.push((
+                format!("Rename layout: {name}…"),
+                Command::RenameLayout(name.clone()),
+            ));
+            items.push((
                 format!("Delete layout: {name}"),
                 Command::DeleteLayout(name.clone()),
             ));
@@ -1973,6 +1981,11 @@ impl TerminalApp {
             Command::DefaultLayout(name) => {
                 self.config.default_layout = name;
                 self.persist_config();
+                cx.notify();
+            }
+            Command::RenameLayout(name) => {
+                self.rename_layout_prompt = Some((name.clone(), name));
+                self.commands = None;
                 cx.notify();
             }
             Command::DeleteLayout(name) => {
@@ -2324,6 +2337,52 @@ impl TerminalApp {
                     .px_3()
                     .text_color(rgb(0x0093_a4bb))
                     .child("Enter saves · Esc cancels · tabs, splits, profiles and cwd are kept"),
+            )
+    }
+
+    fn render_rename_layout_prompt(&self) -> impl IntoElement {
+        let query = self
+            .rename_layout_prompt
+            .as_ref()
+            .map(|(_, new)| new.clone())
+            .unwrap_or_default();
+        div()
+            .id("rename-layout-prompt")
+            .role(Role::Dialog)
+            .aria_label("Rename layout")
+            .absolute()
+            .top(px(56.0))
+            .left(px(40.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(380.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Rename layout"),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .child(SharedString::from(format!("▏{query}"))),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Enter renames · existing name is overwritten · Esc cancels"),
             )
     }
 
@@ -4579,6 +4638,81 @@ impl TerminalApp {
             return;
         }
 
+        // The rename-layout prompt owns the keyboard while open.
+        if self.rename_layout_prompt.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.rename_layout_prompt = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    if let Some((old, new)) = self.rename_layout_prompt.take() {
+                        let new = new.trim().to_string();
+                        if !new.is_empty() {
+                            let path = session::layouts_path();
+                            let layouts = session::load_layouts(&path);
+                            if let Some(renamed) = session::rename_layout(&layouts, &old, &new) {
+                                match session::save_layouts(&path, &renamed) {
+                                    Ok(()) => {
+                                        if self.config.default_layout.as_deref()
+                                            == Some(old.as_str())
+                                        {
+                                            self.config.default_layout = Some(new.clone());
+                                            self.persist_config();
+                                        }
+                                        if stats_enabled() {
+                                            eprintln!("aspi-k layout: renamed {old:?} -> {new:?}");
+                                        }
+                                    }
+                                    Err(err) => {
+                                        eprintln!("aspi-k: could not save layouts: {err}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some((_, new)) = &mut self.rename_layout_prompt {
+                        new.pop();
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control
+                && !modifiers.alt
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|c| {
+                        if c.chars().count() == 1 {
+                            c.chars().next()
+                        } else {
+                            None
+                        }
+                    })
+                    .or_else(|| {
+                        let mut it = key.chars();
+                        match (it.next(), it.next()) {
+                            (Some(c), None) => Some(c),
+                            _ => None,
+                        }
+                    })
+                && let Some((_, new)) = &mut self.rename_layout_prompt
+            {
+                new.push(ch);
+                cx.notify();
+            }
+            return;
+        }
+
         // The rename-tab prompt owns the keyboard while open.
         if self.rename_tab_prompt.is_some() {
             let key = event.keystroke.key.as_str();
@@ -5626,6 +5760,9 @@ impl Render for TerminalApp {
             })
             .when(self.layout_prompt.is_some(), |shell| {
                 shell.child(self.render_layout_prompt())
+            })
+            .when(self.rename_layout_prompt.is_some(), |shell| {
+                shell.child(self.render_rename_layout_prompt())
             })
             .when(self.rename_tab_prompt.is_some(), |shell| {
                 shell.child(self.render_rename_tab_prompt())
