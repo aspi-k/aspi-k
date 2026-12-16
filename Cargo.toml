@@ -51,3 +51,4 @@ todo = "allow"
 [profile.dist]
 inherits = "release"
 lto = "thin"
+strip = "symbols"
