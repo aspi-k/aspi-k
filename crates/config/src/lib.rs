@@ -62,6 +62,60 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// Clamp/clean values loaded from a hand-edited file so invalid numbers or
+    /// blank names cannot break the app.
+    pub fn normalize(&mut self) {
+        let size = if self.font.size.is_finite() {
+            self.font.size.clamp(6.0, 72.0)
+        } else {
+            14.0
+        };
+        self.font.size = size;
+        let family = self.font.family.trim();
+        self.font.family = if family.is_empty() {
+            "DejaVu Sans Mono".to_string()
+        } else {
+            family.to_string()
+        };
+        self.font.fallbacks = self
+            .font
+            .fallbacks
+            .iter()
+            .map(|fallback| fallback.trim())
+            .filter(|fallback| !fallback.is_empty())
+            .map(str::to_string)
+            .collect();
+        self.scrollback = self.scrollback.min(100_000);
+        self.window.opacity = if self.window.opacity.is_finite() {
+            self.window.opacity.clamp(0.2, 1.0)
+        } else {
+            1.0
+        };
+        if self
+            .shell
+            .as_deref()
+            .is_some_and(|shell| shell.trim().is_empty())
+        {
+            self.shell = None;
+        }
+        if self
+            .default_profile
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            self.default_profile = None;
+        }
+        if self
+            .default_layout
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            self.default_layout = None;
+        }
+    }
+}
+
 /// What to launch for a tab.
 ///
 /// Every field is optional: `shell` falls back to the platform default, `args` to
@@ -284,7 +338,10 @@ pub fn default_path() -> PathBuf {
 /// Returns a message suitable for showing to the user.
 pub fn load(path: &Path) -> Result<Config, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
+        Ok(text) => parse(&text).map(|mut config| {
+            config.normalize();
+            config
+        }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(err) => Err(format!("could not read {}: {err}", path.display())),
     }
@@ -684,6 +741,33 @@ mod key_tests {
         let old = parse("[profiles.local]\nshell = \"/bin/bash\"").unwrap();
         assert!(old.profiles["local"].ssh.is_none());
         assert!(!old.profiles["local"].is_ssh());
+    }
+
+    #[test]
+    fn normalize_clamps_and_cleans_invalid_values() {
+        let mut config = Config::default();
+        config.font.size = 500.0;
+        config.font.family = "  ".into();
+        config.font.fallbacks = vec!["  ".into(), " Mono ".into(), "Emoji".into()];
+        config.scrollback = 999_999;
+        config.window.opacity = 3.0;
+        config.shell = Some("   ".into());
+        config.default_profile = Some(" ".into());
+        config.default_layout = Some("".into());
+        config.normalize();
+        assert_eq!(config.font.size, 72.0);
+        assert_eq!(config.font.family, "DejaVu Sans Mono");
+        assert_eq!(config.font.fallbacks, vec!["Mono", "Emoji"]);
+        assert_eq!(config.scrollback, 100_000);
+        assert_eq!(config.window.opacity, 1.0);
+        assert_eq!(config.shell, None);
+        assert_eq!(config.default_profile, None);
+        assert_eq!(config.default_layout, None);
+        config.font.size = f32::NAN;
+        config.window.opacity = f32::NAN;
+        config.normalize();
+        assert_eq!(config.font.size, 14.0);
+        assert_eq!(config.window.opacity, 1.0);
     }
 
     #[test]
