@@ -701,6 +701,7 @@ enum SettingsPage {
     General,
     Profiles,
     Appearance,
+    Layouts,
     Keys,
 }
 
@@ -2079,25 +2080,7 @@ impl TerminalApp {
                 cx.notify();
             }
             Command::DeleteLayout(name) => {
-                let path = session::layouts_path();
-                let mut layouts = session::load_layouts(&path);
-                let before = layouts.len();
-                layouts.retain(|(existing, _)| existing != &name);
-                if layouts.len() != before {
-                    match session::save_layouts(&path, &layouts) {
-                        Ok(()) => {
-                            if self.config.default_layout.as_deref() == Some(name.as_str()) {
-                                self.config.default_layout = None;
-                                self.persist_config();
-                            }
-                            if stats_enabled() {
-                                eprintln!("aspi-k layout: deleted {name:?}");
-                            }
-                        }
-                        Err(err) => eprintln!("aspi-k: could not save layouts: {err}"),
-                    }
-                }
-                cx.notify();
+                self.delete_layout(&name, cx);
             }
             Command::ReloadConfig => self.reload_config_now(cx),
             Command::OpenConfigFile => {
@@ -2980,6 +2963,28 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn delete_layout(&mut self, name: &str, cx: &mut Context<Self>) {
+        let path = session::layouts_path();
+        let mut layouts = session::load_layouts(&path);
+        let before = layouts.len();
+        layouts.retain(|(existing, _)| existing != name);
+        if layouts.len() != before {
+            match session::save_layouts(&path, &layouts) {
+                Ok(()) => {
+                    if self.config.default_layout.as_deref() == Some(name) {
+                        self.config.default_layout = None;
+                        self.persist_config();
+                    }
+                    if stats_enabled() {
+                        eprintln!("aspi-k layout: deleted {name:?}");
+                    }
+                }
+                Err(err) => eprintln!("aspi-k: could not save layouts: {err}"),
+            }
+        }
+        cx.notify();
+    }
+
     fn render_settings_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.config_path.display().to_string();
         let open_path = path.clone();
@@ -3629,6 +3634,174 @@ impl TerminalApp {
             )
     }
 
+    fn render_settings_layouts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layouts = session::load_layouts(&session::layouts_path());
+        let default_name = self.config.default_layout.clone();
+        let rows: Vec<_> = layouts
+            .iter()
+            .enumerate()
+            .map(|(index, (name, nodes))| {
+                let is_default = default_name.as_deref() == Some(name.as_str());
+                let load_name = name.clone();
+                let default_for = name.clone();
+                let rename_name = name.clone();
+                let delete_name = name.clone();
+                div()
+                    .id(SharedString::from(format!("layout-row-{index}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(SharedString::from(format!(
+                                "{name}{}",
+                                if is_default { " (default)" } else { "" }
+                            )))
+                            .child(
+                                div()
+                                    .text_color(rgb(0x0093_a4bb))
+                                    .child(SharedString::from(format!("{} tab(s)", nodes.len()))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("layout-load-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Load layout {name}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.apply_layout(&load_name, cx);
+                                        this.settings_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child("Load"),
+                            )
+                            .when(!is_default, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("layout-default-{index}")))
+                                        .role(Role::Button)
+                                        .aria_label(format!("Set {name} as default layout"))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                                            this.config.default_layout = Some(default_for.clone());
+                                            this.persist_config();
+                                            cx.notify();
+                                        }))
+                                        .child("Default"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("layout-rename-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Rename layout {name}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.rename_layout_prompt =
+                                            Some((rename_name.clone(), rename_name.clone()));
+                                        cx.notify();
+                                    }))
+                                    .child("Rename"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("layout-delete-{index}")))
+                                    .role(Role::Button)
+                                    .aria_label(format!("Delete layout {name}"))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x004a_1f24)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.delete_layout(&delete_name, cx);
+                                    }))
+                                    .child("Delete"),
+                            ),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(layouts.is_empty(), |list| {
+                list.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(0x0093_a4bb))
+                        .child("No saved layouts yet."),
+                )
+            })
+            .children(rows)
+            .child(
+                div()
+                    .id("layout-save")
+                    .role(Role::Button)
+                    .aria_label("Save current layout as")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .mt_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.settings_open = false;
+                        this.layout_prompt = Some(String::new());
+                        cx.notify();
+                    }))
+                    .child("Save current layout as…"),
+            )
+            .when(default_name.is_some(), |list| {
+                list.child(
+                    div()
+                        .id("layout-default-none")
+                        .role(Role::Button)
+                        .aria_label("Use last session at launch instead of a default layout")
+                        .flex()
+                        .justify_center()
+                        .px_3()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .bg(rgb(TAB_IDLE))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            this.config.default_layout = None;
+                            this.persist_config();
+                            cx.notify();
+                        }))
+                        .child("Use last session at launch"),
+                )
+            })
+    }
+
     fn render_settings_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let actions: Vec<String> = aspi_k_config::default_keys().into_keys().collect();
         let resolved = self.keys.clone();
@@ -3758,6 +3931,7 @@ impl TerminalApp {
             (SettingsPage::General, "General"),
             (SettingsPage::Profiles, "Profiles"),
             (SettingsPage::Appearance, "Appearance"),
+            (SettingsPage::Layouts, "Layouts"),
             (SettingsPage::Keys, "Keys"),
         ]
         .into_iter()
@@ -3793,6 +3967,7 @@ impl TerminalApp {
             SettingsPage::General => self.render_settings_general(cx).into_any_element(),
             SettingsPage::Profiles => self.render_settings_profiles(cx).into_any_element(),
             SettingsPage::Appearance => self.render_settings_appearance(cx).into_any_element(),
+            SettingsPage::Layouts => self.render_settings_layouts(cx).into_any_element(),
             SettingsPage::Keys => self.render_settings_keys(cx).into_any_element(),
         };
         let mut panel =

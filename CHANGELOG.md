@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Layouts settings page**: new Settings → Layouts tab lists saved layouts with
+  Load / Set Default / Rename / Delete, Save current layout as…, and a reset to
+  “last session” launch behavior.
 - **Appearance preview + fuzz CI**: Appearance settings renders the active
   palette as accessible color swatches (bg/fg/cursor/selection + 16 ANSI);
   `.github/workflows/fuzz.yml` runs the `vt_feed` fuzz target weekly/manually.

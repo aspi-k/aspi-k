@@ -81,14 +81,15 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   configurable keymap with duplicate-chord warnings, profiles (shell or **SSH**
   target + optional remote command, args with shell-style quoting, cwd, env),
   "save current shell as profile" (saves SSH panes as SSH profiles).
-- **Settings panel** — tabbed editor for appearance, profiles, keybindings and
-  general options: theme/font size/family/fallbacks, theme import and colour
-  overrides with validation, palette preview swatches, monospace font family
-  picker, profile CRUD (shell
-  or SSH target, args, cwd, env, default, delete), keybinding rebind/unbind/reset,
-  scrollback, default profile/layout, clipboard-read / ligatures / window-opacity
-  / window-blur controls, live form validation warnings (duplicate profile name,
-  bad env/args/ANSI/hex, missing or unparsable theme import, empty font family),
+- **Settings panel** — tabbed editor (General / Profiles / Appearance / Layouts /
+  Keys): theme/font size/family/fallbacks, theme import and colour overrides with
+  validation, palette preview swatches, monospace font family picker, profile
+  CRUD (shell or SSH target, args, cwd, env, default, delete), saved layouts list
+  with Load / Default / Rename / Delete / Save-as, keybinding
+  rebind/unbind/reset with conflict warnings, scrollback, default
+  profile/layout, clipboard-read / ligatures / window-opacity / window-blur
+  controls, live form validation warnings (duplicate profile name, bad
+  env/args/ANSI/hex, missing or unparsable theme import, empty font family),
   open config file, config error display; writes through to `config.toml`.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
