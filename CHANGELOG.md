@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **esctest2 CI integration**: conformance job clones ThomasDickey/esctest2 and
+  runs cursor/erase/insert/delete/save-restore tests headlessly through the
+  existing PTY conformance bridge (Python 3 fork of gnachman esctest).
+
 - **Full auto-update**: release check parses GitHub release assets with
   serde_json and picks `aspi-k-<target>.tar.xz`; **Install update: <tag>** downloads
   via curl, verifies SHA-256 (`sha2`; release asset digest or `.sha256` sidecar),
