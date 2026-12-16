@@ -977,8 +977,11 @@ struct TerminalApp {
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
-    /// Only the primary window owns/restores `session`; secondary windows must
-    /// not clobber it with their own layout.
+    /// Path of this window's session file (primary uses `session`; secondary
+    /// windows use `windows/window-N`).
+    session_path: std::path::PathBuf,
+    /// True for the primary window (it also restores `default_layout`/`session`
+    /// and exits the app when its last tab/window closes).
     persist_session: bool,
     /// Timestamp of the last user input, so the poll loop stays on the fast
     /// cadence briefly after typing.
@@ -1066,14 +1069,36 @@ fn open_uri(uri: &str) {
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
 
+/// How a window should be initialised/session-managed.
+enum WindowMode {
+    /// The primary window: restores `default_layout` or `session` and owns it.
+    Primary,
+    /// A fresh secondary window with its own per-window session file.
+    NewWindow,
+    /// A secondary window restored from a saved per-window session file.
+    Restored {
+        path: std::path::PathBuf,
+        tabs: Vec<session::SessionNode>,
+    },
+}
+
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, true, true)
+        Self::build(cx, WindowMode::Primary)
     }
 
     /// A fresh window: same config, no session restore or session ownership.
     fn new_window(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, false, false)
+        Self::build(cx, WindowMode::NewWindow)
+    }
+
+    /// A secondary window restored from a saved per-window session file.
+    fn restored_window(
+        cx: &mut Context<Self>,
+        path: std::path::PathBuf,
+        tabs: Vec<session::SessionNode>,
+    ) -> Self {
+        Self::build(cx, WindowMode::Restored { path, tabs })
     }
 
     /// Open another window with its own tabs, sharing config on disk.
@@ -1104,7 +1129,7 @@ impl TerminalApp {
         }
     }
 
-    fn build(cx: &mut Context<Self>, restore_session: bool, persist_session: bool) -> Self {
+    fn build(cx: &mut Context<Self>, mode: WindowMode) -> Self {
         let config_path = aspi_k_config::default_path();
         let (config, config_error) = match aspi_k_config::load(&config_path) {
             Ok(config) => (config, None),
@@ -1118,9 +1143,12 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
-        let mut restored: Vec<session::SessionNode> = Vec::new();
-        let mut restored_from = "last session";
-        if restore_session && persist_session {
+        let (session_path, persist_session, mut restored, mut restored_from) = match mode {
+            WindowMode::Primary => (session::default_path(), true, Vec::new(), "last session"),
+            WindowMode::NewWindow => (session::next_window_path(), false, Vec::new(), "new window"),
+            WindowMode::Restored { path, tabs } => (path, false, tabs, "window session"),
+        };
+        if persist_session {
             if let Some(name) = config.default_layout.clone()
                 && let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
                     .into_iter()
@@ -1171,6 +1199,7 @@ impl TerminalApp {
             key_capture: None,
             commands: None,
             last_session: None,
+            session_path,
             persist_session,
             last_input: Instant::now(),
             closed_tabs: Vec::new(),
@@ -1194,17 +1223,14 @@ impl TerminalApp {
         session::encode(&nodes)
     }
 
-    /// Persist the session immediately (window close, poll task).
+    /// Persist this window's session immediately (window close, poll task).
     fn save_session(&mut self) {
-        if !self.persist_session {
-            return;
-        }
         let text = self.session_text();
         if self.last_session.as_deref() == Some(text.as_str()) {
             return;
         }
         let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
-        match session::save(&session::default_path(), &nodes) {
+        match session::save(&self.session_path, &nodes) {
             Ok(()) => self.last_session = Some(text),
             Err(err) => eprintln!("aspi-k: could not save session: {err}"),
         }
@@ -3949,7 +3975,7 @@ impl TerminalApp {
         if self.tabs.is_empty() {
             if self.persist_session {
                 // Last tab closed deliberately: start fresh next time.
-                let _ = session::save(&session::default_path(), &[]);
+                let _ = session::save(&self.session_path, &[]);
                 cx.quit();
             } else {
                 // Secondary windows do not own the saved session; keep the app
@@ -5092,8 +5118,16 @@ impl Render for TerminalApp {
                                             })
                                             .on_click(cx.listener(|this, _event, window, cx| {
                                                 this.save_session();
-                                                let _ = cx;
-                                                window.remove_window();
+                                                if this.persist_session {
+                                                    // Closing the primary window quits the
+                                                    // app; on_app_quit saves every window's
+                                                    // session so they reopen next launch.
+                                                    cx.quit();
+                                                } else {
+                                                    let _ =
+                                                        std::fs::remove_file(&this.session_path);
+                                                    window.remove_window();
+                                                }
                                             }))
                                             .child("×"),
                                     ),
@@ -5362,6 +5396,20 @@ fn main() {
             }
         }
 
+        // Persist every window's session when the app actually quits.
+        cx.on_app_quit(|cx| {
+            let handles: Vec<_> = cx
+                .windows()
+                .into_iter()
+                .filter_map(|handle| handle.downcast::<TerminalApp>())
+                .collect();
+            for handle in handles {
+                let _ = handle.update(cx, |view, _window, _cx| view.save_session());
+            }
+            async {}
+        })
+        .detach();
+
         let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
         let opening = cx.open_window(
             WindowOptions {
@@ -5373,6 +5421,30 @@ fn main() {
             },
             |_, cx| cx.new(TerminalApp::new),
         );
+
+        // Reopen saved secondary windows alongside the primary one.
+        for (path, tabs) in session::load_window_sessions() {
+            let bounds = Bounds::centered(None, size(px(900.0), px(560.0)), cx);
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    window_decorations: Some(WindowDecorations::Client),
+                    ..Default::default()
+                },
+                move |_, cx| {
+                    let path = path.clone();
+                    let tabs = tabs.clone();
+                    cx.new(|cx| TerminalApp::restored_window(cx, path, tabs))
+                },
+            );
+            cx.spawn(async move |_cx| {
+                if let Err(err) = opening.await {
+                    eprintln!("aspi-k: could not restore window: {err:#}");
+                }
+            })
+            .detach();
+        }
 
         cx.spawn(async move |cx| match opening.await {
             Ok(handle) => {

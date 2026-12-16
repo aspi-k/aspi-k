@@ -91,8 +91,9 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   badge.
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
   per-pane cwd), **named layouts** saved and loaded from the palette, a selectable
-  default layout, multi-window (`Ctrl+Shift+N`, only the primary window persists
-  the saved session so extra windows do not clobber it).
+  default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each
+  secondary window saves to `windows/window-N`, all windows are restored on next
+  launch and closing a secondary window removes its saved layout).
 - **Window chrome** — client-side titlebar with drag, double-click maximize/zoom,
   resize from all edges when floating, close button.
 
@@ -175,7 +176,8 @@ double-click the titlebar to maximize/zoom.
 Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 
 - `config.toml` — settings, profiles, keymap
-- `session` — last window layout, rewritten automatically
+- `session` — primary window layout, rewritten automatically
+- `windows/window-N` — saved layouts of secondary windows
 - `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines)
 
 Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`

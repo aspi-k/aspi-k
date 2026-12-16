@@ -23,6 +23,53 @@ pub fn default_path() -> PathBuf {
     aspi_k_config::default_path().with_file_name("session")
 }
 
+/// Directory holding one session file per secondary window.
+#[must_use]
+pub fn windows_dir() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("windows")
+}
+
+/// Pick a fresh path for a new secondary window (`windows/window-N`).
+#[must_use]
+pub fn next_window_path() -> PathBuf {
+    let dir = windows_dir();
+    let mut max = 0_u32;
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && let Some(number) = name
+                    .strip_prefix("window-")
+                    .and_then(|n| n.parse::<u32>().ok())
+            {
+                max = max.max(number);
+            }
+        }
+    }
+    dir.join(format!("window-{}", max + 1))
+}
+
+/// Read all saved secondary window layouts, sorted by file name.
+#[must_use]
+pub fn load_window_sessions() -> Vec<(PathBuf, Vec<SessionNode>)> {
+    let dir = windows_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let tabs = load(&path);
+            (!tabs.is_empty()).then_some((path, tabs))
+        })
+        .collect()
+}
+
 /// One pane of a saved layout.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionNode {

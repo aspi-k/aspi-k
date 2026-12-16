@@ -61,6 +61,10 @@ via `git-cliff` and hand-curated before release.
   connecting; extra profile `args` are ssh options; profile CRUD form, picker,
   settings/save-profile and session restore support SSH targets.
 - **Keys editor**: duplicate chord warnings in the Keys page.
+- **Multi-window session restore**: each secondary window saves its layout to
+  `$XDG_CONFIG_HOME/aspi-k/windows/window-N`; all saved secondary windows reopen
+  on launch; closing the primary window quits gracefully and `on_app_quit` saves
+  every window; closing a secondary window removes its saved file.
 - **Tab titles**: rename current tab from the command palette (`rename_tab`
   action, unbound by default); empty title resets to automatic; custom titles
   persist in the session/layouts format via a backward-compatible `(titled ...)`
