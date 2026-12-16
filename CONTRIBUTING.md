@@ -60,6 +60,49 @@ cargo test --workspace --locked
    `cargo run --release -p aspi-k-vt --example bench` (feed MiB/s and snapshot
    ms/frame) and `ASPI_STATS=1` for frame timings.
 
+## Releasing
+
+Releases are built by [cargo-dist](https://axodotdev.github.io/cargo-dist/) from a
+pushed tag:
+
+```bash
+# 1. Make sure main is green and the workspace version is the release version.
+# 2. Tag and push.
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The `Release` workflow builds Linux x86_64 and macOS arm64/x86_64 tarballs, the
+shell installer, checksums, and the GitHub Release. `dist-workspace.toml` is the
+source of truth for the workflow — after editing it run:
+
+```bash
+dist generate
+dist plan
+dist build --artifacts=local   # smoke-test packaging on this host
+```
+
+macOS code signing is off until the `CODESIGN_CERTIFICATE`,
+`CODESIGN_CERTIFICATE_PASSWORD` and `CODESIGN_IDENTITY` repository secrets exist;
+then set `macos-sign = true` in `dist-workspace.toml` and regenerate.
+cargo-dist codesigns the binary only; notarisation is handled by the
+`Release packages` workflow (`.github/workflows/packaging.yml`), which builds
+`.deb`, `.AppImage` and `.dmg` assets from the published release and notarises
+the DMGs when `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` secrets are
+configured (`xcrun notarytool submit ... --wait` + `xcrun stapler staple`).
+
+Local packaging helpers (no extra Rust deps):
+
+```bash
+packaging/build-deb.sh <binary> <version> [outdir]
+APPIMAGETOOL=/path/to/appimagetool ARCH=x86_64 packaging/build-appimage.sh <binary> <version> [outdir]
+# on macOS:
+packaging/build-dmg.sh <binary> <version> [outdir]
+```
+
+Auto-update is deliberately deferred (`install-updater = false` in
+`dist-workspace.toml`) until the update UX exists.
+
 ## Commit messages
 
 [Conventional Commits](https://www.conventionalcommits.org/) — the changelog is

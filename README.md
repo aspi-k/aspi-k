@@ -17,13 +17,15 @@ Tabs · splits · profiles · themes · layouts — without shipping a browser.
 
 > ## Status
 >
-> **Pre-alpha. There is no installable build yet.** Local terminal use is
-> feature-complete — see [What works today](#what-works-today) — and packaging for
-> **v0.1.0** is the next step. Watch the repo, read
+> **Pre-alpha.** Local terminal use is feature-complete — see
+> [What works today](#what-works-today). The **v0.1.0** release pipeline is wired
+> (`cargo-dist`: GitHub release, shell installer, macOS/Linux tarballs); pushing a
+> `v0.1.0` tag publishes the first build. Watch the repo, read
 > [`ARCHITECTURE.md`](ARCHITECTURE.md), or pick up a
 > [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 >
-> Until v0.1.0 ships, use [Alacritty](https://github.com/alacritty/alacritty),
+> Until the first release is published, use
+> [Alacritty](https://github.com/alacritty/alacritty),
 > [WezTerm](https://wezterm.org), or [Tabby](https://tabby.sh) for your daily driver.
 
 ## Why
@@ -52,17 +54,28 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection,
   copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1006), cursor shapes
   and blink, search, scrollback with a click/drag scrollbar, font fallback,
-  font zoom, IME input.
+  font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,
+  alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
+  opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
+  prompt/output anchors, exit code). **Damage-driven snapshot/view updates**:
+  only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
+  row cache reuses prepared runs for unchanged rows.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
   pane focus navigation, profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings, layouts and window actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
-  hex overrides, kitty `.conf` / alacritty `[colors]` importers, configurable
-  keymap, profiles (shell, args, cwd, env), "save current shell as profile".
-- **Settings panel** — theme, font size, scrollback, default profile, default
-  layout, save-profile, config path; writes through to `config.toml`.
+  hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
+  **iTerm2 `.colorschemes`**, **Windows Terminal JSON**, and **base16**,
+  configurable keymap, profiles (shell or **SSH** target, args, cwd, env), "save
+  current shell as profile" (saves SSH panes as SSH profiles).
+- **Settings panel** — tabbed editor for appearance, profiles, keybindings and
+  general options: theme/font size/family/fallbacks, theme import and colour
+  overrides with validation, profile CRUD (shell or SSH target, args, cwd, env,
+  default, delete), keybinding rebind/unbind/reset, scrollback, default
+  profile/layout, clipboard-read toggle, open config file, config error display;
+  writes through to `config.toml`.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress
@@ -73,9 +86,12 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Window chrome** — client-side titlebar with drag, double-click maximize/zoom,
   resize from all edges when floating, close button.
 
-**Not yet:** SSH/SFTP/port forwarding/serial (M5), packaging/auto-update (v0.1.0),
-kitty keyboard protocol, sixel/inline images, OSC 52 clipboard, a `vttest` /
-`esctest` conformance runner, Windows testing.
+**SSH** profiles launch system `ssh` (so `~/.ssh/config`, agents, keys and
+known_hosts work); **not yet:** native `russh`, SFTP, port forwarding, serial
+(M5), auto-update, signed/notarised macOS builds, deb/AppImage/dmg packages,
+sixel/inline images, ligatures, full `esctest` driver integration (the `vttest`
+smoke runner is wired in CI, and the same runner accepts an `esctest` CLI when
+installed), Windows testing.
 
 ## Configuration
 
@@ -86,6 +102,7 @@ reloaded when it changes on disk:
 ```toml
 scrollback = 10000
 shell = "/bin/zsh"                  # default shell when no profile overrides it
+clipboard_read = false              # allow programs to read the clipboard via OSC 52
 default_profile = "dev"
 default_layout = "work"             # open this named layout at launch
                                     # (omit to restore the last session)
@@ -97,7 +114,8 @@ fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
 
 [theme]
 name = "one-dark"                   # one-dark | dracula | solarized-dark | gruvbox-dark
-# import = "~/schemes/tokyo.conf"   # optional kitty .conf or alacritty [colors] file
+# import = "~/schemes/tokyo.conf"   # optional kitty .conf, alacritty [colors],
+                                    # iTerm2 .colorschemes, Windows Terminal JSON, or base16
 
 [theme.overrides]
 # foreground = "#e6edf5"
@@ -109,6 +127,10 @@ shell = "/bin/zsh"
 args = ["-l"]
 cwd = "~/projects"
 env = { EDITOR = "nvim" }
+
+[profiles.prod]
+ssh = "deploy@example.com:2222"     # [user@]host[:port] via system ssh
+args = ["-o", "ServerAliveInterval=30"]  # extra ssh options
 
 [keys]
 new_tab = "alt-n"                   # override any action's chord
@@ -129,7 +151,7 @@ Defaults (all except `Alt+1..9` and overlay/search editing keys can be remapped 
 | `copy` / `paste` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `search` | `Ctrl+Shift+F` |
 | `profile_picker` | `Ctrl+Shift+P` | `command_palette` | `Ctrl+Shift+Space` |
 | `zoom_in` / `zoom_out` / `zoom_reset` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `prompt_up` / `prompt_down` | `Alt+Shift+Up/Down` |
-| `settings` | unbound | | |
+| `settings` | `Ctrl+,` | | |
 
 Mouse: drag a tab to reorder · drag a split divider to resize · drag the right-edge
 scrollbar · Ctrl+click a hyperlink · right-click a pane for Split/Close/New Tab ·
@@ -154,6 +176,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --release -p aspi-k-vt --example bench   # emulator throughput
+cargo run -p aspi-k-vt --example conformance -- --timeout-ms 3000 --allow-running --input '1\r' -- vttest
+cargo +nightly fuzz run vt_feed --manifest-path fuzz/Cargo.toml
 ```
 
 ## Screenshots
@@ -165,14 +189,24 @@ themes, settings, session restore, OSC 8/133 — it is just not packaged yet._
 
 ## Install
 
-Not yet. When it exists:
+Release builds are produced by `cargo-dist` from a `v*` tag and published on
+[GitHub Releases](https://github.com/aspi-k/aspi-k/releases); the `Release
+packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets. Linux needs
+Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
+
+CLI flags: `aspi-k --version`, `aspi-k --help`. Version and source link are also
+shown in the settings panel (General → About).
 
 ```bash
-# macOS
-brew install --cask aspi-k
+# Linux x86_64 / macOS arm64 or x86_64 (once v0.1.0 is tagged)
+curl --proto '=https' --tlsv1.2 -LsSf \
+  https://github.com/aspi-k/aspi-k/releases/latest/download/aspi-k-installer.sh | sh
+```
 
-# Linux
-curl -fsSL https://aspi-k.com/install.sh | sh
+Or build from source:
+
+```bash
+cargo build --release -p aspi-k
 ```
 
 ## Roadmap
@@ -185,7 +219,7 @@ curl -fsSL https://aspi-k.com/install.sh | sh
 | **M2** — tabs, keybindings, selection, search | ✅ |
 | **M3** — profiles, themes, config, IME, OSC 133 | ✅ |
 | **M4** — splits, palette, settings, session restore | ✅ |
-| **M4b** — packaging + **v0.1.0** | 🚧 next |
+| **M4b** — packaging + **v0.1.0** | 🚧 release pipeline wired; tag pending |
 | **M5** — SSH, SFTP, serial, quake mode | ⬜ |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)

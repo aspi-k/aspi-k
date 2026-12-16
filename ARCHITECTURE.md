@@ -47,7 +47,7 @@ mouse      ──► tab drag · divider drag · scrollbar drag · selection · 
 | `aspi-k-pty` | spawn/write/resize/reap a child on a pty | **never** |
 | `aspi-k-config` | serde schema, hot reload, theme resolution, default keymap | **never** |
 | `aspi-k-themes` | colour schemes, hex parsing, overrides, kitty/alacritty importers | **never** |
-| `aspi-k-ssh` | (planned) `russh`, known_hosts, agent, sftp, tunnels | **never** |
+| `aspi-k-ssh` | (planned) `russh`, known_hosts, agent, sftp, tunnels; until then SSH profiles launch system `ssh` on the pty (D7) | **never** |
 
 ## 3. Binding rules
 
@@ -131,7 +131,10 @@ static screen) but needs per-run positions. The rule that makes that safe:
 Result on the worst case we can construct (colour-heavy output scrolling every row,
 108 runs/frame): **~8–10 ms/frame**, over the 60 fps gate, with no custom atlas
 (decision D11). Headless numbers (`examples/bench.rs`, 120×40): **56.8 MiB/s** feed
-through the parser and OSC tap, **0.05 ms** per `snapshot()`.
+through the parser and OSC tap, **0.05 ms** per `snapshot()`. The app now uses
+`vt::take_damage()` + `update_snapshot()` and a shared `RowCache` so only damaged
+rows are re-snapshotted and re-prepared; `ASPI_STATS` reports rows rebuilt/frame
+and the bench example also measures the incremental snapshot path.
 
 **Escape hatch, unchanged:** if this ever stops being fast enough, replace glyph
 painting with our own atlas on a `wgpu`/`blade` surface inside the same `Element`.
@@ -146,14 +149,20 @@ colon-form params).
 
 Implemented beyond the emulator itself (via the `vt` OSC tap, D13): **OSC 7** cwd,
 **OSC 8** hyperlinks (spans stored as history-anchored grid lines, resolved to
-visible rows for underline/click), **OSC 133** prompt marks and exit code, **OSC 9;4**
-progress. Still to do: OSC 52 clipboard, rich OSC 133 command capture, kitty
-keyboard protocol.
+visible rows for underline/click), **OSC 133** prompt marks, command blocks
+(typed command text, output start/end anchors, exit code) and exit code,
+**OSC 9;4** progress, **OSC 52** clipboard (own tap with a 1 MiB decoded limit;
+writes always handled, reads gated by `clipboard_read`). **Kitty keyboard
+protocol** state is parsed by `alacritty_terminal` (`kitty_keyboard: true`); the
+app encodes keys from the active `TermMode` flags, including event types and
+alternate keys.
 
-Gates: `vttest` and iTerm2's `esctest` against a headless pty are the **planned**
-conformance gate (D2 — not yet wired); today `vt` is covered by unit tests and
-snapshot-style assertions plus manual smoke tests in `vim`, `tmux`, `htop`, `less`,
-`fzf`.
+Gates: the headless `vttest` smoke runner (`cargo run -p aspi-k-vt --example
+conformance`) runs in CI against a real pty; the same runner accepts an `esctest`
+CLI when installed (its full driver adapter is still pending). `vt` is covered by
+unit tests and snapshot-style assertions plus a `cargo fuzz` target
+(`fuzz/fuzz_targets/vt_feed.rs`) and manual smoke tests in `vim`, `tmux`, `htop`,
+`less`, `fzf`.
 
 ### 5.3 Input and IME
 
@@ -204,7 +213,7 @@ These have all bitten someone already. Do not "clean them up".
 | `pty` | unit tests | spawn, write, resize, reap, EOF |
 | split tree | unit tests | split/close rebalancing, `set_ratio`/`leaf_under`, clamping |
 | config/themes/session | unit tests | parse, theme resolution + import, keymap resolve, round-trips |
-| throughput | example bench | `cargo run --release -p aspi-k-vt --example bench` — reference: 56.8 MiB/s feed, 0.05 ms/snapshot at 120×40 |
+| throughput | example bench | `cargo run --release -p aspi-k-vt --example bench` — reference: 56.8 MiB/s feed, 0.05 ms/snapshot at 120×40; perf smoke job reports numbers in CI |
 | paint | manual + `ASPI_STATS=1` | headless CI cannot measure GPU frame cost |
 
 ## 8. Decision log

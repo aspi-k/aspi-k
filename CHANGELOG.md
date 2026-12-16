@@ -11,6 +11,47 @@ via `git-cliff` and hand-curated before release.
 ## [Unreleased]
 
 ### Added
+- **Settings panel**: tabbed General / Profiles / Appearance / Keys views.
+  - Profile CRUD editor: create, edit, rename, delete, set default; shell, args,
+    cwd and env fields.
+  - Font family and fallback-list editor.
+  - Theme import path and color-override editor (foreground, background, cursor,
+    selection, 16 ANSI colors) with validation before saving.
+  - Keybinding editor: rebind by capturing a chord, unbind, or reset to defaults.
+  - "Open config" button and visible config load/save/validation errors.
+  - `settings` now defaults to `Ctrl+,`.
+- **Terminal protocol**: OSC 52 clipboard support (writes always; reads opt-in via
+  `clipboard_read`, 1 MiB limit); kitty keyboard protocol (flags, query replies,
+  event types on press/repeat/release, alternate keys, associated text); rich
+  OSC 133 command blocks (command text, prompt/output anchors, exit code).
+- **Conformance/fuzzing**: headless pty conformance runner example (`aspi-k-vt
+  --example conformance`) wired for `vttest` in CI (esctest CLI accepted when
+  installed); `fuzz/` cargo-fuzz target for the VT/OSC parser.
+- **Settings**: General page toggle for OSC 52 clipboard reads.
+- **CLI & About**: `--help`/`--version` flags handled before GPUI starts; version
+  line in the settings header and an About row with AGPL/source link.
+- **Theme importers**: iTerm2 `.colorschemes` plist, Windows Terminal JSON
+  (`schemes` array or single scheme), and base16 scheme files, alongside kitty
+  and alacritty; unit-tested and routed through `[theme] import`.
+- **Release packaging**: local scripts for `.deb` (`dpkg-deb`), `.AppImage`
+  (`appimagetool`), and `.dmg` (`hdiutil`), plus a `Release packages` workflow
+  that publishes them on GitHub Releases and notarises DMGs when Apple secrets
+  are configured; notarisation documented.
+- **SSH profiles (first slice)**: `Profile.ssh = "[user@]host[:port]"` launches
+  system `ssh` on the pty; extra profile `args` are ssh options; profile CRUD
+  form, picker, settings/save-profile and session restore support SSH targets.
+- **Dirty-row tracking**: `aspi-k-vt` exposes emulator damage (`take_damage`,
+  `DirtyRow`, `Damage`) and incremental `update_snapshot`; the app re-snapshots
+  only damaged rows; `aspi-k-view` keeps a shared per-row prepared-run cache and
+  reports rows rebuilt/frame in `ASPI_STATS`; bench example measures incremental
+  snapshot; CI perf smoke job reports throughput.
+
+## [0.1.0] - 2026-12-16
+
+### Added
+- **Packaging**: `cargo-dist` config (`dist-workspace.toml`) and generated GitHub
+  release workflow for Linux x86_64 and macOS arm64/x86_64 tarballs plus a shell
+  installer; version bumped to 0.1.0.
 - **Terminal core**: `alacritty_terminal`-backed grid and scrollback, selection,
   copy/paste, bracketed paste, mouse reporting, cursor shapes/blink, search,
   scrollbar (click/drag), font fallback (`[font] fallbacks`), font zoom, IME input.
@@ -59,7 +100,5 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-<!--
 [Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0
--->

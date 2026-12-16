@@ -2,7 +2,8 @@
 
 This file is the authoritative public roadmap.
 
-> Pre-alpha: feature-complete as a local terminal emulator, **not yet installable**.
+> Pre-alpha: feature-complete as a local terminal emulator. The `v0.1.0` release
+> pipeline is wired; the first public build is pending the `v0.1.0` tag.
 > Dates are deliberately absent — sequence, not schedule.
 
 ## Done
@@ -16,21 +17,23 @@ This file is the authoritative public roadmap.
 | **E. M2** | Tabs (drag-reorder), configurable keymap, selection, copy/paste, search, scrollback + scrollbar |
 | **F. M3** | Profiles, config + hot reload, 4 themes + kitty/alacritty import, font fallback, zoom, IME, OSC 0/2/7/8/133/9;4 |
 | **G. M4** | Splits (equal rebalancing, draggable dividers), command palette, settings panel (persisted), named layouts + default layout, session restore, multi-window |
+| **H. Protocol polish** | OSC 52 clipboard (write + opt-in read), kitty keyboard protocol (flags/events/alternate/associated text), OSC 133 command blocks, headless `vttest` conformance runner in CI, `cargo fuzz` target |
+| **I. Dirty-row tracking** | `vt` exposes `alacritty_terminal` damage; snapshot updates only damaged rows; view reuses prepared runs in a shared row cache; bench reports incremental snapshot; perf smoke job in CI |
+| **J. SSH profiles (first slice)** | `ssh = "[user@]host[:port]"` profiles via system `ssh`; profile editor/picker/session restore/save-profile support; extra `args` become ssh options |
+| **K. CLI, importers & packages** | `--help`/`--version`, About/version + source link in settings; iTerm2/Windows Terminal/base16 theme importers; `.deb`/`.AppImage`/`.dmg` packaging workflow + notarisation hooks; local packaging scripts |
 
 ## Now
 
 | Milestone | Goal | Done when |
 |---|---|---|
-| **M4b. Packaging** | `cargo-dist`, deb/AppImage/dmg, signing/notarisation, **v0.1.0** | a stranger can install and launch it |
+| **M4b. Packaging** | `cargo-dist` (shell installer, Linux/macOS tarballs) **wired**; deb/AppImage/dmg, macOS signing/notarisation, tag **v0.1.0** | a stranger can install and launch it |
 
 ## Next
 
-**P1 (polish):** kitty keyboard protocol, OSC 52 clipboard, ligatures, theme
-importers for iTerm2/Windows Terminal/base16, `vttest`/`esctest` conformance runner,
-dirty-row tracking, Windows testing.
+**P1 (polish):** ligatures, full `esctest` driver adapter, Windows testing.
 
-**P2 (remote):** SSH client (system `ssh` first, then `russh`), SFTP file browser,
-port forwarding, serial profiles, quake mode / tray / global hotkey, auto-update.
+**P2 (remote):** native `russh` client, SFTP file browser, port forwarding, serial
+profiles, quake mode / tray / global hotkey, auto-update.
 
 ## Later
 
