@@ -65,6 +65,18 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Profile reordering**: `Config.profile_order: Vec<String>` controls picker/
+  palette/settings order (normalized on load; unknown/duplicate names dropped,
+  missing profiles appended sorted); Settings → Profiles rows gain ↑/↓ buttons;
+  delete/duplicate/save/import maintain order. Tests added.
+- **Session paths + copy line + search history**: palette actions “Open session
+  folder” / “Copy session path” and “Copy current line” (`copy_current_line`
+  unbound action); Find box ↑/↓ recalls up to 20 recent queries (deduped), typing
+  resets history cursor.
+- **Conformance matrix**: new `crates/vt/tests/conformance_matrix.rs` integration
+  tests for DEC private mode matrix (mouse/SGR/alt-screen/DECTCEM/DECSCUSR/
+  bracketed paste/focus/DECCKM) and wide-glyph exact-fit, margin wrap, overwrite
+  and combining-mark edges.
 - **Search options**: `Terminal::search_with_options(query, case_sensitive,
   whole_word)` with word-boundary checks (`alphanumeric`/`_`); Find overlay shows
   `[Aa]` / `[W]` indicators and `Ctrl+W` toggles whole-word. Tests added.
