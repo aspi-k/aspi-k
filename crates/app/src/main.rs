@@ -31,13 +31,14 @@ use std::time::{Duration, Instant};
 
 use aspi_k_config::Config;
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
-use aspi_k_view::{LayoutWatcher, ShapedCache, TerminalView};
+use aspi_k_view::{LayoutWatcher, RowCache, ShapedCache, TerminalView};
 use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render,
-    ResizeEdge, SharedString, UTF16Selection, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Render, ResizeEdge, SharedString, UTF16Selection, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, canvas, div,
+    prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -98,6 +99,49 @@ fn display_title(raw: &str) -> String {
     out
 }
 
+/// Split an SSH destination `[user@]host[:port]` into the argument handed to
+/// `ssh` and an optional port (`-p`). Handles bracketed IPv6 literals.
+fn parse_ssh_target(target: &str) -> (String, Option<String>) {
+    let target = target.trim();
+    if let Some(rest) = target.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let host = format!("[{}]", &rest[..end]);
+        let after = &rest[end + 1..];
+        let port = after
+            .strip_prefix(':')
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_string);
+        return (host, port);
+    }
+    if let Some((host, port)) = target.rsplit_once(':')
+        && !host.contains(':')
+        && !port.is_empty()
+        && port.chars().all(|c| c.is_ascii_digit())
+    {
+        return (host.to_string(), Some(port.to_string()));
+    }
+    (target.to_string(), None)
+}
+
+/// Human summary of a profile's command for the picker/settings lists.
+fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
+    let mut summary = if profile.is_ssh() {
+        format!("ssh {}", profile.ssh.as_deref().unwrap_or_default().trim())
+    } else {
+        profile
+            .shell
+            .clone()
+            .unwrap_or_else(|| "(default shell)".to_string())
+    };
+    if !profile.args.is_empty() {
+        summary.push(' ');
+        summary.push_str(&profile.args.join(" "));
+    }
+    summary
+}
+
 // ---------------------------------------------------------------------------
 // Tab — one terminal
 // ---------------------------------------------------------------------------
@@ -113,8 +157,11 @@ struct Pane {
     snapshot: Arc<Snapshot>,
     layout: LayoutWatcher,
     cache: ShapedCache,
+    rows: RowCache,
     exit: Option<Exit>,
     shell: String,
+    /// SSH destination for panes spawned with an SSH profile.
+    ssh_target: Option<String>,
     /// Title shown in the tab strip: the application's OSC 0/2 title when set,
     /// otherwise the shell's name.
     display_title: String,
@@ -138,22 +185,54 @@ impl Pane {
         cwd: Option<&std::path::Path>,
     ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
-        let shell = profile
+        let local_shell = profile
             .shell
             .as_ref()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(default_shell);
-        let shell_name = shell.display().to_string();
+        let shell_name = local_shell.display().to_string();
+        let ssh_target = profile
+            .ssh
+            .as_deref()
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+            .map(str::to_string);
 
-        let mut pty_config = PtyConfig::new(shell_name.clone());
-        for arg in &profile.args {
+        let (program, args, initial_title) = if let Some(target) = &ssh_target {
+            let (destination, port) = parse_ssh_target(target);
+            let mut args = profile.args.clone();
+            if let Some(port) = port {
+                args.push("-p".to_string());
+                args.push(port);
+            }
+            args.push(destination);
+            ("ssh".to_string(), args, target.clone())
+        } else {
+            (
+                shell_name.clone(),
+                profile.args.clone(),
+                shell_name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&shell_name)
+                    .to_string(),
+            )
+        };
+
+        let mut pty_config = PtyConfig::new(program.clone());
+        for arg in &args {
             pty_config = pty_config.with_arg(arg.clone());
         }
-        // A restored cwd wins over the profile's, but only if it still exists.
-        let spawn_cwd = cwd
-            .filter(|path| path.is_dir())
-            .map(std::path::Path::to_path_buf)
-            .or_else(|| profile.resolved_cwd());
+        // A restored cwd wins over the profile's for local shells, if it exists.
+        // SSH profiles keep only their configured local working directory; a
+        // remote OSC 7 cwd is not a valid path on this machine.
+        let spawn_cwd = if ssh_target.is_some() {
+            profile.resolved_cwd()
+        } else {
+            cwd.filter(|path| path.is_dir())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| profile.resolved_cwd())
+        };
         if let Some(cwd) = &spawn_cwd {
             pty_config = pty_config.with_cwd(cwd.clone());
         }
@@ -171,7 +250,7 @@ impl Pane {
                 }
             },
             Err(err) => {
-                eprintln!("aspi-k: could not spawn {shell_name}: {err:#}");
+                eprintln!("aspi-k: could not spawn {program}: {err:#}");
                 let (_tx, rx) = std::sync::mpsc::channel();
                 (None, rx)
             }
@@ -180,7 +259,7 @@ impl Pane {
         let term = Terminal::new(COLS, ROWS, config.scrollback);
         let snapshot = Arc::new(term.snapshot(palette));
 
-        let display_title = display_title(shell_name.rsplit('/').next().unwrap_or(&shell_name));
+        let display_title = display_title(&initial_title);
 
         Self {
             pty,
@@ -189,8 +268,10 @@ impl Pane {
             snapshot,
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
+            rows: RowCache::new(),
             exit: None,
             shell: shell_name,
+            ssh_target,
             display_title,
             cursor_on: true,
             last_blink: Instant::now(),
@@ -245,15 +326,19 @@ impl Pane {
         self.display_title.clone()
     }
 
-    /// Re-read the title the application set (OSC 0/2). Returns true if it changed.
-    fn sync_title(&mut self) -> bool {
-        let next = display_title(&self.term.title().unwrap_or_else(|| {
+    fn default_title(&self) -> String {
+        self.ssh_target.clone().unwrap_or_else(|| {
             self.shell
                 .rsplit('/')
                 .next()
                 .unwrap_or(&self.shell)
                 .to_string()
-        }));
+        })
+    }
+
+    /// Re-read the title the application set (OSC 0/2). Returns true if it changed.
+    fn sync_title(&mut self) -> bool {
+        let next = display_title(&self.term.title().unwrap_or_else(|| self.default_title()));
         if next == self.display_title {
             return false;
         }
@@ -351,7 +436,22 @@ impl Pane {
     }
 
     fn refresh(&mut self, palette: &Palette) {
+        let damage = self.term.take_damage();
+        if let Some(snapshot) = Arc::get_mut(&mut self.snapshot) {
+            self.term.update_snapshot(palette, snapshot, &damage);
+        } else {
+            let mut snapshot = (*self.snapshot).clone();
+            self.term.update_snapshot(palette, &mut snapshot, &damage);
+            self.snapshot = Arc::new(snapshot);
+        }
+        self.rows.invalidate(&damage);
+    }
+
+    /// Force a complete snapshot + row-cache rebuild (palette/theme change).
+    fn refresh_full(&mut self, palette: &Palette) {
+        let _ = self.term.take_damage();
         self.snapshot = Arc::new(self.term.snapshot(palette));
+        self.rows.clear();
     }
 
     fn cell_at(&self, position: gpui::Point<gpui::Pixels>) -> Option<(usize, usize)> {
@@ -410,6 +510,83 @@ impl Pane {
 struct PaletteState {
     query: String,
     selected: usize,
+}
+
+/// Which page of the settings panel is visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsPage {
+    General,
+    Profiles,
+    Appearance,
+    Keys,
+}
+
+/// Which form the modal editor is currently editing.
+#[derive(Debug, Clone)]
+enum FormKind {
+    Profile { original: Option<String> },
+    Font,
+    Theme,
+}
+
+#[derive(Debug, Clone)]
+struct FormField {
+    label: &'static str,
+    value: String,
+}
+
+/// A simple keyboard-driven multi-field editor opened from the settings panel.
+#[derive(Debug, Clone)]
+struct ConfigForm {
+    kind: FormKind,
+    title: String,
+    fields: Vec<FormField>,
+    active: usize,
+    error: Option<String>,
+}
+
+/// Parse comma-separated `KEY=VALUE` entries into the profile env map.
+fn parse_env_list(raw: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut env = std::collections::BTreeMap::new();
+    for item in raw.split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = item.split_once('=') else {
+            return Err(format!("env entry {item:?} is not KEY=VALUE"));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err(format!("env entry {item:?} has an empty key"));
+        }
+        env.insert(key.to_string(), value.trim().to_string());
+    }
+    Ok(env)
+}
+
+/// Parse a comma/whitespace-separated list of 16 ANSI hex colours.
+fn parse_ansi_list(raw: &str) -> Result<Option<Vec<String>>, String> {
+    let values: Vec<String> = raw
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .collect();
+    if values.is_empty() {
+        return Ok(None);
+    }
+    if values.len() != 16 {
+        return Err(format!("ANSI colours: expected 16, got {}", values.len()));
+    }
+    Ok(Some(values))
+}
+
+fn format_env(env: &std::collections::BTreeMap<String, String>) -> String {
+    env.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// One command palette entry.
@@ -640,6 +817,13 @@ struct TerminalApp {
     /// Open pane context menu: (pane id, selected item, screen x, screen y).
     menu: Option<(usize, usize, f32, f32)>,
     settings_open: bool,
+    settings_page: SettingsPage,
+    /// Last config load/save/validation error, shown in the settings panel.
+    config_error: Option<String>,
+    /// Modal multi-field editor (profile, font, theme) when open.
+    form: Option<ConfigForm>,
+    /// Action currently waiting for a key chord to rebind.
+    key_capture: Option<String>,
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
@@ -694,24 +878,29 @@ fn chord_matches(chord: &str, keystroke: &gpui::Keystroke) -> bool {
         && platform == keystroke.modifiers.platform
 }
 
-/// Open a URI with the platform handler, detached.
-fn open_uri(uri: &str) {
-    if stats_enabled() {
-        eprintln!("aspi-k: open hyperlink {uri}");
-    }
+/// Open a path/URI with the platform handler, detached.
+fn open_external(target: &str) {
     #[cfg(target_os = "macos")]
     let program = "open";
     #[cfg(not(target_os = "macos"))]
     let program = "xdg-open";
     if let Err(err) = std::process::Command::new(program)
-        .arg(uri)
+        .arg(target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
     {
-        eprintln!("aspi-k: could not open {uri}: {err}");
+        eprintln!("aspi-k: could not open {target}: {err}");
     }
+}
+
+/// Open a URI with the platform handler, detached.
+fn open_uri(uri: &str) {
+    if stats_enabled() {
+        eprintln!("aspi-k: open hyperlink {uri}");
+    }
+    open_external(uri);
 }
 
 /// Items in the pane context menu, in order.
@@ -760,11 +949,11 @@ impl TerminalApp {
 
     fn build(cx: &mut Context<Self>, restore_session: bool) -> Self {
         let config_path = aspi_k_config::default_path();
-        let config = match aspi_k_config::load(&config_path) {
-            Ok(config) => config,
+        let (config, config_error) = match aspi_k_config::load(&config_path) {
+            Ok(config) => (config, None),
             Err(err) => {
                 eprintln!("aspi-k: config error, using defaults: {err}");
-                Config::default()
+                (Config::default(), Some(format!("Config error: {err}")))
             }
         };
         let palette = aspi_k_config::resolve_theme(&config).unwrap_or_else(|err| {
@@ -819,6 +1008,10 @@ impl TerminalApp {
             zoom: 1.0,
             menu: None,
             settings_open: false,
+            settings_page: SettingsPage::General,
+            config_error,
+            form: None,
+            key_capture: None,
             commands: None,
             last_session: None,
             keys,
@@ -894,6 +1087,29 @@ impl TerminalApp {
                             changed |= pane.sync_grid(&palette);
                         }
                     }
+                    let clipboard_read = app.config.clipboard_read;
+                    for tab in &mut app.tabs {
+                        for pane in tab.panes.values_mut() {
+                            for text in pane.term.take_clipboard_stores() {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            }
+                            if pane.term.clipboard_loads_pending() {
+                                let clipboard = if clipboard_read {
+                                    Some(
+                                        cx.read_from_clipboard()
+                                            .and_then(|item| item.text())
+                                            .unwrap_or_default(),
+                                    )
+                                } else {
+                                    None
+                                };
+                                let replies = pane.term.take_clipboard_loads(clipboard.as_deref());
+                                for reply in replies {
+                                    pane.write(reply.as_bytes());
+                                }
+                            }
+                        }
+                    }
                     let active = app.active;
                     if let Some(tab) = app.tabs.get_mut(active) {
                         let focused = tab.focused;
@@ -954,11 +1170,12 @@ impl TerminalApp {
                 };
                 self.palette = palette;
                 self.config = config;
+                self.config_error = None;
                 self.keys = aspi_k_config::resolve_keys(&self.config);
                 let palette = self.palette;
                 for tab in &mut self.tabs {
                     for pane in tab.panes.values_mut() {
-                        pane.refresh(&palette);
+                        pane.refresh_full(&palette);
                     }
                 }
                 if stats_enabled() {
@@ -969,7 +1186,9 @@ impl TerminalApp {
             }
             Err(err) => {
                 eprintln!("aspi-k: config error, keeping previous settings: {err}");
-                false
+                self.config_error = Some(format!("Config reload failed: {err}"));
+                cx.notify();
+                true
             }
         }
     }
@@ -1140,6 +1359,7 @@ impl TerminalApp {
         let snapshot = pane.snapshot.clone();
         let layout = pane.layout.clone();
         let cache = pane.cache.clone();
+        let rows_cache = pane.rows.clone();
         let cursor_on = pane.cursor_on;
         let highlights = self
             .search
@@ -1290,6 +1510,7 @@ impl TerminalApp {
                 TerminalView::new(snapshot, self.palette)
                     .on_layout(layout)
                     .with_cache(cache)
+                    .with_row_cache(rows_cache)
                     .show_cursor(cursor_on)
                     .font_family(self.config.font.family.clone())
                     .font_fallbacks(self.config.font.fallbacks.clone())
@@ -1480,13 +1701,19 @@ impl TerminalApp {
 
     /// Rebuild the palette and hand it to every pane (same path as hot reload).
     fn apply_live(&mut self, cx: &mut Context<Self>) {
-        if let Ok(palette) = aspi_k_config::resolve_theme(&self.config) {
-            let _old = std::mem::replace(&mut self.palette, palette);
-            let palette = self.palette;
-            for tab in &mut self.tabs {
-                for pane in tab.panes.values_mut() {
-                    pane.refresh(&palette);
+        match aspi_k_config::resolve_theme(&self.config) {
+            Ok(palette) => {
+                let _old = std::mem::replace(&mut self.palette, palette);
+                let palette = self.palette;
+                for tab in &mut self.tabs {
+                    for pane in tab.panes.values_mut() {
+                        pane.refresh_full(&palette);
+                    }
                 }
+            }
+            Err(err) => {
+                eprintln!("aspi-k: theme error: {err}");
+                self.config_error = Some(format!("Theme error: {err}"));
             }
         }
         cx.notify();
@@ -1496,8 +1723,14 @@ impl TerminalApp {
     /// mtime so hot reload does not fire for our own write.
     fn persist_config(&mut self) {
         match aspi_k_config::save(&self.config_path, &self.config) {
-            Ok(()) => self.config_mtime = aspi_k_config::modified(&self.config_path),
-            Err(err) => eprintln!("aspi-k: could not save settings: {err}"),
+            Ok(()) => {
+                self.config_mtime = aspi_k_config::modified(&self.config_path);
+                self.config_error = None;
+            }
+            Err(err) => {
+                eprintln!("aspi-k: could not save settings: {err}");
+                self.config_error = Some(format!("Could not save config: {err}"));
+            }
         }
     }
 
@@ -1598,17 +1831,20 @@ impl TerminalApp {
     fn save_profile_named(&mut self, name: &str, cx: &mut Context<Self>) {
         let pane = self.active_tab().focused();
         let shell = pane.shell.clone();
-        let cwd = pane.current_cwd();
+        let ssh = pane.ssh_target.clone();
+        let is_ssh = ssh.is_some();
         let profile = aspi_k_config::Profile {
-            shell: Some(shell.clone()),
+            shell: if is_ssh { None } else { Some(shell.clone()) },
+            ssh,
             args: Vec::new(),
-            cwd,
+            cwd: if is_ssh { None } else { pane.current_cwd() },
             env: std::collections::BTreeMap::new(),
         };
+        let summary = profile_command_preview(&profile);
         self.config.profiles.insert(name.to_string(), profile);
         self.persist_config();
         if stats_enabled() {
-            eprintln!("aspi-k profile: saved {name:?} ({shell})");
+            eprintln!("aspi-k profile: saved {name:?} ({summary})");
         }
         cx.notify();
     }
@@ -1702,6 +1938,12 @@ impl TerminalApp {
         }
     }
 
+    fn toggle_clipboard_read(&mut self, cx: &mut Context<Self>) {
+        self.config.clipboard_read = !self.config.clipboard_read;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn step_profile(&mut self, delta: isize, cx: &mut Context<Self>) {
         let names = aspi_k_config::profile_names(&self.config);
         let count = names.len() as isize + 1;
@@ -1764,52 +2006,368 @@ impl TerminalApp {
             )
     }
 
-    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.config.theme.name.clone();
-        let font = self.config.font.size;
-        let profiles = aspi_k_config::profile_names(&self.config).join(", ");
-        let path = self.config_path.display().to_string();
+    /// Open the modal multi-field editor.
+    fn open_settings_form(&mut self, form: ConfigForm, cx: &mut Context<Self>) {
+        self.form = Some(form);
+        cx.notify();
+    }
 
-        let row = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_4()
-                .px_3()
-                .py_1()
-                .child(SharedString::from(label))
-                .child(
-                    div()
-                        .text_color(rgb(0x00c8_d3e0))
-                        .child(SharedString::from(value)),
-                )
+    fn open_profile_form(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let existing = name
+            .as_deref()
+            .and_then(|name| self.config.profiles.get(name).map(|p| (name, p)));
+        let (title, original, fields) = if let Some((name, profile)) = existing {
+            (
+                format!("Edit profile: {name}"),
+                Some(name.to_string()),
+                vec![
+                    FormField {
+                        label: "Name",
+                        value: name.to_string(),
+                    },
+                    FormField {
+                        label: "Shell",
+                        value: profile.shell.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "SSH target",
+                        value: profile.ssh.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Args",
+                        value: profile.args.join(" "),
+                    },
+                    FormField {
+                        label: "Working dir",
+                        value: profile.cwd.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Env",
+                        value: format_env(&profile.env),
+                    },
+                ],
+            )
+        } else {
+            let pane = self.active_tab().focused();
+            let is_ssh = pane.ssh_target.is_some();
+            (
+                "New profile".to_string(),
+                None,
+                vec![
+                    FormField {
+                        label: "Name",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Shell",
+                        value: if is_ssh {
+                            String::new()
+                        } else {
+                            pane.shell.clone()
+                        },
+                    },
+                    FormField {
+                        label: "SSH target",
+                        value: pane.ssh_target.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Args",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Working dir",
+                        value: if is_ssh {
+                            String::new()
+                        } else {
+                            pane.current_cwd().unwrap_or_default()
+                        },
+                    },
+                    FormField {
+                        label: "Env",
+                        value: String::new(),
+                    },
+                ],
+            )
         };
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Profile { original },
+                title,
+                fields,
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
 
+    fn open_font_form(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Font,
+                title: "Font".to_string(),
+                fields: vec![
+                    FormField {
+                        label: "Family",
+                        value: self.config.font.family.clone(),
+                    },
+                    FormField {
+                        label: "Fallbacks",
+                        value: self.config.font.fallbacks.join(", "),
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn open_theme_form(&mut self, cx: &mut Context<Self>) {
+        let o = &self.config.theme.overrides;
+        let ansi = o
+            .ansi
+            .as_ref()
+            .map(|colors| colors.join(", "))
+            .unwrap_or_default();
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Theme,
+                title: "Theme import & colour overrides".to_string(),
+                fields: vec![
+                    FormField {
+                        label: "Import path",
+                        value: self.config.theme.import.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Foreground",
+                        value: o.foreground.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Background",
+                        value: o.background.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Cursor",
+                        value: o.cursor.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Selection",
+                        value: o.selection.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "ANSI 0-15",
+                        value: ansi,
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn submit_form(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.form.take() else {
+            return;
+        };
+        let values: Vec<String> = form
+            .fields
+            .iter()
+            .map(|field| field.value.trim().to_string())
+            .collect();
+        let value = |index: usize| values.get(index).cloned().unwrap_or_default();
+        let result: Result<Option<Palette>, String> = (|| match &form.kind {
+            FormKind::Profile { original } => {
+                let name = value(0);
+                let ssh = value(2);
+                if name.is_empty() {
+                    Err("Profile name cannot be empty".to_string())
+                } else if ssh.chars().any(char::is_whitespace) {
+                    Err("SSH target cannot contain whitespace".to_string())
+                } else if original.as_deref() != Some(name.as_str())
+                    && self.config.profiles.contains_key(&name)
+                {
+                    Err(format!("A profile named {name:?} already exists"))
+                } else {
+                    let shell = value(1);
+                    let args: Vec<String> =
+                        value(3).split_whitespace().map(str::to_string).collect();
+                    let cwd = value(4);
+                    let env = parse_env_list(&value(5))?;
+                    if let Some(old) = original
+                        && old != &name
+                    {
+                        self.config.profiles.remove(old);
+                        if self.config.default_profile.as_deref() == Some(old.as_str()) {
+                            self.config.default_profile = Some(name.clone());
+                        }
+                    }
+                    self.config.profiles.insert(
+                        name,
+                        aspi_k_config::Profile {
+                            shell: if shell.is_empty() { None } else { Some(shell) },
+                            ssh: if ssh.is_empty() { None } else { Some(ssh) },
+                            args,
+                            cwd: if cwd.is_empty() { None } else { Some(cwd) },
+                            env,
+                        },
+                    );
+                    Ok(None)
+                }
+            }
+            FormKind::Font => {
+                let family = value(0);
+                if family.is_empty() {
+                    Err("Font family cannot be empty".to_string())
+                } else {
+                    let fallbacks: Vec<String> = value(1)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    self.config.font.family = family;
+                    self.config.font.fallbacks = fallbacks;
+                    Ok(None)
+                }
+            }
+            FormKind::Theme => {
+                let none_if_empty = |s: String| if s.is_empty() { None } else { Some(s) };
+                let mut candidate = self.config.clone();
+                candidate.theme.import = none_if_empty(value(0));
+                candidate.theme.overrides = aspi_k_config::ThemeOverrides {
+                    foreground: none_if_empty(value(1)),
+                    background: none_if_empty(value(2)),
+                    cursor: none_if_empty(value(3)),
+                    selection: none_if_empty(value(4)),
+                    ansi: parse_ansi_list(&value(5))?,
+                };
+                let palette = aspi_k_config::resolve_theme(&candidate)?;
+                self.config = candidate;
+                Ok(Some(palette))
+            }
+        })();
+        match result {
+            Ok(palette) => {
+                self.persist_config();
+                if let Some(palette) = palette {
+                    let _old = std::mem::replace(&mut self.palette, palette);
+                    let palette = self.palette;
+                    for tab in &mut self.tabs {
+                        for pane in tab.panes.values_mut() {
+                            pane.refresh_full(&palette);
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            Err(err) => {
+                let mut form = form;
+                form.error = Some(err);
+                self.form = Some(form);
+                cx.notify();
+            }
+        }
+    }
+
+    fn set_default_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.config.default_profile = Some(name.to_string());
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn delete_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.config.profiles.remove(name);
+        if self.config.default_profile.as_deref() == Some(name) {
+            self.config.default_profile = None;
+        }
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn unbind_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.config.keys.insert(action.to_string(), String::new());
+        self.persist_config();
+        self.keys = aspi_k_config::resolve_keys(&self.config);
+        cx.notify();
+    }
+
+    fn reset_binding(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.config.keys.remove(action);
+        self.persist_config();
+        self.keys = aspi_k_config::resolve_keys(&self.config);
+        cx.notify();
+    }
+
+    fn render_settings_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.config_path.display().to_string();
+        let open_path = path.clone();
         div()
-            .id("settings-panel")
-            .occlude()
-            .absolute()
-            .top(px(56.0))
-            .right(px(40.0))
             .flex()
             .flex_col()
             .gap_1()
-            .p_2()
-            .min_w(px(320.0))
-            .rounded(px(8.0))
-            .bg(rgb(0x001a_2432))
-            .border_1()
-            .border_color(rgb(0x0040_5068))
-            .font_family(FONT)
-            .text_sm()
-            .text_color(rgb(0x00e8_eff8))
+            .child(self.stepper_row(
+                "Scrollback",
+                "scrollback",
+                format!("{} lines", self.config.scrollback),
+                1000,
+                cx,
+                Self::step_scrollback,
+            ))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .px_3()
                     .py_1()
-                    .text_color(rgb(0x00a9_b9cf))
-                    .child("Settings"),
+                    .child("Clipboard read (OSC 52)")
+                    .child(
+                        div()
+                            .id("clipboard-read-toggle")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_clipboard_read(cx);
+                            }))
+                            .child(if self.config.clipboard_read {
+                                "Allowed"
+                            } else {
+                                "Blocked"
+                            }),
+                    ),
+            )
+            .child(
+                self.stepper_row(
+                    "Default profile",
+                    "profile",
+                    self.config
+                        .default_profile
+                        .clone()
+                        .unwrap_or_else(|| "(auto)".to_string()),
+                    1,
+                    cx,
+                    Self::step_profile,
+                ),
+            )
+            .child(
+                self.stepper_row(
+                    "Default layout",
+                    "layout",
+                    self.config
+                        .default_layout
+                        .clone()
+                        .unwrap_or_else(|| "(last session)".to_string()),
+                    1,
+                    cx,
+                    Self::step_layout,
+                ),
             )
             .child(
                 div()
@@ -1819,7 +2377,7 @@ impl TerminalApp {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .child("Theme")
+                    .child(div().child("Config"))
                     .child(
                         div()
                             .flex()
@@ -1827,33 +2385,245 @@ impl TerminalApp {
                             .gap_2()
                             .child(
                                 div()
-                                    .id("theme-prev")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px_1()
-                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.step_theme(-1, cx)),
-                                    )
-                                    .child("◀"),
+                                    .max_w(px(230.0))
+                                    .overflow_hidden()
+                                    .text_color(rgb(0x00a9_b9cf))
+                                    .child(SharedString::from(path)),
                             )
                             .child(
                                 div()
-                                    .text_color(rgb(0x00c8_d3e0))
-                                    .child(SharedString::from(theme)),
-                            )
-                            .child(
-                                div()
-                                    .id("theme-next")
+                                    .id("config-open")
                                     .cursor(CursorStyle::PointingHand)
-                                    .px_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.step_theme(1, cx)),
-                                    )
-                                    .child("▶"),
+                                    .on_click(cx.listener(move |_this, _e, _w, _cx| {
+                                        open_external(&open_path);
+                                    }))
+                                    .child("Open config"),
                             ),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("About")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(SharedString::from(format!(
+                                "aspi-k v{} · AGPL-3.0-or-later",
+                                env!("CARGO_PKG_VERSION")
+                            )))
+                            .child(
+                                div()
+                                    .id("about-source")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|_this, _e, _w, _cx| {
+                                        open_external("https://github.com/aspi-k/aspi-k");
+                                    }))
+                                    .child("Source"),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_settings_profiles(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let profiles: Vec<(String, aspi_k_config::Profile)> = self
+            .config
+            .profiles
+            .iter()
+            .map(|(name, profile)| (name.clone(), profile.clone()))
+            .collect();
+        let default_name = self.config.default_profile.clone();
+        let rows: Vec<_> = profiles
+            .iter()
+            .enumerate()
+            .map(|(index, (name, profile))| {
+                let is_default = default_name.as_deref() == Some(name.as_str());
+                let mut summary = profile_command_preview(profile);
+                if let Some(cwd) = &profile.cwd
+                    && !profile.is_ssh()
+                {
+                    summary.push_str(" · ");
+                    summary.push_str(cwd);
+                }
+                let edit_name = name.clone();
+                let default_for = name.clone();
+                let delete_name = name.clone();
+                div()
+                    .id(SharedString::from(format!("profile-row-{index}")))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(SharedString::from(format!(
+                                        "{name}{}",
+                                        if is_default { " (default)" } else { "" }
+                                    )))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(0x0093_a4bb))
+                                            .child(SharedString::from(summary)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("profile-edit-{index}")))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                this.open_profile_form(Some(edit_name.clone()), cx);
+                                            }))
+                                            .child("Edit"),
+                                    )
+                                    .when(!is_default, |row| {
+                                        row.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "profile-default-{index}"
+                                                )))
+                                                .cursor(CursorStyle::PointingHand)
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                    this.set_default_profile(&default_for, cx);
+                                                }))
+                                                .child("Default"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "profile-delete-{index}"
+                                            )))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .hover(|s| s.bg(rgb(0x004a_1f24)))
+                                            .on_click(cx.listener(move |this, _e, _w, cx| {
+                                                this.delete_profile(&delete_name, cx);
+                                            }))
+                                            .child("Delete"),
+                                    ),
+                            ),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(profiles.is_empty(), |list| {
+                list.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_color(rgb(0x0093_a4bb))
+                        .child("No profiles yet — the default shell is used."),
+                )
+            })
+            .children(rows)
+            .child(
+                div()
+                    .id("profile-new")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .mt_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.open_profile_form(None, cx);
+                    }))
+                    .child("New profile…"),
+            )
+            .child(
+                div()
+                    .id("save-profile")
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.settings_open = false;
+                        this.profile_prompt = Some(String::new());
+                        cx.notify();
+                    }))
+                    .child("Save current shell as profile…"),
+            )
+    }
+
+    fn render_settings_appearance(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let font = self.config.font.size;
+        let family = self.config.font.family.clone();
+        let fallbacks = self.config.font.fallbacks.join(", ");
+        let import = self
+            .config
+            .theme
+            .import
+            .clone()
+            .unwrap_or_else(|| "(none)".to_string());
+        let override_count = usize::from(self.config.theme.overrides.foreground.is_some())
+            + usize::from(self.config.theme.overrides.background.is_some())
+            + usize::from(self.config.theme.overrides.cursor.is_some())
+            + usize::from(self.config.theme.overrides.selection.is_some())
+            + usize::from(self.config.theme.overrides.ansi.is_some());
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(self.stepper_row(
+                "Theme",
+                "theme",
+                self.config.theme.name.clone(),
+                1,
+                cx,
+                Self::step_theme,
+            ))
             .child(
                 div()
                     .flex()
@@ -1897,59 +2667,268 @@ impl TerminalApp {
                             ),
                     ),
             )
-            .child(self.stepper_row(
-                "Scrollback",
-                "scrollback",
-                format!("{} lines", self.config.scrollback),
-                1000,
-                cx,
-                Self::step_scrollback,
-            ))
-            .child(
-                self.stepper_row(
-                    "Default profile",
-                    "profile",
-                    self.config
-                        .default_profile
-                        .clone()
-                        .unwrap_or_else(|| "(auto)".to_string()),
-                    1,
-                    cx,
-                    Self::step_profile,
-                ),
-            )
-            .child(
-                self.stepper_row(
-                    "Default layout",
-                    "layout",
-                    self.config
-                        .default_layout
-                        .clone()
-                        .unwrap_or_else(|| "(last session)".to_string()),
-                    1,
-                    cx,
-                    Self::step_layout,
-                ),
-            )
-            .child(row("Profiles", profiles))
-            .child(row("Config", path))
             .child(
                 div()
-                    .id("save-profile")
                     .flex()
-                    .justify_center()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .px_3()
                     .py_1()
+                    .child(
+                        div().flex().flex_col().gap_0p5().child("Font").child(
+                            div()
+                                .text_color(rgb(0x0093_a4bb))
+                                .child(SharedString::from(format!("{family} · {fallbacks}"))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("font-edit")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.open_font_form(cx)))
+                            .child("Edit…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Theme import & colours")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                format!("{import} · {override_count} override(s)"),
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("theme-edit")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.open_theme_form(cx)))
+                            .child("Edit…"),
+                    ),
+            )
+    }
+
+    fn render_settings_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let actions: Vec<String> = aspi_k_config::default_keys().into_keys().collect();
+        let resolved = self.keys.clone();
+        let overrides = self.config.keys.clone();
+        let rows: Vec<_> = actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                let chord = resolved
+                    .get(action)
+                    .cloned()
+                    .unwrap_or_else(|| "(unbound)".to_string());
+                let bound = resolved.contains_key(action);
+                let overridden = overrides.contains_key(action);
+                let rebind_action = action.clone();
+                let unbind_action = action.clone();
+                let reset_action = action.clone();
+                div()
+                    .id(SharedString::from(format!("key-row-{index}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w(px(120.0))
+                                    .child(SharedString::from(action.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x00a9_b9cf))
+                                    .child(SharedString::from(chord)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("key-rebind-{index}")))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_1()
+                                    .rounded(px(3.0))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                                        this.key_capture = Some(rebind_action.clone());
+                                        cx.notify();
+                                    }))
+                                    .child("Rebind"),
+                            )
+                            .when(bound, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("key-unbind-{index}")))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                                            this.unbind_action(&unbind_action, cx);
+                                        }))
+                                        .child("Unbind"),
+                                )
+                            })
+                            .when(overridden, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!("key-reset-{index}")))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(move |this, _e, _w, cx| {
+                                            this.reset_binding(&reset_action, cx);
+                                        }))
+                                        .child("Reset"),
+                                )
+                            }),
+                    )
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Click Rebind, then press the new shortcut. Esc cancels."),
+            )
+            .children(rows)
+    }
+
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current_page = self.settings_page;
+        let tabs: Vec<_> = [
+            (SettingsPage::General, "General"),
+            (SettingsPage::Profiles, "Profiles"),
+            (SettingsPage::Appearance, "Appearance"),
+            (SettingsPage::Keys, "Keys"),
+        ]
+        .into_iter()
+        .map(|(page, label)| {
+            div()
+                .id(SharedString::from(format!("settings-tab-{label}")))
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .cursor(CursorStyle::PointingHand)
+                .bg(rgb(if current_page == page {
+                    0x0031_3d4f
+                } else {
+                    TAB_IDLE
+                }))
+                .text_color(rgb(if current_page == page {
+                    0x00ff_ffff
+                } else {
+                    DIM
+                }))
+                .hover(|s| s.bg(rgb(0x0026_3345)))
+                .on_click(cx.listener(move |this, _e, _w, cx| {
+                    this.settings_page = page;
+                    cx.notify();
+                }))
+                .child(label)
+        })
+        .collect();
+        let content: gpui::AnyElement = match current_page {
+            SettingsPage::General => self.render_settings_general(cx).into_any_element(),
+            SettingsPage::Profiles => self.render_settings_profiles(cx).into_any_element(),
+            SettingsPage::Appearance => self.render_settings_appearance(cx).into_any_element(),
+            SettingsPage::Keys => self.render_settings_keys(cx).into_any_element(),
+        };
+        let mut panel =
+            div()
+                .id("settings-panel")
+                .occlude()
+                .absolute()
+                .top(px(56.0))
+                .right(px(40.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .w(px(470.0))
+                .max_h(px(520.0))
+                .rounded(px(8.0))
+                .bg(rgb(0x001a_2432))
+                .border_1()
+                .border_color(rgb(0x0040_5068))
+                .font_family(FONT)
+                .text_sm()
+                .text_color(rgb(0x00e8_eff8))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .child(div().text_color(rgb(0x00a9_b9cf)).child("Settings"))
+                        .child(div().text_color(rgb(0x0078_879c)).child(SharedString::from(
+                            format!("aspi-k v{}", env!("CARGO_PKG_VERSION")),
+                        ))),
+                )
+                .child(div().flex().items_center().gap_1().px_2().children(tabs));
+        if let Some(err) = &self.config_error {
+            panel = panel.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
                     .rounded(px(4.0))
-                    .bg(rgb(TAB_IDLE))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                    .on_click(cx.listener(|this, _e, _w, cx| {
-                        this.settings_open = false;
-                        this.profile_prompt = Some(String::new());
-                        cx.notify();
-                    }))
-                    .child("Save current shell as profile…"),
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        }
+        panel
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .id("settings-content")
+                    .max_h(px(400.0))
+                    .overflow_y_scroll()
+                    .child(content),
             )
             .child(
                 div()
@@ -1971,15 +2950,179 @@ impl TerminalApp {
             )
     }
 
+    fn render_form(&self, form: &ConfigForm, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<_> = form
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                let active = form.active == index;
+                div()
+                    .id(SharedString::from(format!("form-field-{index}")))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(if active { 0x0031_3d4f } else { TAB_IDLE }))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_click(cx.listener(move |this, _e, _w, cx| {
+                        if let Some(form) = &mut this.form {
+                            form.active = index;
+                            form.error = None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .flex_none()
+                            .text_color(rgb(0x00a9_b9cf))
+                            .child(field.label),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .text_color(rgb(0x00e8_eff8))
+                            .child(SharedString::from(format!(
+                                "{}{}",
+                                field.value,
+                                if active { "▏" } else { "" }
+                            ))),
+                    )
+            })
+            .collect();
+        let help = match form.kind {
+            FormKind::Theme => {
+                "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16"
+            }
+            FormKind::Profile { .. } => {
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Env: KEY=VALUE, KEY2=VALUE2 · SSH target overrides shell"
+            }
+            FormKind::Font => {
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
+            }
+        };
+        let mut body = div()
+            .id("config-form")
+            .occlude()
+            .absolute()
+            .top(px(90.0))
+            .left(px(170.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .w(px(560.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child(SharedString::from(form.title.clone())),
+            )
+            .children(rows);
+        if let Some(err) = &form.error {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        }
+        body.child(div().px_3().py_1().text_color(rgb(0x0093_a4bb)).child(help))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("form-cancel")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.form = None;
+                                cx.notify();
+                            }))
+                            .child("Cancel"),
+                    )
+                    .child(
+                        div()
+                            .id("form-save")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(0x0031_3d4f))
+                            .hover(|s| s.bg(rgb(0x0026_3345)))
+                            .on_click(cx.listener(|this, _e, _w, cx| this.submit_form(cx)))
+                            .child("Save"),
+                    ),
+            )
+    }
+
+    fn render_key_capture(&self, action: &str) -> impl IntoElement {
+        div()
+            .id("key-capture")
+            .occlude()
+            .absolute()
+            .top(px(170.0))
+            .left(px(250.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .w(px(400.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(SharedString::from(format!("Rebind: {action}")))
+            .child(
+                div()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Press the new shortcut now (e.g. Ctrl+Shift+T)"),
+            )
+            .child(div().text_color(rgb(0x0093_a4bb)).child("Esc cancels"))
+    }
+
     fn render_picker(&mut self, selected: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let names = aspi_k_config::profile_names(&self.config);
         let rows: Vec<_> = names
             .iter()
             .enumerate()
             .map(|(index, name)| {
-                let shell = aspi_k_config::profile_named(&self.config, Some(name))
-                    .shell
-                    .unwrap_or_else(|| "default".to_string());
+                let profile = aspi_k_config::profile_named(&self.config, Some(name));
+                let shell = if profile.is_ssh() {
+                    profile_command_preview(&profile)
+                } else {
+                    profile.shell.unwrap_or_else(|| "default".to_string())
+                };
                 div()
                     .id(SharedString::from(format!("picker-{index}")))
                     .flex()
@@ -2370,6 +3513,128 @@ impl TerminalApp {
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
 
+        // Waiting for a shortcut to bind: the next non-modifier key wins.
+        if let Some(action) = self.key_capture.clone() {
+            let key = event.keystroke.key.as_str();
+            if key == "escape" {
+                self.key_capture = None;
+                cx.notify();
+                return;
+            }
+            if matches!(
+                key,
+                "" | "shift"
+                    | "control"
+                    | "alt"
+                    | "platform"
+                    | "cmd"
+                    | "super"
+                    | "meta"
+                    | "capslock"
+                    | "function"
+            ) {
+                return;
+            }
+            let mut chord = String::new();
+            if modifiers.control {
+                chord.push_str("ctrl-");
+            }
+            if modifiers.alt {
+                chord.push_str("alt-");
+            }
+            if modifiers.shift {
+                chord.push_str("shift-");
+            }
+            if modifiers.platform {
+                chord.push_str("platform-");
+            }
+            chord.push_str(&key.to_ascii_lowercase());
+            self.config.keys.insert(action.clone(), chord.clone());
+            self.persist_config();
+            self.keys = aspi_k_config::resolve_keys(&self.config);
+            self.key_capture = None;
+            if stats_enabled() {
+                eprintln!("aspi-k keys: bound {action:?} -> {chord:?}");
+            }
+            cx.notify();
+            return;
+        }
+
+        // The config form modal owns the keyboard while open.
+        if self.form.is_some() {
+            let key = event.keystroke.key.as_str();
+            match key {
+                "escape" => {
+                    self.form = None;
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.submit_form(cx);
+                    return;
+                }
+                "tab" | "down" => {
+                    if let Some(form) = &mut self.form {
+                        let count = form.fields.len().max(1);
+                        form.active = (form.active + 1) % count;
+                        form.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    if let Some(form) = &mut self.form {
+                        let count = form.fields.len().max(1);
+                        form.active = (form.active + count - 1) % count;
+                        form.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if let Some(form) = &mut self.form
+                        && let Some(field) = form.fields.get_mut(form.active)
+                    {
+                        field.value.pop();
+                        form.error = None;
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+            if !modifiers.control && !modifiers.alt {
+                let typed = event
+                    .keystroke
+                    .key_char
+                    .as_ref()
+                    .and_then(|text| {
+                        let mut chars = text.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if !c.is_control() => Some(c),
+                            _ => None,
+                        }
+                    })
+                    .or_else(|| {
+                        let mut chars = key.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) if !c.is_control() => Some(c),
+                            _ => None,
+                        }
+                    });
+                if let Some(ch) = typed {
+                    if let Some(form) = &mut self.form
+                        && let Some(field) = form.fields.get_mut(form.active)
+                    {
+                        field.value.push(ch);
+                        form.error = None;
+                    }
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
         // The profile-name prompt owns the keyboard while open.
         if self.profile_prompt.is_some() {
             match event.keystroke.key.as_str() {
@@ -2641,7 +3906,9 @@ impl TerminalApp {
         // Printable text is sent here, from the key event: going through the IME
         // handler instead makes every character arrive one keystroke late, because
         // the commit only lands when the *next* key updates the composition.
-        let Some(bytes) = Self::encode_key(&event.keystroke) else {
+        let flags = self.active().term.kitty_keyboard_flags();
+        let event_type = if event.is_held { 2 } else { 1 };
+        let Some(bytes) = Self::encode_key_with_mode(&event.keystroke, flags, event_type) else {
             return;
         };
         self.typed += 1;
@@ -2654,8 +3921,15 @@ impl TerminalApp {
     /// M1 needs "I can type into it", and the full keymap with configurable
     /// bindings and the kitty protocol is M3 work. Anything unmapped is dropped
     /// rather than guessed at.
+    /// Legacy (non-kitty) key encoding. Kept for tests and as the fallback when the
+    /// active terminal has not enabled the kitty keyboard protocol.
+    #[cfg(test)]
     #[must_use]
     pub fn encode_key(keystroke: &gpui::Keystroke) -> Option<Vec<u8>> {
+        Self::encode_key_legacy(keystroke)
+    }
+
+    fn encode_key_legacy(keystroke: &gpui::Keystroke) -> Option<Vec<u8>> {
         let ctrl = keystroke.modifiers.control;
         let alt = keystroke.modifiers.alt;
 
@@ -2720,6 +3994,167 @@ impl TerminalApp {
             }
         };
         Some(seq.into_bytes())
+    }
+
+    /// Kitty functional key codepoints from the protocol's private-use table.
+    fn kitty_functional_key(key: &str) -> Option<u32> {
+        match key {
+            "escape" => Some(27),
+            "enter" => Some(13),
+            "tab" => Some(9),
+            "backspace" => Some(127),
+            "insert" => Some(57348),
+            "delete" => Some(57349),
+            "left" => Some(57350),
+            "right" => Some(57351),
+            "up" => Some(57352),
+            "down" => Some(57353),
+            "pageup" => Some(57354),
+            "pagedown" => Some(57355),
+            "home" => Some(57356),
+            "end" => Some(57357),
+            _ if key.starts_with('f') => key[1..]
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=35).contains(n))
+                .map(|n| 57363 + n),
+            _ => None,
+        }
+    }
+
+    /// Translate a keystroke using the kitty keyboard protocol flags active on
+    /// the terminal. `event_type` is 1 = press, 2 = repeat, 3 = release.
+    fn encode_key_with_mode(
+        keystroke: &gpui::Keystroke,
+        flags: u8,
+        event_type: u8,
+    ) -> Option<Vec<u8>> {
+        if flags == 0 {
+            return Self::encode_key_legacy(keystroke);
+        }
+        let ctrl = keystroke.modifiers.control;
+        let alt = keystroke.modifiers.alt;
+        let shift = keystroke.modifiers.shift;
+        let platform = keystroke.modifiers.platform;
+        let key = keystroke.key.as_str();
+        let functional = Self::kitty_functional_key(key);
+        let use_csi = flags & 8 != 0
+            || flags & 2 != 0
+            || flags & 4 != 0
+            || functional.is_some()
+            || ctrl
+            || alt
+            || platform;
+        if !use_csi {
+            return Self::encode_key_legacy(keystroke);
+        }
+        let mut mods = 0_u8;
+        if shift {
+            mods |= 1;
+        }
+        if alt {
+            mods |= 2;
+        }
+        if ctrl {
+            mods |= 4;
+        }
+        if platform {
+            mods |= 8;
+        }
+        let key_char = keystroke.key_char.as_deref().and_then(|text| {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Some(c),
+                _ => None,
+            }
+        });
+        let (base, shifted, text) = if let Some(code) = functional {
+            (code, None, None)
+        } else if key == "space" {
+            (32_u32, None, Some(32_u32))
+        } else {
+            let key_chars: Vec<char> = key.chars().collect();
+            let base_ch = if key_chars.len() == 1 {
+                key_chars[0]
+            } else if let Some(ch) = key_char {
+                ch
+            } else {
+                return Self::encode_key_legacy(keystroke);
+            };
+            let base_cp = base_ch as u32;
+            let mut shifted_cp = None;
+            let mut text_cp = None;
+            if shift {
+                if let Some(ch) = key_char {
+                    if ch != base_ch {
+                        shifted_cp = Some(ch as u32);
+                        text_cp = Some(ch as u32);
+                    }
+                } else if base_ch.is_ascii_alphabetic() {
+                    let upper = base_ch.to_ascii_uppercase();
+                    shifted_cp = Some(upper as u32);
+                    text_cp = Some(upper as u32);
+                }
+            }
+            if !shift && let Some(ch) = key_char {
+                text_cp = Some(ch as u32);
+            }
+            let text_cp = if ctrl || alt {
+                None
+            } else {
+                text_cp.or(Some(base_cp))
+            };
+            (base_cp, shifted_cp, text_cp)
+        };
+        let mut first = base.to_string();
+        if flags & 4 != 0
+            && let Some(shifted) = shifted
+        {
+            first.push(':');
+            first.push_str(&shifted.to_string());
+        }
+        let mut out = format!("\x1b[{first}");
+        let associated = text.filter(|_| event_type != 3);
+        let need_mods = mods != 0 || flags & 2 != 0 || (flags & 16 != 0 && associated.is_some());
+        if need_mods {
+            out.push(';');
+            let mod_field = mods + 1;
+            if flags & 2 != 0 {
+                out.push_str(&format!("{mod_field}:{event_type}"));
+            } else {
+                out.push_str(&mod_field.to_string());
+            }
+            if flags & 16 != 0
+                && let Some(code) = associated
+            {
+                out.push(';');
+                out.push_str(&code.to_string());
+            }
+        }
+        out.push('u');
+        Some(out.into_bytes())
+    }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
+        if self.form.is_some()
+            || self.key_capture.is_some()
+            || self.profile_prompt.is_some()
+            || self.layout_prompt.is_some()
+            || self.commands.is_some()
+            || self.picker.is_some()
+            || self.menu.is_some()
+            || self.settings_open
+        {
+            return;
+        }
+        let flags = self.active().term.kitty_keyboard_flags();
+        if flags & 2 == 0 {
+            return;
+        }
+        if let Some(bytes) = Self::encode_key_with_mode(&event.keystroke, flags, 3) {
+            self.active_mut().write(&bytes);
+            cx.notify();
+        }
     }
 
     fn render_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2955,6 +4390,9 @@ impl Render for TerminalApp {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                         this.on_key(event, cx);
                     }))
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _window, cx| {
+                        this.on_key_up(event, cx);
+                    }))
                     .child(
                         // Tab strip + window controls. This row is also the drag handle.
                         div()
@@ -3064,6 +4502,12 @@ impl Render for TerminalApp {
             })
             .when(self.settings_open, |shell| {
                 shell.child(self.render_settings(cx))
+            })
+            .when_some(self.form.clone(), |shell, form| {
+                shell.child(self.render_form(&form, cx))
+            })
+            .when_some(self.key_capture.clone(), |shell, action| {
+                shell.child(self.render_key_capture(&action))
             })
             .when_some(self.menu, |shell, (pane, selected, x, y)| {
                 let rows: Vec<_> = MENU_ITEMS
@@ -3242,7 +4686,41 @@ fn zone(
         })
 }
 
+fn print_help() {
+    println!(
+        "aspi-k {} — a GPU-accelerated terminal emulator in Rust + GPUI\n\
+         \n\
+         Usage: aspi-k [OPTIONS]\n\
+         \n\
+         Options:\n\
+         \x20 -h, --help      Show this help\n\
+         \x20 -V, --version   Print the version\n\
+         \n\
+         Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
+         Diagnostics: ASPI_STATS=1, ASPI_FONTS=1, ASPI_DUMP=1, ASPI_RESIZE_TEST=1",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn main() {
+    // Handle CLI flags before touching the GPU/window system.
+    if let Some(arg) = std::env::args().nth(1) {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return;
+            }
+            "-V" | "--version" => {
+                println!("aspi-k {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            other => {
+                eprintln!("aspi-k: unknown argument {other:?}\n");
+                print_help();
+                std::process::exit(2);
+            }
+        }
+    }
     application().run(|cx: &mut App| {
         // `ASPI_FONTS=1` dumps what GPUI can actually see.
         if std::env::var_os("ASPI_FONTS").is_some() {
@@ -3499,6 +4977,127 @@ mod keymap_tests {
             key: key.to_string(),
             key_char: None,
         }
+    }
+
+    fn ks_with_char(
+        control: bool,
+        alt: bool,
+        shift: bool,
+        key: &str,
+        ch: Option<&str>,
+    ) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                alt,
+                shift,
+                platform: false,
+                function: false,
+            },
+            key: key.to_string(),
+            key_char: ch.map(str::to_string),
+        }
+    }
+
+    fn kitty(spec: &'static str, flags: u8, event: u8) -> Option<Vec<u8>> {
+        let ks = gpui::Keystroke::parse(spec).expect("valid keystroke");
+        TerminalApp::encode_key_with_mode(&ks, flags, event)
+    }
+
+    #[test]
+    fn kitty_disambiguates_special_and_modified_keys() {
+        // Flag 1: special keys become CSI u, plain text stays legacy.
+        assert_eq!(
+            kitty("enter", 1, 1).as_deref(),
+            Some(b"\x1b[13u".as_slice())
+        );
+        assert_eq!(kitty("a", 1, 1).as_deref(), Some(b"a".as_slice()));
+        assert_eq!(
+            kitty("alt-b", 1, 1).as_deref(),
+            Some(b"\x1b[98;3u".as_slice())
+        );
+        assert_eq!(
+            kitty("ctrl-c", 1, 1).as_deref(),
+            Some(b"\x1b[99;5u".as_slice())
+        );
+    }
+
+    #[test]
+    fn kitty_reports_event_types_and_all_keys() {
+        assert_eq!(kitty("a", 8, 1).as_deref(), Some(b"\x1b[97u".as_slice()));
+        let ks = ks_with_char(false, false, false, "a", Some("a"));
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 3, 1).as_deref(),
+            Some(b"\x1b[97;1:1u".as_slice())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 3, 3).as_deref(),
+            Some(b"\x1b[97;1:3u".as_slice())
+        );
+    }
+
+    #[test]
+    fn kitty_reports_alternate_keys_and_associated_text() {
+        let ks = ks_with_char(false, false, true, "a", Some("A"));
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 8 | 4, 1).as_deref(),
+            Some(b"\x1b[97:65;2u".as_slice())
+        );
+        let ks = ks_with_char(false, false, false, "a", Some("a"));
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
+            Some(b"\x1b[97;1;97u".as_slice())
+        );
+    }
+
+    #[test]
+    fn ssh_target_parsing_splits_port_and_keeps_ipv6() {
+        assert_eq!(
+            parse_ssh_target("user@host"),
+            ("user@host".to_string(), None)
+        );
+        assert_eq!(
+            parse_ssh_target("user@host:2222"),
+            ("user@host".to_string(), Some("2222".to_string()))
+        );
+        assert_eq!(
+            parse_ssh_target("example.com:22"),
+            ("example.com".to_string(), Some("22".to_string()))
+        );
+        assert_eq!(
+            parse_ssh_target("[::1]:2200"),
+            ("[::1]".to_string(), Some("2200".to_string()))
+        );
+        assert_eq!(parse_ssh_target("[::1]"), ("[::1]".to_string(), None));
+        // Non-numeric suffix is part of the destination, not a port.
+        assert_eq!(
+            parse_ssh_target("user@host:ssh"),
+            ("user@host:ssh".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn env_list_parses_pairs_and_rejects_garbage() {
+        let env = parse_env_list(" EDITOR=nvim, FOO=bar , ").unwrap();
+        assert_eq!(env.get("EDITOR").map(String::as_str), Some("nvim"));
+        assert_eq!(env.get("FOO").map(String::as_str), Some("bar"));
+        assert!(parse_env_list("").unwrap().is_empty());
+        assert!(parse_env_list("NOPE").is_err());
+        assert!(parse_env_list("=value").is_err());
+    }
+
+    #[test]
+    fn ansi_list_requires_sixteen_colours() {
+        assert!(parse_ansi_list("").unwrap().is_none());
+        let sixteen = (0..16)
+            .map(|i| format!("#{i:02x}0000"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(
+            parse_ansi_list(&sixteen).unwrap().map(|v| v.len()),
+            Some(16)
+        );
+        assert!(parse_ansi_list("#000000, #ffffff").is_err());
     }
 
     #[test]

@@ -39,6 +39,9 @@ pub struct Config {
     /// Name of a saved layout to open at launch instead of the last session.
     /// `None` restores the last session. See `session::layouts_path`.
     pub default_layout: Option<String>,
+    /// Allow programs to read the system clipboard via OSC 52 (`52;c;?`).
+    /// Writes (OSC 52 store) are always allowed; reads are opt-in.
+    pub clipboard_read: bool,
 }
 
 impl Default for Config {
@@ -52,6 +55,7 @@ impl Default for Config {
             default_profile: None,
             keys: BTreeMap::new(),
             default_layout: None,
+            clipboard_read: false,
         }
     }
 }
@@ -64,7 +68,12 @@ impl Default for Config {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
+    /// Local shell to spawn. Ignored when `ssh` is set.
     pub shell: Option<String>,
+    /// SSH destination (`[user@]host[:port]`) launched through the system `ssh`.
+    /// When set, this profile is an SSH connection instead of a local shell.
+    pub ssh: Option<String>,
+    /// Local shell arguments, or extra `ssh` options when `ssh` is set.
     pub args: Vec<String>,
     /// Working directory. A leading `~` is expanded to `$HOME`.
     pub cwd: Option<String>,
@@ -73,6 +82,14 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// True when this profile launches a remote SSH session via system `ssh`.
+    #[must_use]
+    pub fn is_ssh(&self) -> bool {
+        self.ssh
+            .as_deref()
+            .is_some_and(|target| !target.trim().is_empty())
+    }
+
     /// Expand a leading `~` in `cwd` against `$HOME`.
     #[must_use]
     pub fn resolved_cwd(&self) -> Option<PathBuf> {
@@ -174,7 +191,7 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("zoom_reset", "ctrl-0"),
         ("prompt_up", "alt-shift-up"),
         ("prompt_down", "alt-shift-down"),
-        ("settings", ""),
+        ("settings", "ctrl-,"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -575,6 +592,7 @@ mod save_tests {
             "work".into(),
             Profile {
                 shell: Some("/bin/zsh".into()),
+                ssh: None,
                 args: vec!["-l".into()],
                 cwd: Some("/tmp".into()),
                 env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
@@ -595,6 +613,31 @@ mod key_tests {
     use super::*;
 
     #[test]
+    fn ssh_profiles_parse_and_default_to_none() {
+        let cfg = parse(
+            "[profiles.prod]\nssh = \"deploy@example.com:2222\"\nargs = [\"-o\", \"ServerAliveInterval=30\"]",
+        )
+        .unwrap();
+        let profile = cfg.profiles.get("prod").unwrap();
+        assert_eq!(profile.ssh.as_deref(), Some("deploy@example.com:2222"));
+        assert!(profile.is_ssh());
+        assert_eq!(profile.args, vec!["-o", "ServerAliveInterval=30"]);
+        assert!(!Profile::default().is_ssh());
+
+        // Old config without `ssh` still parses.
+        let old = parse("[profiles.local]\nshell = \"/bin/bash\"").unwrap();
+        assert!(old.profiles["local"].ssh.is_none());
+        assert!(!old.profiles["local"].is_ssh());
+    }
+
+    #[test]
+    fn clipboard_read_defaults_off_and_parses() {
+        assert!(!Config::default().clipboard_read);
+        let cfg = parse("clipboard_read = true").unwrap();
+        assert!(cfg.clipboard_read);
+    }
+
+    #[test]
     fn keys_default_override_and_unbind() {
         let mut config = Config::default();
         config.keys.insert("new_tab".into(), "alt-n".into());
@@ -603,6 +646,7 @@ mod key_tests {
         assert_eq!(keys.get("new_tab").map(String::as_str), Some("alt-n"));
         assert!(!keys.contains_key("copy"));
         assert_eq!(keys.get("search").map(String::as_str), Some("ctrl-shift-f"));
+        assert_eq!(keys.get("settings").map(String::as_str), Some("ctrl-,"));
     }
 }
 
