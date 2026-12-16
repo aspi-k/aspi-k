@@ -99,6 +99,9 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   open config file/folder, export/import configuration to/from a path, reset
   configuration to defaults (confirmed), layout overwrite confirmation, config
   error display; writes through to `config.toml`.
+- **Shell integration** — installable bash/zsh/fish scripts embedded in the
+  binary (Settings → General or palette "Install shell integration scripts")
+  emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress
@@ -204,6 +207,26 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`
 (visible font families), `ASPI_DUMP=1` (grid geometry), `ASPI_RESIZE_TEST=1`.
 
+## Shell integration
+
+Run palette **Install shell integration scripts** or Settings → General →
+**Install shell integration** to write scripts under
+`$XDG_CONFIG_HOME/aspi-k/shell/` (embedded copies also live in `shell/`):
+
+```bash
+# ~/.bashrc
+source ~/.config/aspi-k/shell/aspi-k.bash
+
+# ~/.zshrc
+source ~/.config/aspi-k/shell/aspi-k.zsh
+
+# ~/.config/fish/config.fish (after custom prompt definitions)
+source ~/.config/aspi-k/shell/aspi-k.fish
+```
+
+They emit OSC 7 cwd reports and OSC 133 prompt/command marks so command capture,
+prompt jumping, and exit badges work in each shell.
+
 ## Development
 
 ```bash
@@ -230,8 +253,9 @@ Release builds are produced by `cargo-dist` from a `v*` tag and published on
 packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets. Linux needs
 Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
 
-CLI flags: `aspi-k --version`, `aspi-k --help`. Version and source link are also
-shown in the settings panel (General → About).
+CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
+alternate `config.toml`; session, layouts and per-window files live beside it).
+Version and source link are also shown in the settings panel (General → About).
 
 ```bash
 # Linux x86_64 / macOS arm64 or x86_64 (once v0.1.0 is tagged)

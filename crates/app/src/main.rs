@@ -849,6 +849,7 @@ enum Command {
     OpenSessionFolder,
     CopySessionPath,
     CopyCurrentLine,
+    InstallShellIntegration,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -879,6 +880,7 @@ struct SearchState {
     current: usize,
     case_sensitive: bool,
     whole_word: bool,
+    regex: bool,
     history_pos: Option<usize>,
 }
 
@@ -2295,6 +2297,10 @@ impl TerminalApp {
         items.push(("Copy session path".to_string(), Command::CopySessionPath));
         items.push(("Copy current line".to_string(), Command::CopyCurrentLine));
         items.push((
+            "Install shell integration scripts".to_string(),
+            Command::InstallShellIntegration,
+        ));
+        items.push((
             "Reset configuration to defaults…".to_string(),
             Command::ResetConfig,
         ));
@@ -2491,6 +2497,7 @@ impl TerminalApp {
                 cx.notify();
             }
             Command::CopyCurrentLine => self.copy_current_line(cx),
+            Command::InstallShellIntegration => self.install_shell_integration(cx),
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -3165,6 +3172,41 @@ impl TerminalApp {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
         cx.notify();
+    }
+
+    fn install_shell_integration(&mut self, cx: &mut Context<Self>) {
+        let dir = self
+            .config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("shell");
+        let result = (|| -> Result<(), String> {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+            for (name, contents) in [
+                ("aspi-k.bash", include_str!("../../../shell/aspi-k.bash")),
+                ("aspi-k.zsh", include_str!("../../../shell/aspi-k.zsh")),
+                ("aspi-k.fish", include_str!("../../../shell/aspi-k.fish")),
+            ] {
+                std::fs::write(dir.join(name), contents)
+                    .map_err(|err| format!("could not write {name}: {err}"))?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.config_error = None;
+                if stats_enabled() {
+                    eprintln!("aspi-k: installed shell integration in {}", dir.display());
+                }
+                open_external(&dir.display().to_string());
+                cx.notify();
+            }
+            Err(err) => {
+                self.config_error = Some(format!("Shell integration: {err}"));
+                cx.notify();
+            }
+        }
     }
 
     fn remember_search(&mut self) {
@@ -3953,6 +3995,30 @@ impl TerminalApp {
                                 cx.notify();
                             }))
                             .child("Reset…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .id("install-shell-integration")
+                            .role(Role::Button)
+                            .aria_label("Install shell integration scripts")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.install_shell_integration(cx);
+                            }))
+                            .child("Install shell integration"),
                     ),
             )
             .child(
@@ -5373,14 +5439,19 @@ impl TerminalApp {
     /// Run the query against the active tab and jump to the first hit.
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette;
-        let (query, case_sensitive, whole_word) = match &self.search {
-            Some(state) => (state.query.clone(), state.case_sensitive, state.whole_word),
+        let (query, case_sensitive, whole_word, regex) = match &self.search {
+            Some(state) => (
+                state.query.clone(),
+                state.case_sensitive,
+                state.whole_word,
+                state.regex,
+            ),
             None => return,
         };
         let tab = self.active_mut();
         let matches = tab
             .term
-            .search_with_options(&query, case_sensitive, whole_word);
+            .search_with_regex_options(&query, case_sensitive, whole_word, regex);
         if let Some(first) = matches.first() {
             tab.term.scroll_to_line(first.line);
         }
@@ -5525,6 +5596,7 @@ impl TerminalApp {
                     current: 0,
                     case_sensitive: false,
                     whole_word: false,
+                    regex: false,
                     history_pos: None,
                 });
                 cx.notify();
@@ -6430,6 +6502,13 @@ impl TerminalApp {
             if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("w") {
                 if let Some(state) = &mut self.search {
                     state.whole_word = !state.whole_word;
+                }
+                self.run_search(cx);
+                return;
+            }
+            if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("r") {
+                if let Some(state) = &mut self.search {
+                    state.regex = !state.regex;
                 }
                 self.run_search(cx);
                 return;
@@ -7375,15 +7454,19 @@ impl Render for TerminalApp {
                         s.current,
                         s.case_sensitive,
                         s.whole_word,
+                        s.regex,
                     )
                 }),
-                |shell, (query, total, current, case_sensitive, whole_word)| {
+                |shell, (query, total, current, case_sensitive, whole_word, regex)| {
                     let mut mode = String::new();
                     if case_sensitive {
                         mode.push_str(" [Aa]");
                     }
                     if whole_word {
                         mode.push_str(" [W]");
+                    }
+                    if regex {
+                        mode.push_str(" [.*]");
                     }
                     let label = if query.is_empty() {
                         format!("Find{mode}: ")
@@ -7508,8 +7591,9 @@ fn print_help() {
          Usage: aspi-k [OPTIONS]\n\
          \n\
          Options:\n\
-         \x20 -h, --help      Show this help\n\
-         \x20 -V, --version   Print the version\n\
+         \x20 -h, --help           Show this help\n\
+         \x20 -V, --version        Print the version\n\
+         \x20 --config <PATH>      Use an alternate config.toml (session/layouts/windows live beside it)\n\
          \n\
          Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
          Diagnostics: ASPI_STATS=1, ASPI_FONTS=1, ASPI_DUMP=1, ASPI_RESIZE_TEST=1",
@@ -7519,7 +7603,8 @@ fn print_help() {
 
 fn main() {
     // Handle CLI flags before touching the GPU/window system.
-    if let Some(arg) = std::env::args().nth(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 print_help();
@@ -7528,6 +7613,25 @@ fn main() {
             "-V" | "--version" => {
                 println!("aspi-k {}", env!("CARGO_PKG_VERSION"));
                 return;
+            }
+            "--config" => {
+                let Some(path) = args.next() else {
+                    eprintln!("aspi-k: --config requires a path");
+                    std::process::exit(2);
+                };
+                aspi_k_config::set_config_path_override(std::path::PathBuf::from(expand_tilde(
+                    &path,
+                )));
+            }
+            other if other.starts_with("--config=") => {
+                let path = &other["--config=".len()..];
+                if path.is_empty() {
+                    eprintln!("aspi-k: --config requires a path");
+                    std::process::exit(2);
+                }
+                aspi_k_config::set_config_path_override(std::path::PathBuf::from(expand_tilde(
+                    path,
+                )));
             }
             other => {
                 eprintln!("aspi-k: unknown argument {other:?}\n");

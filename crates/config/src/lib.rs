@@ -338,9 +338,28 @@ pub fn resolve_keys(config: &Config) -> BTreeMap<String, String> {
     keys
 }
 
-/// Where the config file lives, honouring `XDG_CONFIG_HOME`.
+static CONFIG_PATH_OVERRIDE: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
+    std::sync::OnceLock::new();
+
+/// Override the config file path (used by `--config`). Session, layouts and
+/// per-window save files derive their directory from this path.
+pub fn set_config_path_override(path: PathBuf) {
+    let slot = CONFIG_PATH_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(path);
+    }
+}
+
+/// Where the config file lives, honouring `ASPI_CONFIG` override then
+/// `XDG_CONFIG_HOME`.
 #[must_use]
 pub fn default_path() -> PathBuf {
+    if let Some(slot) = CONFIG_PATH_OVERRIDE.get()
+        && let Ok(guard) = slot.lock()
+        && let Some(path) = guard.as_ref()
+    {
+        return path.clone();
+    }
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
         && !dir.is_empty()
     {

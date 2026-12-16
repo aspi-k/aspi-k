@@ -1435,6 +1435,64 @@ impl Terminal {
         case_sensitive: bool,
         whole_word: bool,
     ) -> Vec<SearchMatch> {
+        self.search_with_regex_options(query, case_sensitive, whole_word, false)
+    }
+
+    /// Search with optional regular-expression mode (Rust `regex` syntax).
+    /// Invalid regexes return no matches; zero-width matches are skipped.
+    #[must_use]
+    pub fn search_with_regex_options(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        regex_mode: bool,
+    ) -> Vec<SearchMatch> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        if regex_mode {
+            let pattern = if whole_word {
+                format!(r"\b(?:{query})\b")
+            } else {
+                query.to_string()
+            };
+            let Ok(re) = regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!case_sensitive)
+                .build()
+            else {
+                return Vec::new();
+            };
+            let grid = self.term.grid();
+            let history = grid.history_size() as i32;
+            let mut matches = Vec::new();
+            for line in -history..self.rows as i32 {
+                let row = &grid[Line(line)];
+                let text: String = (0..self.cols)
+                    .map(|col| {
+                        let cell = &row[Column(col)];
+                        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                            ' '
+                        } else {
+                            cell.c
+                        }
+                    })
+                    .collect();
+                let text = text.trim_end();
+                for found in re.find_iter(text) {
+                    if found.start() == found.end() {
+                        continue;
+                    }
+                    let col = text[..found.start()].chars().count();
+                    matches.push(SearchMatch {
+                        line,
+                        col,
+                        len: found.as_str().chars().count().max(1),
+                    });
+                }
+            }
+            return matches;
+        }
         let needle = if case_sensitive {
             query.to_string()
         } else {
@@ -2004,6 +2062,23 @@ mod tests {
         assert!(
             found.iter().any(|m| m.line >= 0),
             "screen match expected: {found:?}"
+        );
+    }
+
+    #[test]
+    fn regex_search_matches_patterns_and_rejects_invalid() {
+        let mut t = Terminal::new(30, 2, 10);
+        t.feed(b"foo123 bar456 FOO789\r\n");
+        let ci = t.search_with_regex_options(r"foo\d+", false, false, true);
+        assert_eq!(ci.len(), 2, "case-insensitive regex: {ci:?}");
+        let cs = t.search_with_regex_options(r"foo\d+", true, false, true);
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].col, 0);
+        let word = t.search_with_regex_options(r"foo\d+", false, true, true);
+        assert_eq!(word.len(), 2);
+        assert!(
+            t.search_with_regex_options("(", false, false, true)
+                .is_empty()
         );
     }
 

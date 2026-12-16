@@ -65,6 +65,15 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **CLI `--config <PATH>`**: config path override (with `~` expansion); session,
+  layouts and `windows/` files are stored next to the chosen config file.
+- **Shell integration scripts**: `shell/aspi-k.{bash,zsh,fish}` embedded in the
+  binary; palette/Settings action writes them to `<config-dir>/shell/` and opens
+  the folder. Scripts emit OSC 7 + OSC 133 A/B/C/D marks + exit codes.
+- **Regex search**: `Terminal::search_with_regex_options(..., regex_mode)` using
+  Rust regex syntax (case-insensitive/whole-word combine); Find box `Ctrl+R`
+  toggles regex with `[.*]` indicator; invalid regexes yield no matches; tests
+  added.
 - **Profile reordering**: `Config.profile_order: Vec<String>` controls picker/
   palette/settings order (normalized on load; unknown/duplicate names dropped,
   missing profiles appended sorted); Settings → Profiles rows gain ↑/↓ buttons;
