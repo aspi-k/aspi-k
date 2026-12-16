@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Search options**: `Terminal::search_with_options(query, case_sensitive,
+  whole_word)` with word-boundary checks (`alphanumeric`/`_`); Find overlay shows
+  `[Aa]` / `[W]` indicators and `Ctrl+W` toggles whole-word. Tests added.
 - **Search case toggle**: `Terminal::search_with_case(query, case_sensitive)`; Find
   overlay shows `[Aa]` when active and `Ctrl+I` toggles case sensitivity while
   typing (re-runs search); default remains case-insensitive.

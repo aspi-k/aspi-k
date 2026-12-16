@@ -1424,6 +1424,17 @@ impl Terminal {
     /// Search the buffer, optionally case-sensitively.
     #[must_use]
     pub fn search_with_case(&self, query: &str, case_sensitive: bool) -> Vec<SearchMatch> {
+        self.search_with_options(query, case_sensitive, false)
+    }
+
+    /// Search the buffer with case-sensitivity and whole-word options.
+    #[must_use]
+    pub fn search_with_options(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Vec<SearchMatch> {
         let needle = if case_sensitive {
             query.to_string()
         } else {
@@ -1432,6 +1443,7 @@ impl Terminal {
         if needle.is_empty() {
             return Vec::new();
         }
+        let is_word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
         let grid = self.term.grid();
         let history = grid.history_size() as i32;
         let mut matches = Vec::new();
@@ -1455,17 +1467,34 @@ impl Terminal {
                 text.to_lowercase()
             };
             let mut from = 0;
-            while let Some(pos) = haystack[from..].find(&needle) {
+            while from <= haystack.len() {
+                let Some(pos) = haystack[from..].find(&needle) else {
+                    break;
+                };
                 // Byte offsets in the normalized string are not cell offsets; count
                 // characters from the start of the line instead.
                 let byte_index = from + pos;
-                let col = haystack[..byte_index].chars().count();
-                matches.push(SearchMatch {
-                    line,
-                    col,
-                    len: needle.chars().count(),
-                });
-                from = byte_index + needle.len();
+                let end = byte_index + needle.len();
+                let boundary_ok = !whole_word
+                    || (!haystack[..byte_index]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_word_char)
+                        && !haystack[end..].chars().next().is_some_and(is_word_char));
+                if boundary_ok {
+                    let col = haystack[..byte_index].chars().count();
+                    matches.push(SearchMatch {
+                        line,
+                        col,
+                        len: needle.chars().count(),
+                    });
+                    from = end;
+                } else {
+                    from = haystack[byte_index..]
+                        .chars()
+                        .next()
+                        .map_or(haystack.len() + 1, |ch| byte_index + ch.len_utf8());
+                }
             }
         }
         matches
@@ -1976,6 +2005,18 @@ mod tests {
             found.iter().any(|m| m.line >= 0),
             "screen match expected: {found:?}"
         );
+    }
+
+    #[test]
+    fn search_whole_word_skips_substrings() {
+        let mut t = Terminal::new(30, 3, 10);
+        t.feed(b"cat scatter cat_cat cat\r\n");
+        let all = t.search_with_options("cat", false, false);
+        let words = t.search_with_options("cat", false, true);
+        assert_eq!(all.len(), 5);
+        assert_eq!(words.len(), 2, "standalone cats only: {words:?}");
+        assert_eq!(words[0].col, 0);
+        assert_eq!(words[1].col, 20);
     }
 
     #[test]

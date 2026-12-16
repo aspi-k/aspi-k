@@ -875,6 +875,7 @@ struct SearchState {
     matches: Vec<SearchMatch>,
     current: usize,
     case_sensitive: bool,
+    whole_word: bool,
 }
 
 /// A tab: a tree of panes, one of which has focus.
@@ -5222,12 +5223,14 @@ impl TerminalApp {
     /// Run the query against the active tab and jump to the first hit.
     fn run_search(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette;
-        let (query, case_sensitive) = match &self.search {
-            Some(state) => (state.query.clone(), state.case_sensitive),
+        let (query, case_sensitive, whole_word) = match &self.search {
+            Some(state) => (state.query.clone(), state.case_sensitive, state.whole_word),
             None => return,
         };
         let tab = self.active_mut();
-        let matches = tab.term.search_with_case(&query, case_sensitive);
+        let matches = tab
+            .term
+            .search_with_options(&query, case_sensitive, whole_word);
         if let Some(first) = matches.first() {
             tab.term.scroll_to_line(first.line);
         }
@@ -5370,6 +5373,7 @@ impl TerminalApp {
                     matches: Vec::new(),
                     current: 0,
                     case_sensitive: false,
+                    whole_word: false,
                 });
                 cx.notify();
             }
@@ -6267,6 +6271,13 @@ impl TerminalApp {
             if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("i") {
                 if let Some(state) = &mut self.search {
                     state.case_sensitive = !state.case_sensitive;
+                }
+                self.run_search(cx);
+                return;
+            }
+            if modifiers.control && event.keystroke.key.eq_ignore_ascii_case("w") {
+                if let Some(state) = &mut self.search {
+                    state.whole_word = !state.whole_word;
                 }
                 self.run_search(cx);
                 return;
@@ -7202,10 +7213,17 @@ impl Render for TerminalApp {
                         s.matches.len(),
                         s.current,
                         s.case_sensitive,
+                        s.whole_word,
                     )
                 }),
-                |shell, (query, total, current, case_sensitive)| {
-                    let mode = if case_sensitive { " [Aa]" } else { "" };
+                |shell, (query, total, current, case_sensitive, whole_word)| {
+                    let mut mode = String::new();
+                    if case_sensitive {
+                        mode.push_str(" [Aa]");
+                    }
+                    if whole_word {
+                        mode.push_str(" [W]");
+                    }
                     let label = if query.is_empty() {
                         format!("Find{mode}: ")
                     } else if total == 0 {
