@@ -36,9 +36,9 @@ use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Render, ResizeEdge, Role, SharedString, Toggled, UTF16Selection, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, canvas, div,
-    prelude::*, px, rgb, size,
+    MouseUpEvent, Render, ResizeEdge, Role, SharedString, Subscription, Toggled, UTF16Selection,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, canvas,
+    div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -1169,6 +1169,8 @@ struct TerminalApp {
     font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
     divider_drag: Option<DividerDrag>,
+    /// Window focus in/out subscriptions for DEC mode 1004 reporting.
+    focus_subs: Vec<Subscription>,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -1411,6 +1413,7 @@ impl TerminalApp {
             confirm: None,
             font_picker: None,
             divider_drag: None,
+            focus_subs: Vec::new(),
         };
 
         Self::spawn_poll_task(cx);
@@ -6535,6 +6538,14 @@ impl TerminalApp {
         Some(out.into_bytes())
     }
 
+    fn send_focus_report(&mut self, focused: bool, _cx: &mut Context<Self>) {
+        if !self.active().term.focus_reporting() {
+            return;
+        }
+        let seq: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+        self.active_mut().write(seq);
+    }
+
     fn on_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
         if self.form.is_some()
             || self.key_capture.is_some()
@@ -6766,6 +6777,19 @@ impl Render for TerminalApp {
             window.set_client_inset(shadow);
         } else {
             window.set_client_inset(px(0.0));
+        }
+        if self.focus_subs.is_empty() {
+            let weak = cx.entity().downgrade();
+            let weak_in = weak.clone();
+            let sub_in = window.on_focus_in(&self.focus, cx, move |_window, cx| {
+                let _ = weak_in.update(cx, |app, cx| app.send_focus_report(true, cx));
+            });
+            let weak_out = weak;
+            let sub_out = window.on_focus_out(&self.focus, cx, move |_event, _window, cx| {
+                let _ = weak_out.update(cx, |app, cx| app.send_focus_report(false, cx));
+            });
+            self.focus_subs.push(sub_in);
+            self.focus_subs.push(sub_out);
         }
         let window_bounds = window.window_bounds();
         let maximized_window = matches!(window_bounds, WindowBounds::Maximized(_));

@@ -1368,6 +1368,12 @@ impl Terminal {
         self.term.mode().contains(TermMode::SGR_MOUSE)
     }
 
+    /// DECSET 1004 (`CSI ?1004h`): report focus in/out events to the child.
+    #[must_use]
+    pub fn focus_reporting(&self) -> bool {
+        self.term.mode().contains(TermMode::FOCUS_IN_OUT)
+    }
+
     /// DECCKM (`CSI ?1h`): cursor keys should send SS3 (`ESC O A`) instead of
     /// CSI (`ESC [ A`).
     #[must_use]
@@ -2358,6 +2364,16 @@ mod reset_and_mode_tests {
             t.snapshot(&p).cell(0, 0).unwrap().style.fg,
             Rgb::new(1, 2, 3)
         );
+    }
+
+    #[test]
+    fn focus_reporting_follows_mode_1004() {
+        let mut t = Terminal::new(10, 2, 0);
+        assert!(!t.focus_reporting());
+        t.feed(b"\x1b[?1004h");
+        assert!(t.focus_reporting());
+        t.feed(b"\x1b[?1004l");
+        assert!(!t.focus_reporting());
     }
 
     #[test]

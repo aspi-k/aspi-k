@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Focus reporting (DECSET 1004)**: `Terminal::focus_reporting()` reports mode
+  1004; window focus in/out subscriptions send `ESC[I` / `ESC[O` to the active
+  pane when enabled; tested mode toggle.
 - **DECCKM application cursor keys**: `Terminal::application_cursor_keys()`
   reports `CSI ?1h/l`; legacy key encoding sends SS3 (`ESC O A/B/C/D/H/F`) for
   arrows/home/end while active (CSI otherwise); kitty protocol path unchanged.
