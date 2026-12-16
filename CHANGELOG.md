@@ -28,6 +28,11 @@ via `git-cliff` and hand-curated before release.
   --example conformance`) wired for `vttest` in CI (esctest CLI accepted when
   installed); `fuzz/` cargo-fuzz target for the VT/OSC parser.
 - **Settings**: General page toggle for OSC 52 clipboard reads.
+- **UX & efficiency**: adaptive poll loop (8 ms while active, 40 ms idle; 2 s
+  session-save cadence; no cursor-blink wakeups when hidden); release `dist`
+  profile strips symbols; OpenType ligature toggle (`[font] ligatures`, settings
+  Appearance toggle); reopen closed tab (`Ctrl+Shift+R`), duplicate tab, pane
+  maximize (`Ctrl+Shift+M`).
 - **Branding**: new water buffalo application icon (`packaging/aspi-k.png`, with
   256/1024 variants and the 2048 source), wired into the desktop entry and
   deb/AppImage/DMG packaging.

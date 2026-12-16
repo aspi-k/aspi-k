@@ -41,8 +41,8 @@ text; and a native binary that starts in milliseconds. That's the whole premise.
 
 - **Fast.** 120 Hz-capable painting, no per-frame allocations, coalesced PTY redraws.
 - **Correct.** A real VT emulator built on `alacritty_terminal`, with snapshot and
-  OSC tests in CI; a headless `vttest`/`esctest` runner is planned before 1.0 —
-  not "good enough for npm".
+  OSC tests in CI, a headless `vttest` conformance smoke runner, a `cargo fuzz`
+  target, and (planned) an `esctest` driver adapter — not "good enough for npm".
 - **Batteries included.** Profiles, splits, themes, SSH, SFTP, serial — the things
   you install Tabby for in the first place.
 - **Yours.** No account, no telemetry, no cloud dependency, config in a text file.
@@ -57,12 +57,14 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,
   alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
-  prompt/output anchors, exit code). **Damage-driven snapshot/view updates**:
+  prompt/output anchors, exit code), **ligature toggle** (`[font] ligatures`).
+  **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
-  pane focus navigation, profile picker for new tabs.
+  pane focus navigation/maximize, reopen closed tab, duplicate tab, profile picker
+  for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings, layouts and window actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
@@ -110,6 +112,7 @@ default_layout = "work"             # open this named layout at launch
 [font]
 family = "DejaVu Sans Mono"
 size = 14.0
+ligatures = true                    # OpenType calt ligatures when the font has them
 fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
 
 [theme]
@@ -151,7 +154,8 @@ Defaults (all except `Alt+1..9` and overlay/search editing keys can be remapped 
 | `copy` / `paste` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `search` | `Ctrl+Shift+F` |
 | `profile_picker` | `Ctrl+Shift+P` | `command_palette` | `Ctrl+Shift+Space` |
 | `zoom_in` / `zoom_out` / `zoom_reset` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `prompt_up` / `prompt_down` | `Alt+Shift+Up/Down` |
-| `settings` | `Ctrl+,` | | |
+| `settings` | `Ctrl+,` | `reopen_tab` | `Ctrl+Shift+R` |
+| `pane_maximize` | `Ctrl+Shift+M` | `duplicate_tab` | unbound |
 
 Mouse: drag a tab to reorder · drag a split divider to resize · drag the right-edge
 scrollbar · Ctrl+click a hyperlink · right-click a pane for Split/Close/New Tab ·

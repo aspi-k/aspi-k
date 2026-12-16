@@ -14,7 +14,7 @@ How aspi-k is put together, and the rules that keep it that way. This document i
 ```
 child process ──fd──► pty reader thread ──chunks──► bounded channel
                                                         │
-                                 poll task (8 ms tick, bounded batch — I7)
+                                 poll task (8 ms active / 40 ms idle, bounded batch — I7)
                                                         ▼
                                         vt::feed → alacritty_terminal
                                           │  OSC tap beside the emulator:
@@ -180,8 +180,9 @@ A terminal needs a rigid grid; GPUI's text system is built for rich text. Measur
 advance width to derive cell size, fall back per-codepoint for emoji/CJK/powerline
 via GPUI's `Font::fallbacks` (config `[font] fallbacks`, D15), treat wide chars as 2
 cells and combining marks as 0. Font zoom multiplies the configured point size.
-Ligatures are out of scope until there is a real shaping pass — they break naive
-cell painting.
+Ligatures are controlled by `[font] ligatures` (OpenType `calt` via GPUI
+`FontFeatures`), default enabled when the font supplies them; per-run shaping
+uses grid-width run positions so ligature width stays cell-aligned.
 
 ## 6. Invariants and traps
 
@@ -190,7 +191,7 @@ These have all bitten someone already. Do not "clean them up".
 | # | Invariant | What breaks |
 |---|---|---|
 | I1 | **Drop the pty slave fd after spawning.** | The reader never sees EOF; the terminal hangs on exit. Covered by `reader_channel_closes_promptly_on_child_exit`. |
-| I2 | **Never `notify()` per byte of pty output.** | UI thread melts under `yes`/`cat bigfile`. Batch and coalesce on the 8 ms poll tick. |
+| I2 | **Never `notify()` per byte of pty output.** | UI thread melts under `yes`/`cat bigfile`. Batch and coalesce on the poll tick (8 ms active, backing off to 40 ms when idle). |
 | I3 | **Ignore zero-sized resizes.** | `TIOCSWINSZ 0x0` wedges full-screen apps like `vim` and `htop`. |
 | I4 | **`vt` holds no I/O and no threads.** | Snapshot tests and fuzzing become impossible. See R2. |
 | I5 | **Pasted text and typed text take the same path** through bracketed-paste handling. | Shell injection when an app has requested bracketed paste but we ignore it. |

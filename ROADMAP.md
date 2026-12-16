@@ -21,6 +21,7 @@ This file is the authoritative public roadmap.
 | **I. Dirty-row tracking** | `vt` exposes `alacritty_terminal` damage; snapshot updates only damaged rows; view reuses prepared runs in a shared row cache; bench reports incremental snapshot; perf smoke job in CI |
 | **J. SSH profiles (first slice)** | `ssh = "[user@]host[:port]"` profiles via system `ssh`; profile editor/picker/session restore/save-profile support; extra `args` become ssh options |
 | **K. CLI, importers & packages** | `--help`/`--version`, About/version + source link in settings; iTerm2/Windows Terminal/base16 theme importers; `.deb`/`.AppImage`/`.dmg` packaging workflow + notarisation hooks; local packaging scripts |
+| **L. UX & efficiency polish** | Adaptive idle poll loop (8 ms active → 40 ms idle), session save time-based, strip release binary, ligature toggle (`[font] ligatures`), reopen closed tab, duplicate tab, pane maximize |
 
 ## Now
 
@@ -30,7 +31,7 @@ This file is the authoritative public roadmap.
 
 ## Next
 
-**P1 (polish):** ligatures, full `esctest` driver adapter, Windows testing.
+**P1 (polish):** full `esctest` driver adapter, Windows testing.
 
 **P2 (remote):** native `russh` client, SFTP file browser, port forwarding, serial
 profiles, quake mode / tray / global hotkey, auto-update.
