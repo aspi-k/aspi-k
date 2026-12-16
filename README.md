@@ -83,7 +83,8 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   "save current shell as profile" (saves SSH panes as SSH profiles).
 - **Settings panel** — tabbed editor for appearance, profiles, keybindings and
   general options: theme/font size/family/fallbacks, theme import and colour
-  overrides with validation, monospace font family picker, profile CRUD (shell
+  overrides with validation, palette preview swatches, monospace font family
+  picker, profile CRUD (shell
   or SSH target, args, cwd, env, default, delete), keybinding rebind/unbind/reset,
   scrollback, default profile/layout, clipboard-read / ligatures / window-opacity
   / window-blur controls, live form validation warnings (duplicate profile name,
@@ -201,7 +202,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --release -p aspi-k-vt --example bench   # emulator throughput
 cargo run -p aspi-k-vt --example conformance -- --timeout-ms 3000 --allow-running --input '1\r' -- vttest
-cargo +nightly fuzz run vt_feed --manifest-path fuzz/Cargo.toml
+cd fuzz && cargo +nightly fuzz run vt_feed   # weekly/manual CI workflow in .github/workflows/fuzz.yml
 ```
 
 ## Screenshots

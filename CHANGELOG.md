@@ -65,6 +65,9 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Appearance preview + fuzz CI**: Appearance settings renders the active
+  palette as accessible color swatches (bg/fg/cursor/selection + 16 ANSI);
+  `.github/workflows/fuzz.yml` runs the `vt_feed` fuzz target weekly/manually.
 - **Window actions**: command palette entries for minimize window, maximize/
   restore (zoom) window, and toggle fullscreen; bindable `minimize_window`,
   `maximize_window` and `toggle_fullscreen` actions (unbound by default).

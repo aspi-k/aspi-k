@@ -3371,6 +3371,54 @@ impl TerminalApp {
     }
 
     fn render_settings_appearance(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let swatch = move |id: String, label: String, color: aspi_k_vt::Rgb| {
+            div()
+                .id(SharedString::from(id))
+                .role(Role::ColorWell)
+                .aria_label(label)
+                .w(px(18.0))
+                .h(px(18.0))
+                .rounded(px(3.0))
+                .bg(rgb(color.to_u32()))
+                .border_1()
+                .border_color(rgb(0x0040_5068))
+        };
+        let mut swatches = vec![
+            swatch(
+                "swatch-bg".to_string(),
+                format!(
+                    "Background {}",
+                    aspi_k_themes::format_hex(palette.background)
+                ),
+                palette.background,
+            ),
+            swatch(
+                "swatch-fg".to_string(),
+                format!(
+                    "Foreground {}",
+                    aspi_k_themes::format_hex(palette.foreground)
+                ),
+                palette.foreground,
+            ),
+            swatch(
+                "swatch-cursor".to_string(),
+                format!("Cursor {}", aspi_k_themes::format_hex(palette.cursor)),
+                palette.cursor,
+            ),
+            swatch(
+                "swatch-selection".to_string(),
+                format!("Selection {}", aspi_k_themes::format_hex(palette.selection)),
+                palette.selection,
+            ),
+        ];
+        for (index, color) in palette.ansi.iter().enumerate() {
+            swatches.push(swatch(
+                format!("swatch-ansi-{index}"),
+                format!("ANSI {index} {}", aspi_k_themes::format_hex(*color)),
+                *color,
+            ));
+        }
         let font = self.config.font.size;
         let family = self.config.font.family.clone();
         let fallbacks = self.config.font.fallbacks.join(", ");
@@ -3560,6 +3608,23 @@ impl TerminalApp {
                             .hover(|s| s.bg(rgb(0x0031_3d4f)))
                             .on_click(cx.listener(|this, _e, _w, cx| this.open_theme_form(cx)))
                             .child("Edit…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_3()
+                    .py_1()
+                    .child("Palette preview")
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1()
+                            .children(swatches),
                     ),
             )
     }

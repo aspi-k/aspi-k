@@ -1,0 +1,29 @@
+name: Fuzz
+
+# Weekly + manual fuzz run for the headless VT/OSC parser.
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vt_feed:
+    name: fuzz vt_feed (2 min)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nightly Rust
+        run: rustup toolchain install nightly --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz
+      - name: Fuzz VT parser
+        working-directory: fuzz
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: cargo fuzz run vt_feed -- -max_total_time=120 -rss_limit_mb=4096
