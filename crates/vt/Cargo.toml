@@ -11,5 +11,8 @@ authors.workspace = true
 [dependencies]
 alacritty_terminal.workspace = true
 
+[dev-dependencies]
+aspi-k-pty.workspace = true
+
 [lints]
 workspace = true

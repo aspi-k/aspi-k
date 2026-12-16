@@ -37,13 +37,25 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Osc52, Term, TermDamage};
 use alacritty_terminal::vte::ansi::CursorShape as AnsiCursorShape;
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 
 /// Default scrollback, in lines. 10k is the usual "you will never miss it, and it
 /// costs `10k * cols * sizeof(Cell)`" tradeoff — roughly 16 MB at 200 columns.
 pub const DEFAULT_SCROLLBACK: usize = 10_000;
+
+/// Maximum decoded OSC 52 clipboard payload, in bytes.
+pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
+
+/// Maximum raw OSC payload we will buffer (base64 expands 1 MiB to ~1.4 MiB).
+const MAX_OSC_BYTES: usize = 1_500_000;
+
+/// Maximum queued clipboard events per terminal between app polls.
+const MAX_CLIPBOARD_EVENTS: usize = 64;
+
+/// Maximum retained OSC 133 command records.
+const MAX_COMMAND_BLOCKS: usize = 1024;
 
 /// Receives the emulator's out-of-band events.
 ///
@@ -329,6 +341,40 @@ pub struct Hyperlink {
     pub end: (i32, usize),
 }
 
+/// One damaged viewport row, with the inclusive column range that changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyRow {
+    /// Viewport row (0 = top of the visible screen).
+    pub row: usize,
+    /// Leftmost changed column (inclusive).
+    pub left: usize,
+    /// Rightmost changed column (inclusive).
+    pub right: usize,
+}
+
+/// Changes collected from the emulator since the last [`Terminal::take_damage`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Damage {
+    /// Everything changed (resize, scroll, alternate screen, full repaint...).
+    pub full: bool,
+    /// Damaged viewport rows when `full` is false.
+    pub rows: Vec<DirtyRow>,
+}
+
+impl Damage {
+    /// True when nothing changed and no rows need repainting.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.full && self.rows.is_empty()
+    }
+
+    /// True when `row` was touched by this damage.
+    #[must_use]
+    pub fn touches_row(&self, row: usize) -> bool {
+        self.full || self.rows.iter().any(|dirty| dirty.row == row)
+    }
+}
+
 /// A terminal: a grid, a parser, and the modes an application has switched on.
 ///
 /// Feed it bytes with [`Terminal::feed`]; read the visible screen with
@@ -349,6 +395,10 @@ pub struct Terminal {
     last_exit: Option<i32>,
     cwd: Option<String>,
     progress: Option<Progress>,
+    clipboard_stores: Vec<String>,
+    clipboard_loads: Vec<u8>,
+    commands: Vec<CommandBlock>,
+    command_start: Option<(i32, usize)>,
 }
 
 /// OSC 9;4 terminal progress: `state` 1 = normal, 2 = error, 3 = indeterminate,
@@ -357,6 +407,25 @@ pub struct Terminal {
 pub struct Progress {
     pub state: u8,
     pub value: Option<u8>,
+}
+
+/// One shell command delimited by OSC 133 semantic prompt marks.
+///
+/// Lines are **anchored** grid lines (`grid line + history_size` at capture);
+/// subtract the current [`Terminal::history_size`] to get a live grid line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandBlock {
+    /// Text between OSC 133;B (prompt end / command start) and OSC 133;C
+    /// (command executed), trimmed. Empty when the shell emitted no B mark.
+    pub command: String,
+    /// Anchored line of the nearest preceding OSC 133;A prompt mark, if any.
+    pub prompt_line: Option<i32>,
+    /// Anchored line at OSC 133;C (start of command output).
+    pub output_start: i32,
+    /// Anchored line at OSC 133;D (command finished), once seen.
+    pub output_end: Option<i32>,
+    /// Exit status from OSC 133;D, if the shell reported one.
+    pub exit_code: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,6 +457,10 @@ impl Terminal {
         let rows = usize::from(rows.max(1));
         let config = Config {
             scrolling_history: scrollback,
+            kitty_keyboard: true,
+            // We handle OSC 52 in our own OSC tap so payloads are not limited to
+            // vte's 1 KiB raw OSC buffer; the app gates clipboard reads.
+            osc52: Osc52::Disabled,
             ..Config::default()
         };
         let size = Size { cols, rows };
@@ -408,6 +481,10 @@ impl Terminal {
             last_exit: None,
             cwd: None,
             progress: None,
+            clipboard_stores: Vec::new(),
+            clipboard_loads: Vec::new(),
+            commands: Vec::new(),
+            command_start: None,
         }
     }
 
@@ -468,7 +545,7 @@ impl Terminal {
                     self.finish_osc();
                 } else if b == 0x1b {
                     self.osc_state = OscState::OscEsc;
-                } else if self.osc_buf.len() < 8192 {
+                } else if self.osc_buf.len() < MAX_OSC_BYTES {
                     self.osc_buf.push(b);
                 } else {
                     self.osc_buf.clear();
@@ -479,7 +556,7 @@ impl Terminal {
                 if b == b'\\' {
                     self.finish_osc();
                 } else if b != 0x1b {
-                    if self.osc_buf.len() + 2 < 8192 {
+                    if self.osc_buf.len() + 2 < MAX_OSC_BYTES {
                         self.osc_buf.push(0x1b);
                         self.osc_buf.push(b);
                     }
@@ -528,18 +605,103 @@ impl Terminal {
                     value: value.map(|v| v.min(100)),
                 }),
             };
+        } else if let Some(rest) = payload.strip_prefix("52;") {
+            if let Some((targets, data)) = rest.split_once(';') {
+                let target = targets
+                    .split(',')
+                    .next()
+                    .and_then(|t| t.trim().bytes().next())
+                    .unwrap_or(b'c');
+                if matches!(target, b'c' | b'p' | b's') {
+                    let data = data.trim();
+                    if data == "?" {
+                        self.clipboard_loads.push(target);
+                        if self.clipboard_loads.len() > MAX_CLIPBOARD_EVENTS {
+                            self.clipboard_loads.remove(0);
+                        }
+                    } else if let Some(bytes) = base64_decode(data)
+                        && bytes.len() <= MAX_CLIPBOARD_BYTES
+                    {
+                        self.clipboard_stores
+                            .push(String::from_utf8_lossy(&bytes).into_owned());
+                        if self.clipboard_stores.len() > MAX_CLIPBOARD_EVENTS {
+                            self.clipboard_stores.remove(0);
+                        }
+                    }
+                }
+            }
         } else if let Some(rest) = payload.strip_prefix("133;") {
             if rest.starts_with('A') {
                 self.prompts.push(cursor.0);
                 if self.prompts.len() > 4096 {
                     self.prompts.remove(0);
                 }
+            } else if rest.starts_with('B') {
+                self.command_start = Some(cursor);
+            } else if rest.starts_with('C') {
+                let command = self
+                    .command_start
+                    .take()
+                    .map(|start| self.grid_slice_text(start, cursor))
+                    .unwrap_or_default();
+                let prompt_line = self.prompts.last().copied();
+                self.commands.push(CommandBlock {
+                    command,
+                    prompt_line,
+                    output_start: cursor.0,
+                    output_end: None,
+                    exit_code: None,
+                });
+                if self.commands.len() > MAX_COMMAND_BLOCKS {
+                    self.commands.remove(0);
+                }
             } else if let Some(code) = rest.strip_prefix("D;") {
-                self.last_exit = code.trim().parse().ok();
+                let code = code.split(';').next().and_then(|v| v.trim().parse().ok());
+                self.last_exit = code;
+                if let Some(command) = self
+                    .commands
+                    .iter_mut()
+                    .rev()
+                    .find(|c| c.output_end.is_none())
+                {
+                    command.output_end = Some(cursor.0);
+                    command.exit_code = code;
+                }
             } else if rest == "D" {
                 self.last_exit = None;
+                if let Some(command) = self
+                    .commands
+                    .iter_mut()
+                    .rev()
+                    .find(|c| c.output_end.is_none())
+                {
+                    command.output_end = Some(cursor.0);
+                    command.exit_code = None;
+                }
             }
         }
+    }
+
+    /// Text between two anchored cursor positions, one grid row per line, trailing
+    /// blanks trimmed. Used to recover the typed command between OSC 133 B and C.
+    fn grid_slice_text(&self, start: (i32, usize), end: (i32, usize)) -> String {
+        if end.0 < start.0 {
+            return String::new();
+        }
+        let history = self.term.history_size() as i32;
+        let mut lines = Vec::new();
+        for anchor in start.0..=end.0 {
+            let line = Line(anchor - history);
+            let row = &self.term.grid()[line];
+            let from = if anchor == start.0 { start.1 } else { 0 };
+            let to = if anchor == end.0 { end.1 } else { self.cols };
+            let mut text = String::new();
+            for col in from..to.min(self.cols) {
+                text.push(row[Column(col)].c);
+            }
+            lines.push(text.trim_end().to_string());
+        }
+        lines.join("\n").trim().to_string()
     }
 
     /// OSC 8 hyperlinks seen so far, oldest first.
@@ -627,6 +789,140 @@ impl Terminal {
     #[must_use]
     pub fn progress(&self) -> Option<Progress> {
         self.progress
+    }
+
+    /// OSC 52 clipboard write requests (decoded UTF-8 text), oldest first.
+    ///
+    /// Draining this is the app's job: `vt` has no clipboard access (rule R2).
+    pub fn take_clipboard_stores(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.clipboard_stores)
+    }
+
+    /// True when the application asked to read the clipboard (`OSC 52;c;?`).
+    #[must_use]
+    pub fn clipboard_loads_pending(&self) -> bool {
+        !self.clipboard_loads.is_empty()
+    }
+
+    /// Drain pending OSC 52 read requests, formatting replies for the child.
+    ///
+    /// Pass `None` when clipboard reads are disabled: the requests are discarded
+    /// without touching the clipboard. Pass `Some(text)` to answer with that text.
+    pub fn take_clipboard_loads(&mut self, clipboard: Option<&str>) -> Vec<String> {
+        let targets = std::mem::take(&mut self.clipboard_loads);
+        let Some(text) = clipboard else {
+            return Vec::new();
+        };
+        let encoded = base64_encode(text.as_bytes());
+        targets
+            .into_iter()
+            .map(|target| format!("\x1b]52;{};{encoded}\x1b\\", target as char))
+            .collect()
+    }
+
+    /// Active kitty keyboard protocol flags (bits 1/2/4/8/16), 0 when disabled.
+    #[must_use]
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        let mode = self.term.mode();
+        let mut flags = 0_u8;
+        if mode.contains(TermMode::DISAMBIGUATE_ESC_CODES) {
+            flags |= 1;
+        }
+        if mode.contains(TermMode::REPORT_EVENT_TYPES) {
+            flags |= 2;
+        }
+        if mode.contains(TermMode::REPORT_ALTERNATE_KEYS) {
+            flags |= 4;
+        }
+        if mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC) {
+            flags |= 8;
+        }
+        if mode.contains(TermMode::REPORT_ASSOCIATED_TEXT) {
+            flags |= 16;
+        }
+        flags
+    }
+
+    /// OSC 133 command blocks seen so far, oldest first.
+    #[must_use]
+    pub fn commands(&self) -> &[CommandBlock] {
+        &self.commands
+    }
+
+    /// The most recent OSC 133 command block, if any.
+    #[must_use]
+    pub fn last_command(&self) -> Option<&CommandBlock> {
+        self.commands.last()
+    }
+
+    /// Drain the emulator's damage since the previous call.
+    ///
+    /// Exposes `alacritty_terminal`'s damage tracking so callers can rebuild only
+    /// the changed snapshot rows; `full` requests a complete rebuild.
+    pub fn take_damage(&mut self) -> Damage {
+        let mut damage = Damage::default();
+        match self.term.damage() {
+            TermDamage::Full => damage.full = true,
+            TermDamage::Partial(iter) => {
+                for line in iter {
+                    damage.rows.push(DirtyRow {
+                        row: line.line,
+                        left: line.left,
+                        right: line.right,
+                    });
+                }
+            }
+        }
+        self.term.reset_damage();
+        damage
+    }
+
+    /// Update `snapshot` in place using `damage`.
+    ///
+    /// Only damaged viewport rows are re-resolved against the grid; cheap metadata
+    /// (cursor, selection, links, scroll state) is always refreshed. Falls back to a
+    /// complete rebuild when `damage.full`, when dimensions changed, or when the
+    /// snapshot was built for a different grid size.
+    pub fn update_snapshot(&self, palette: &Palette, snapshot: &mut Snapshot, damage: &Damage) {
+        let offset = self.term.grid().display_offset();
+        if damage.full
+            || snapshot.cols != self.cols
+            || snapshot.rows != self.rows
+            || snapshot.cells.len() != self.cols * self.rows
+        {
+            *snapshot = self.snapshot(palette);
+            return;
+        }
+
+        // If the viewport scrolled, every row's visible content moved even if the
+        // emulator's damage list did not say so explicitly.
+        if snapshot.display_offset != offset {
+            *snapshot = self.snapshot(palette);
+            return;
+        }
+
+        for dirty in &damage.rows {
+            if dirty.row >= self.rows {
+                continue;
+            }
+            let line = Line(dirty.row as i32 - offset as i32);
+            let row = &self.term.grid()[line];
+            let base = dirty.row * self.cols;
+            for col in 0..self.cols {
+                snapshot.cells[base + col] = self.styled(&row[Column(col)], palette);
+            }
+        }
+
+        snapshot.selection = self.selection_bounds();
+        snapshot.links = self.visible_links();
+        snapshot.display_offset = offset;
+        snapshot.history_size = self.term.history_size();
+        snapshot.cursor = Some(Cursor {
+            row: self.cursor().0,
+            col: self.cursor().1,
+            shape: self.cursor_shape(),
+            visible: self.cursor_visible(),
+        });
     }
 
     /// Resize the grid. Content reflows; the scrollback is preserved.
@@ -1538,6 +1834,82 @@ mod tests {
     }
 }
 
+const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(BASE64_TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(BASE64_TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            BASE64_TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64_TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() {
+        return Some(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let value = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let last = index + 1 == bytes.len() / 4;
+        let pad = chunk.iter().filter(|&&b| b == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let v0 = value(chunk[0])?;
+        let v1 = value(chunk[1])?;
+        let v2 = if chunk[2] == b'=' {
+            0
+        } else {
+            value(chunk[2])?
+        };
+        let v3 = if chunk[3] == b'=' {
+            0
+        } else {
+            value(chunk[3])?
+        };
+        let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | v3 as u32;
+        out.push((n >> 16) as u8);
+        if chunk[2] != b'=' {
+            out.push((n >> 8) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
 /// `file://host/path` -> percent-decoded `/path`.
 fn decode_osc7(payload: &str) -> Option<String> {
     let rest = payload.strip_prefix("7;")?.strip_prefix("file://")?;
@@ -1650,6 +2022,161 @@ mod prompt_jump_tests {
         assert!(t.display_offset() > 0);
         assert!(t.jump_to_prompt(true));
         assert_eq!(t.display_offset(), 0);
+    }
+}
+
+#[cfg(test)]
+mod damage_tests {
+    use super::*;
+
+    #[test]
+    fn damage_reports_changed_rows_and_incremental_snapshot_matches_full() {
+        let palette = Palette::one_dark();
+        let mut t = Terminal::new(12, 4, 100);
+        t.feed(b"hello\r\nworld");
+        let _ = t.take_damage(); // drain initial full damage
+        let mut snap = t.snapshot(&palette);
+        assert_eq!(snap, t.snapshot(&palette));
+
+        t.feed(b"\r\nxyz");
+        let damage = t.take_damage();
+        assert!(!damage.full);
+        assert!(damage.touches_row(2), "row 2 changed: {damage:?}");
+        t.update_snapshot(&palette, &mut snap, &damage);
+        assert_eq!(snap, t.snapshot(&palette));
+    }
+
+    #[test]
+    fn resize_forces_full_damage() {
+        let mut t = Terminal::new(10, 3, 10);
+        t.feed(b"abc");
+        let _ = t.take_damage();
+        t.resize(20, 5);
+        let damage = t.take_damage();
+        assert!(damage.full, "resize must request a full rebuild");
+    }
+
+    #[test]
+    fn viewport_scroll_invalidates_rows() {
+        let palette = Palette::one_dark();
+        let mut t = Terminal::new(10, 3, 100);
+        for i in 0..10 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        let _ = t.take_damage();
+        let mut snap = t.snapshot(&palette);
+        t.scroll(2);
+        let damage = t.take_damage();
+        t.update_snapshot(&palette, &mut snap, &damage);
+        assert_eq!(snap, t.snapshot(&palette));
+    }
+}
+
+#[cfg(test)]
+mod osc52_tests {
+    use super::*;
+
+    #[test]
+    fn base64_round_trips() {
+        for input in [b"".as_slice(), b"a", b"ab", b"abc", b"hello world!"] {
+            let encoded = base64_encode(input);
+            assert_eq!(base64_decode(&encoded).as_deref(), Some(input));
+        }
+        assert!(base64_decode("not base64!").is_none());
+    }
+
+    #[test]
+    fn osc52_store_decodes_clipboard_text() {
+        let mut t = Terminal::new(20, 3, 0);
+        // "hello" in base64 is aGVsbG8=
+        t.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        assert_eq!(t.take_clipboard_stores(), vec!["hello".to_string()]);
+        assert!(t.take_clipboard_stores().is_empty());
+    }
+
+    #[test]
+    fn osc52_query_is_gated_and_formats_reply() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]52;c;?\x07");
+        assert!(t.clipboard_loads_pending());
+        // Disabled: request is consumed, nothing is returned.
+        assert!(t.take_clipboard_loads(None).is_empty());
+        assert!(!t.clipboard_loads_pending());
+
+        t.feed(b"\x1b]52;c;?\x07");
+        let replies = t.take_clipboard_loads(Some("hi"));
+        assert_eq!(replies, vec!["\x1b]52;c;aGk=\x1b\\".to_string()]);
+    }
+
+    #[test]
+    fn osc52_rejects_oversized_payload() {
+        let mut t = Terminal::new(20, 3, 0);
+        let big = "A".repeat(MAX_CLIPBOARD_BYTES * 2);
+        let seq = format!("\x1b]52;c;{big}\x07");
+        t.feed(seq.as_bytes());
+        assert!(t.take_clipboard_stores().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod kitty_keyboard_tests {
+    use super::*;
+
+    #[test]
+    fn kitty_flags_push_set_pop_and_query() {
+        let mut t = Terminal::new(20, 3, 0);
+        assert_eq!(t.kitty_keyboard_flags(), 0);
+
+        t.feed(b"\x1b[>1u");
+        assert_eq!(t.kitty_keyboard_flags(), 1);
+
+        t.feed(b"\x1b[?u");
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0], "\x1b[?1u");
+
+        // Push a second mode and pop back to the first.
+        t.feed(b"\x1b[>3u");
+        assert_eq!(t.kitty_keyboard_flags(), 3);
+        t.feed(b"\x1b[<1u");
+        assert_eq!(t.kitty_keyboard_flags(), 1);
+
+        // Set replace mode to flags 3, then union with 8 -> 11.
+        t.feed(b"\x1b[=3;1u");
+        assert_eq!(t.kitty_keyboard_flags(), 3);
+        t.feed(b"\x1b[=8;2u");
+        assert_eq!(t.kitty_keyboard_flags(), 11);
+    }
+}
+
+#[cfg(test)]
+mod command_capture_tests {
+    use super::*;
+
+    #[test]
+    fn osc133_captures_command_text_exit_and_output_anchors() {
+        let mut t = Terminal::new(40, 5, 0);
+        t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07echo hi\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07");
+        let commands = t.commands();
+        assert_eq!(commands.len(), 1);
+        let command = &commands[0];
+        assert_eq!(command.command, "echo hi");
+        assert_eq!(command.prompt_line, Some(0));
+        assert_eq!(command.exit_code, Some(0));
+        assert_eq!(command.output_start, 1);
+        assert_eq!(command.output_end, Some(2));
+        assert_eq!(
+            t.last_command().map(|c| c.command.as_str()),
+            Some("echo hi")
+        );
+    }
+
+    #[test]
+    fn osc133_d_without_c_still_updates_exit_code() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]133;D;7\x07");
+        assert_eq!(t.last_exit_code(), Some(7));
+        assert!(t.commands().is_empty());
     }
 }
 

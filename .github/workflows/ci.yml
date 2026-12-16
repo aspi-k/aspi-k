@@ -99,6 +99,43 @@ jobs:
             libxcb-xinput-dev libxcb-cursor-dev
       - run: cargo test --workspace --locked
 
+  perf:
+    name: perf smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Emulator throughput (report only)
+        run: |
+          cargo run --release -p aspi-k-vt --example bench | tee -a "$GITHUB_STEP_SUMMARY"
+
+  conformance:
+    name: conformance (vttest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install vttest
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo apt-get install -y --no-install-recommends vttest
+      - name: Run vttest headlessly through aspi-k-vt
+        run: |
+          cargo run -p aspi-k-vt --example conformance --             --timeout-ms 3000 --allow-running --input '1\r' -- vttest
+      - name: Run esctest when installed
+        run: |
+          if command -v esctest >/dev/null 2>&1; then
+            cargo run -p aspi-k-vt --example conformance -- --timeout-ms 60000 -- esctest
+          else
+            echo "esctest not installed; skipping (runner supports any esctest CLI)"
+          fi
+
   licenses:
     name: licenses & advisories
     runs-on: ubuntu-latest

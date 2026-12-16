@@ -45,4 +45,21 @@ fn main() {
         "snapshot: {frames} frames in {snap_elapsed:.2?} = {:.2} ms/frame",
         snap_elapsed.as_secs_f64() * 1000.0 / frames as f64
     );
+
+    // Incremental path: one small output line per frame, updating only the rows
+    // the emulator marked damaged instead of rebuilding the whole snapshot.
+    let mut dirty_snapshot = term.snapshot(&palette);
+    let _ = term.take_damage();
+    let dirty_start = Instant::now();
+    for _ in 0..frames {
+        term.feed(b"\r\nok");
+        let damage = term.take_damage();
+        term.update_snapshot(&palette, &mut dirty_snapshot, &damage);
+        black_box(&dirty_snapshot);
+    }
+    let dirty_elapsed = dirty_start.elapsed();
+    println!(
+        "dirty snapshot: {frames} frames in {dirty_elapsed:.2?} = {:.2} ms/frame",
+        dirty_elapsed.as_secs_f64() * 1000.0 / frames as f64
+    );
 }

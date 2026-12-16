@@ -31,7 +31,7 @@
 
 use std::sync::Arc;
 
-use aspi_k_vt::{CursorShape, Palette, Rgb, Snapshot, Style as CellStyle};
+use aspi_k_vt::{CursorShape, Damage, Palette, Rgb, Snapshot, Style as CellStyle};
 use gpui::{
     App, Bounds, CursorStyle, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId,
     Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ResizeEdge, Style,
@@ -224,6 +224,102 @@ impl ShapedCache {
 }
 
 // ---------------------------------------------------------------------------
+// Dirty-row cache
+// ---------------------------------------------------------------------------
+
+/// One prepared run: background metadata plus the shaped line (if it has ink).
+#[derive(Debug, Clone)]
+struct PreparedRun {
+    start_col: usize,
+    cols: usize,
+    style: CellStyle,
+    shaped: Option<Arc<gpui::ShapedLine>>,
+    inked_cells: u64,
+}
+
+/// A row's prepared runs, reusable until the row is damaged.
+#[derive(Debug, Clone, Default)]
+struct PreparedRow {
+    runs: Vec<PreparedRun>,
+}
+
+#[derive(Debug, Default)]
+struct RowCacheState {
+    config_key: String,
+    cols: usize,
+    rows: usize,
+    entries: Vec<Option<Arc<PreparedRow>>>,
+}
+
+/// Per-row render cache shared with the element, like [`ShapedCache`].
+///
+/// The app invalidates only rows named by [`Damage`] when the snapshot updates;
+/// the view rebuilds just those rows and reuses the prepared runs for the rest.
+#[derive(Debug, Clone, Default)]
+pub struct RowCache(Arc<std::sync::Mutex<RowCacheState>>);
+
+impl RowCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drop the rows marked by emulator damage.
+    pub fn invalidate(&self, damage: &Damage) {
+        let Ok(mut guard) = self.0.lock() else {
+            return;
+        };
+        if damage.full {
+            guard.entries.clear();
+            return;
+        }
+        for dirty in &damage.rows {
+            if let Some(slot) = guard.entries.get_mut(dirty.row) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Drop every prepared row (palette/font/layout changes).
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.entries.clear();
+        }
+    }
+
+    fn ensure(&self, config_key: &str, cols: usize, rows: usize) {
+        if let Ok(mut guard) = self.0.lock() {
+            if guard.config_key != config_key || guard.cols != cols || guard.rows != rows {
+                guard.config_key = config_key.to_string();
+                guard.cols = cols;
+                guard.rows = rows;
+                let old = std::mem::take(&mut guard.entries);
+                guard.entries = vec![None; rows];
+                // If only the config changed (same shape), preserve nothing.
+                let _ = old;
+            } else if guard.entries.len() != rows {
+                guard.entries.resize(rows, None);
+            }
+        }
+    }
+
+    fn get(&self, row: usize) -> Option<Arc<PreparedRow>> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|guard| guard.entries.get(row).cloned().flatten())
+    }
+
+    fn put(&self, row: usize, prepared: Arc<PreparedRow>) {
+        if let Ok(mut guard) = self.0.lock()
+            && row < guard.entries.len()
+        {
+            guard.entries[row] = Some(prepared);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Layout publication & stats
 // ---------------------------------------------------------------------------
 
@@ -341,6 +437,7 @@ impl LayoutWatcher {
 #[derive(Debug, Default)]
 pub struct PaintStats {
     pub frames: u64,
+    pub rows_built: u64,
     pub runs: u64,
     pub cells: u64,
     pub shape_ns: u64,
@@ -360,11 +457,12 @@ impl PaintStats {
         }
         let f = self.frames as f64;
         eprintln!(
-            "aspi-k stats: {:.2} ms/paint | {:.2} ms shaping | {:.0} runs/frame | {:.0} cells/frame",
+            "aspi-k stats: {:.2} ms/paint | {:.2} ms shaping | {:.0} runs/frame | {:.0} cells/frame | {:.1} rows rebuilt/frame",
             self.paint_ns as f64 / f / 1e6,
             self.shape_ns as f64 / f / 1e6,
             self.runs as f64 / f,
             self.cells as f64 / f,
+            self.rows_built as f64 / f,
         );
         eprintln!(
             "aspi-k geometry: grid {}x{} | cell {:.2}x{:.2} | bounds {:.0}x{:.0} | grid covers {:.0}x{:.0}",
@@ -398,6 +496,7 @@ pub struct TerminalView {
     font_size: Pixels,
     layout: LayoutWatcher,
     cache: ShapedCache,
+    row_cache: RowCache,
     stats: Arc<std::sync::Mutex<PaintStats>>,
     /// Blink phase. The app toggles this on a timer.
     show_cursor: bool,
@@ -428,6 +527,7 @@ impl TerminalView {
             font_size: px(DEFAULT_FONT_SIZE),
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
+            row_cache: RowCache::new(),
             stats: Arc::new(std::sync::Mutex::new(PaintStats::default())),
             show_cursor: true,
             highlights: Vec::new(),
@@ -485,6 +585,94 @@ impl TerminalView {
     pub fn with_cache(mut self, cache: ShapedCache) -> Self {
         self.cache = cache;
         self
+    }
+
+    /// Share the dirty-row render cache with the entity that owns the emulator.
+    #[must_use]
+    pub fn with_row_cache(mut self, cache: RowCache) -> Self {
+        self.row_cache = cache;
+        self
+    }
+
+    /// Prepare one row's runs and shaped lines, using the shared shaped-line cache.
+    fn prepare_row(
+        &self,
+        row: usize,
+        cell_w: Pixels,
+        window: &mut Window,
+        cache: &ShapedCache,
+        shape_ns: &mut u64,
+    ) -> PreparedRow {
+        let runs = row_runs(&self.snapshot, row);
+        let mut prepared = Vec::with_capacity(runs.len());
+        for (i, run) in runs.iter().enumerate() {
+            let mut text = String::with_capacity(run.cols);
+            for col in run.start_col..run.start_col + run.cols {
+                if let Some(cell) = self.snapshot.cell(row, col) {
+                    text.push(cell.ch);
+                }
+            }
+            let ink_len = text.trim_end_matches(' ').len();
+            if ink_len == 0 {
+                prepared.push(PreparedRun {
+                    start_col: run.start_col,
+                    cols: run.cols,
+                    style: run.style,
+                    shaped: None,
+                    inked_cells: 0,
+                });
+                continue;
+            }
+            text.truncate(ink_len);
+            let text_run = TextRun {
+                len: text.len(),
+                font: self.run_font(&run.style),
+                color: to_hsla(run.style.fg),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let inked_cells = text.chars().count() as u64;
+            let key = RowKey::new(&text, std::slice::from_ref(&text_run), self.font_size);
+            let shaped = match cache.lookup(&key) {
+                Some(hit) => hit,
+                None => {
+                    let shape_start = std::time::Instant::now();
+                    let line = window.text_system().shape_line(
+                        text.clone().into(),
+                        self.font_size,
+                        std::slice::from_ref(&text_run),
+                        None,
+                    );
+                    *shape_ns += shape_start.elapsed().as_nanos() as u64;
+                    let arc = Arc::new(line);
+                    cache.store(key, arc.clone());
+                    arc
+                }
+            };
+            if std::env::var_os("ASPI_DUMP").is_some() && row < 2 && i < 6 {
+                let natural = f32::from(shaped.width());
+                let expected = f32::from(cell_w) * run.cols as f32;
+                eprintln!(
+                    "aspi-k dump row {row} run {i}: x={:.2} cols={} text={:?} \
+                     natural_w={:.3} expected_w={:.3} delta={:+.3}",
+                    f32::from(cell_w) * run.start_col as f32,
+                    run.cols,
+                    text,
+                    natural,
+                    expected,
+                    natural - expected,
+                );
+            }
+            prepared.push(PreparedRun {
+                start_col: run.start_col,
+                cols: run.cols,
+                style: run.style,
+                shaped: Some(shaped),
+                inked_cells,
+            });
+        }
+        PreparedRow { runs: prepared }
     }
 
     /// Cell size in pixels, measured by **shaping** a probe string.
@@ -612,16 +800,32 @@ impl Element for TerminalView {
 
         let cols = self.snapshot.cols;
         let rows = self.snapshot.rows;
+        let config_key = format!(
+            "{}|{:?}|{}",
+            self.font.family,
+            self.font.fallbacks,
+            f32::from(self.font_size).to_bits()
+        );
+        self.row_cache.ensure(&config_key, cols, rows);
+        let mut rows_built: u64 = 0;
 
         for row in 0..rows {
-            let runs = row_runs(&self.snapshot, row);
-            if runs.is_empty() {
+            let prepared = match self.row_cache.get(row) {
+                Some(prepared) => prepared,
+                None => {
+                    let prepared =
+                        Arc::new(self.prepare_row(row, cell_w, window, &self.cache, &mut shape_ns));
+                    self.row_cache.put(row, prepared.clone());
+                    rows_built += 1;
+                    prepared
+                }
+            };
+            if prepared.runs.is_empty() {
                 continue;
             }
             let y = bounds.origin.y + line_h * row as f32;
 
-            // Backgrounds first, as quads (skip the default background).
-            for run in &runs {
+            for run in &prepared.runs {
                 if run.style.bg != self.palette.background {
                     window.paint_quad(fill(
                         Bounds {
@@ -631,89 +835,18 @@ impl Element for TerminalView {
                         to_hsla(run.style.bg),
                     ));
                 }
-            }
-
-            // Text, one shaped line **per run**, each painted exactly where the
-            // previous one ended. Accumulating the cursor is what removes the
-            // overlap class of bug: a run can never be placed before its
-            // predecessor's right edge, whatever the shaper decides.
-            let mut x = bounds.origin.x;
-            for (i, run) in runs.iter().enumerate() {
-                let mut text = String::with_capacity(run.cols);
-                for col in run.start_col..run.start_col + run.cols {
-                    if let Some(cell) = self.snapshot.cell(row, col) {
-                        text.push(cell.ch);
-                    }
-                }
-                // Trailing blanks have no ink: the background quad already covers
-                // them, so shaping and painting 80 space glyphs per row is pure
-                // waste. Trim before shaping; positions stay exact because trimming
-                // only shortens the run's right edge.
-                let ink_len = text.trim_end_matches(' ').len();
-                if ink_len == 0 {
-                    x += cell_w * run.cols as f32;
-                    continue;
-                }
-                text.truncate(ink_len);
-
-                let runs_before = x;
-                let text_run = TextRun {
-                    len: text.len(),
-                    font: self.run_font(&run.style),
-                    color: to_hsla(run.style.fg),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                runs_drawn += 1;
-                cells += text.chars().count() as u64;
-
-                let key = RowKey::new(&text, std::slice::from_ref(&text_run), self.font_size);
-                let shaped = match self.cache.lookup(&key) {
-                    Some(hit) => hit,
-                    None => {
-                        let shape_start = std::time::Instant::now();
-                        let line = window.text_system().shape_line(
-                            text.clone().into(),
-                            self.font_size,
-                            std::slice::from_ref(&text_run),
-                            None,
-                        );
-                        shape_ns += shape_start.elapsed().as_nanos() as u64;
-                        let arc = Arc::new(line);
-                        self.cache.store(key, arc.clone());
-                        arc
-                    }
-                };
-
-                if std::env::var_os("ASPI_DUMP").is_some() && row < 2 && i < 6 {
-                    let natural = f32::from(shaped.width());
-                    let expected = f32::from(cell_w) * run.cols as f32;
-                    eprintln!(
-                        "aspi-k dump row {row} run {i}: x={:.2} cols={} text={:?} \
-                         natural_w={:.3} expected_w={:.3} delta={:+.3}",
-                        f32::from(runs_before),
-                        run.cols,
-                        text,
-                        natural,
-                        expected,
-                        natural - expected,
+                if let Some(shaped) = &run.shaped {
+                    runs_drawn += 1;
+                    cells += run.inked_cells;
+                    let _ = shaped.paint(
+                        point(bounds.origin.x + cell_w * run.start_col as f32, y),
+                        line_h,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
                     );
                 }
-
-                let _ = shaped.paint(
-                    point(runs_before, y),
-                    line_h,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-                // Advance by the run's *grid* width, not the shaped width of the
-                // trimmed text: trimming trailing spaces (see `ink_len` above) makes
-                // the shaped width shorter, which shifted every following run left
-                // by those cells while the cursor stayed on its grid column.
-                x = runs_before + cell_w * run.cols as f32;
             }
         }
 
@@ -893,6 +1026,7 @@ impl Element for TerminalView {
             && let Ok(mut stats) = self.stats.lock()
         {
             stats.frames += 1;
+            stats.rows_built += rows_built;
             stats.runs += runs_drawn;
             stats.cells += cells;
             stats.shape_ns += shape_ns;
@@ -1035,6 +1169,34 @@ mod tests {
         assert_eq!(at(450.0, 280.0), None);
         assert_eq!(at(20.0, 100.0), None);
         assert_eq!(at(880.0, 280.0), None);
+    }
+
+    #[test]
+    fn row_cache_invalidates_only_damaged_rows() {
+        let cache = RowCache::new();
+        cache.ensure("cfg", 1, 3);
+        let empty = Arc::new(PreparedRow::default());
+        cache.put(0, empty.clone());
+        cache.put(1, empty.clone());
+        cache.put(2, empty);
+
+        cache.invalidate(&Damage {
+            full: false,
+            rows: vec![aspi_k_vt::DirtyRow {
+                row: 1,
+                left: 0,
+                right: 0,
+            }],
+        });
+        assert!(cache.get(0).is_some());
+        assert!(cache.get(1).is_none());
+        assert!(cache.get(2).is_some());
+
+        cache.invalidate(&Damage {
+            full: true,
+            rows: Vec::new(),
+        });
+        assert!(cache.get(0).is_none());
     }
 
     #[test]
