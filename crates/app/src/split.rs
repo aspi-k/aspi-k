@@ -90,10 +90,56 @@ impl SplitTree {
         }
         if inserted {
             self.next_id += 1;
+            // Keep panes split the same way equal in size: splitting down twice
+            // gives thirds rather than 50/25/25.
+            rebalance(&mut self.root, direction);
             Some(new_id)
         } else {
             None
         }
+    }
+
+    /// Set the ratio of the split reached by `path` (false = first child, true =
+    /// second). Clamped to 8%..92% so a pane can never vanish. Returns false if
+    /// the path does not lead to a split.
+    pub fn set_ratio(&mut self, path: &[bool], ratio: f32) -> bool {
+        let mut node = &mut self.root;
+        for &go_second in path {
+            match node {
+                Node::Split { first, second, .. } => {
+                    node = if go_second { second } else { first };
+                }
+                Node::Leaf(_) => return false,
+            }
+        }
+        match node {
+            Node::Split { ratio: slot, .. } => {
+                *slot = ratio.clamp(0.08, 0.92);
+                true
+            }
+            Node::Leaf(_) => false,
+        }
+    }
+
+    /// The first leaf below the node reached by `path`, for geometry lookups.
+    #[must_use]
+    pub fn leaf_under(&self, path: &[bool]) -> Option<usize> {
+        let mut node = &self.root;
+        for &go_second in path {
+            match node {
+                Node::Split { first, second, .. } => {
+                    node = if go_second { second } else { first };
+                }
+                Node::Leaf(_) => return None,
+            }
+        }
+        fn first_leaf(node: &Node) -> usize {
+            match node {
+                Node::Leaf(id) => *id,
+                Node::Split { first, .. } => first_leaf(first),
+            }
+        }
+        Some(first_leaf(node))
     }
 
     /// Remove a pane. Its sibling takes over the parent's space. Removing the last
@@ -149,6 +195,30 @@ impl SplitTree {
             (index + leaves.len() - 1) % leaves.len()
         };
         Some(leaves[next])
+    }
+}
+
+/// Equalise the ratios of every split matching `direction` in the subtree: a
+/// same-direction child counts by its units, another-direction subtree counts
+/// as one band. Returns this subtree's units for the parent.
+fn rebalance(node: &mut Node, direction: Direction) -> usize {
+    match node {
+        Node::Leaf(_) => 1,
+        Node::Split {
+            direction: here,
+            ratio,
+            first,
+            second,
+        } => {
+            let a = rebalance(first, direction);
+            let b = rebalance(second, direction);
+            if *here == direction {
+                *ratio = a as f32 / (a + b) as f32;
+                a + b
+            } else {
+                1
+            }
+        }
     }
 }
 
@@ -294,5 +364,73 @@ mod tests {
     fn a_single_pane_has_no_neighbour() {
         let tree = SplitTree::new();
         assert_eq!(tree.neighbour(0, true), None);
+    }
+}
+
+#[cfg(test)]
+mod equal_split_tests {
+    use super::*;
+
+    fn shares(node: &Node, size: f32, out: &mut Vec<(usize, f32)>) {
+        match node {
+            Node::Leaf(id) => out.push((*id, size)),
+            Node::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let _ = direction;
+                shares(first, size * ratio, out);
+                shares(second, size * (1.0 - ratio), out);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_splits_in_one_direction_give_equal_panes() {
+        let mut tree = SplitTree::new();
+        assert_eq!(tree.split(0, Direction::Vertical), Some(1));
+        assert_eq!(tree.split(1, Direction::Vertical), Some(2));
+        let mut got = Vec::new();
+        shares(tree.root(), 1.0, &mut got);
+        got.sort_by_key(|(id, _)| *id);
+        assert_eq!(got.len(), 3);
+        for (_, size) in &got {
+            assert!((*size - 1.0 / 3.0).abs() < 1e-5, "unequal: {got:?}");
+        }
+    }
+
+    #[test]
+    fn horizontal_split_does_not_disturb_vertical_bands() {
+        let mut tree = SplitTree::new();
+        tree.split(0, Direction::Vertical);
+        tree.split(1, Direction::Vertical);
+        tree.split(0, Direction::Horizontal);
+        // Vertical bands: pane 0 (now split horizontally) still gets 1/3.
+        let mut got = Vec::new();
+        shares(tree.root(), 1.0, &mut got);
+        let row: Vec<_> = got.iter().filter(|(id, _)| *id == 0 || *id == 3).collect();
+        let sum: f32 = row.iter().map(|(_, s)| *s).sum();
+        assert!((sum - 1.0 / 3.0).abs() < 1e-5, "band is {sum}");
+    }
+
+    #[test]
+    fn set_ratio_walks_paths_and_clamps() {
+        let mut tree = SplitTree::new();
+        tree.split(0, Direction::Vertical);
+        tree.split(1, Direction::Vertical);
+        assert!(tree.set_ratio(&[], 0.4));
+        assert!(tree.set_ratio(&[true], 0.99));
+        if let Node::Split { ratio, second, .. } = tree.root() {
+            assert!((ratio - 0.4).abs() < 1e-6);
+            if let Node::Split { ratio, .. } = second.as_ref() {
+                assert!((ratio - 0.92).abs() < 1e-6);
+            } else {
+                panic!("expected nested split");
+            }
+        }
+        assert!(!tree.set_ratio(&[true, false], 0.5)); // leaf path, not a split
+        assert!(tree.leaf_under(&[true]).is_some());
     }
 }
