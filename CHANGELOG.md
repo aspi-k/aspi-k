@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Select all + conformance tests**: `Terminal::select_all()` selects the whole
+  buffer (scrollback + visible screen); palette action + `select_all` bound to
+  `Ctrl+Shift+A`. Added VT tests for DECAWM overwrite behaviour, DECSTBM scroll
+  regions and wrapped-line reflow on resize.
 - **Clear scrollback**: `Terminal::clear_scrollback()` purges history while
   keeping the visible screen and rebasing/dropping OSC 8 links, OSC 133 prompts
   and command blocks; palette action + `clear_scrollback` bound to `Ctrl+Shift+K`

@@ -788,6 +788,7 @@ enum Command {
     ShrinkPane,
     RotateSplit,
     ClearScrollback,
+    SelectAll,
     CopyLastCmd,
     CopyLastOutput,
     ScrollToLastCommandOutput,
@@ -2002,6 +2003,7 @@ impl TerminalApp {
         items.push(("Minimize window".to_string(), Command::WindowMinimize));
         items.push(("Maximize / restore window".to_string(), Command::WindowZoom));
         items.push(("Toggle fullscreen".to_string(), Command::WindowFullscreen));
+        items.push(("Select all".to_string(), Command::SelectAll));
         items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
@@ -2053,6 +2055,7 @@ impl TerminalApp {
             Command::ShrinkPane => self.resize_focused_pane(-0.05, cx),
             Command::RotateSplit => self.rotate_focused_split(cx),
             Command::ClearScrollback => self.clear_scrollback(cx),
+            Command::SelectAll => self.select_all(cx),
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
                     && !command.command.is_empty()
@@ -2597,6 +2600,14 @@ impl TerminalApp {
         if stats_enabled() {
             eprintln!("aspi-k: cleared scrollback");
         }
+        cx.notify();
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.select_all();
+        tab.refresh(&palette);
         cx.notify();
     }
 
@@ -4600,6 +4611,7 @@ impl TerminalApp {
             "shrink_pane" => self.resize_focused_pane(-0.05, cx),
             "rotate_split" => self.rotate_focused_split(cx),
             "clear_scrollback" => self.clear_scrollback(cx),
+            "select_all" => self.select_all(cx),
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {

@@ -51,8 +51,8 @@ text; and a native binary that starts in milliseconds. That's the whole premise.
 
 Pre-0.1.0, everything below is implemented and covered by the test suite:
 
-- **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection,
-  copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1006), cursor shapes
+- **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection
+  (including select-all across scrollback), copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1006), cursor shapes
   and blink, search, scrollback with a click/drag scrollbar, font fallback,
   font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,
   alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
@@ -179,6 +179,7 @@ Defaults (all except `Alt+1..9` and overlay/search editing keys can be remapped 
 | `zoom_in` / `zoom_out` / `zoom_reset` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `prompt_up` / `prompt_down` | `Alt+Shift+Up/Down` |
 | `settings` | `Ctrl+,` | `reopen_tab` | `Ctrl+Shift+R` |
 | `pane_maximize` | `Ctrl+Shift+M` | `clear_scrollback` | `Ctrl+Shift+K` |
+| `select_all` | `Ctrl+Shift+A` | | |
 | `duplicate_tab` | unbound | `rename_tab` | unbound |
 
 Mouse: drag a tab to reorder · drag a split divider to resize · drag the right-edge

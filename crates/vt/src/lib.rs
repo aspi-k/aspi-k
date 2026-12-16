@@ -1228,6 +1228,19 @@ impl Terminal {
         }
     }
 
+    /// Select the entire buffer, scrollback included.
+    pub fn select_all(&mut self) {
+        let history = self.term.history_size() as i32;
+        let start = Point::new(Line(-history), Column(0));
+        let end = Point::new(
+            Line(self.rows as i32 - 1),
+            Column(self.cols.saturating_sub(1)),
+        );
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+    }
+
     /// Drop the selection.
     pub fn selection_clear(&mut self) {
         self.term.selection = None;
@@ -2157,6 +2170,62 @@ mod damage_tests {
         let damage = t.take_damage();
         t.update_snapshot(&palette, &mut snap, &damage);
         assert_eq!(snap, t.snapshot(&palette));
+    }
+}
+
+#[cfg(test)]
+mod select_all_tests {
+    use super::*;
+
+    #[test]
+    fn select_all_includes_scrollback_and_visible_rows() {
+        let mut t = Terminal::new(20, 3, 100);
+        for i in 0..8 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        t.feed(b"last");
+        t.select_all();
+        let text = t.selection_text().unwrap();
+        assert!(text.contains("line0"), "scrollback missing: {text:?}");
+        assert!(text.contains("last"), "visible row missing: {text:?}");
+        assert!(t.selection_bounds().is_some());
+    }
+}
+
+#[cfg(test)]
+mod dec_mode_tests {
+    use super::*;
+
+    #[test]
+    fn autowrap_disabled_overwrites_right_margin_without_wrapping() {
+        let mut t = Terminal::new(5, 3, 0);
+        t.feed(b"\x1b[?7lABCDEFGH");
+        assert_eq!(t.lines()[0], "ABCDH");
+        assert_eq!(t.lines()[1], "");
+    }
+
+    #[test]
+    fn scroll_region_limits_scrolling() {
+        let mut t = Terminal::new(10, 5, 0);
+        t.feed(b"\x1b[2J\x1b[H0\r\n1\r\n2\r\n3\r\n4");
+        // Region rows 2..4 (1-based) -> lines 1..=3.
+        t.feed(b"\x1b[2;4r\x1b[4;1H\nX");
+        let lines = t.lines();
+        assert_eq!(lines[0], "0", "above region is untouched");
+        assert_eq!(lines[1], "2", "region scrolled up");
+        assert_eq!(lines[2], "3");
+        assert_eq!(lines[3], "X");
+        assert_eq!(lines[4], "4", "below region is untouched");
+    }
+
+    #[test]
+    fn resize_reflows_wrapped_lines() {
+        let mut t = Terminal::new(5, 3, 100);
+        t.feed(b"abcdefghij");
+        assert_eq!(t.lines()[0], "abcde");
+        assert_eq!(t.lines()[1], "fghij");
+        t.resize(10, 3);
+        assert_eq!(t.lines()[0], "abcdefghij");
     }
 }
 
