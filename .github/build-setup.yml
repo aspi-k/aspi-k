@@ -17,4 +17,4 @@
       libxcb-shm0-dev libxcb-composite0-dev libxcb-xkb-dev \
       libxcb-image0-dev libxcb-keysyms1-dev libxcb-render0-dev \
       libxcb-sync-dev libxcb-xinerama0-dev libxcb-icccm4-dev \
-      libxcb-xinput-dev libxcb-xcursor-dev
+      libxcb-xinput-dev libxcb-cursor-dev
