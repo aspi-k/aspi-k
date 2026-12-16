@@ -57,8 +57,10 @@ via `git-cliff` and hand-curated before release.
   that publishes them on GitHub Releases and notarises DMGs when Apple secrets
   are configured; notarisation documented.
 - **SSH profiles (first slice)**: `Profile.ssh = "[user@]host[:port]"` launches
-  system `ssh` on the pty; extra profile `args` are ssh options; profile CRUD
-  form, picker, settings/save-profile and session restore support SSH targets.
+  system `ssh` on the pty; optional `Profile.remote_command` runs a command after
+  connecting; extra profile `args` are ssh options; profile CRUD form, picker,
+  settings/save-profile and session restore support SSH targets.
+- **Keys editor**: duplicate chord warnings in the Keys page.
 - **Dirty-row tracking**: `aspi-k-vt` exposes emulator damage (`take_damage`,
   `DirtyRow`, `Damage`) and incremental `update_snapshot`; the app re-snapshots
   only damaged rows; `aspi-k-view` keeps a shared per-row prepared-run cache and

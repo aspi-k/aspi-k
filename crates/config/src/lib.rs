@@ -73,6 +73,9 @@ pub struct Profile {
     /// SSH destination (`[user@]host[:port]`) launched through the system `ssh`.
     /// When set, this profile is an SSH connection instead of a local shell.
     pub ssh: Option<String>,
+    /// Optional command run on the remote host after connecting (e.g. `tmux attach`).
+    /// Only used when `ssh` is set.
+    pub remote_command: Option<String>,
     /// Local shell arguments, or extra `ssh` options when `ssh` is set.
     pub args: Vec<String>,
     /// Working directory. A leading `~` is expanded to `$HOME`.
@@ -600,6 +603,7 @@ mod save_tests {
             Profile {
                 shell: Some("/bin/zsh".into()),
                 ssh: None,
+                remote_command: None,
                 args: vec!["-l".into()],
                 cwd: Some("/tmp".into()),
                 env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
@@ -629,6 +633,14 @@ mod key_tests {
         assert_eq!(profile.ssh.as_deref(), Some("deploy@example.com:2222"));
         assert!(profile.is_ssh());
         assert_eq!(profile.args, vec!["-o", "ServerAliveInterval=30"]);
+        assert!(profile.remote_command.is_none());
+
+        let with_cmd =
+            parse("[profiles.tmux]\nssh = \"dev@box\"\nremote_command = \"tmux attach\"").unwrap();
+        assert_eq!(
+            with_cmd.profiles["tmux"].remote_command.as_deref(),
+            Some("tmux attach")
+        );
         assert!(!Profile::default().is_ssh());
 
         // Old config without `ssh` still parses.

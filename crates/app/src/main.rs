@@ -185,6 +185,18 @@ fn parse_arg_list(raw: &str) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+/// Other actions currently bound to the same chord (case-insensitive).
+fn key_conflicts(
+    keys: &std::collections::BTreeMap<String, String>,
+    action: &str,
+    chord: &str,
+) -> Vec<String> {
+    keys.iter()
+        .filter(|(other, bound)| other.as_str() != action && bound.eq_ignore_ascii_case(chord))
+        .map(|(other, _)| other.clone())
+        .collect()
+}
+
 /// Human summary of a profile's command for the picker/settings lists.
 fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
     let mut summary = if profile.is_ssh() {
@@ -198,6 +210,12 @@ fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
     if !profile.args.is_empty() {
         summary.push(' ');
         summary.push_str(&profile.args.join(" "));
+    }
+    if let Some(command) = &profile.remote_command
+        && !command.trim().is_empty()
+    {
+        summary.push_str(" · ");
+        summary.push_str(command.trim());
     }
     summary
 }
@@ -268,6 +286,14 @@ impl Pane {
                 args.push(port);
             }
             args.push(destination);
+            if let Some(command) = profile
+                .remote_command
+                .as_deref()
+                .map(str::trim)
+                .filter(|cmd| !cmd.is_empty())
+            {
+                args.push(command.to_string());
+            }
             ("ssh".to_string(), args, target.clone())
         } else {
             (
@@ -2037,6 +2063,7 @@ impl TerminalApp {
         let profile = aspi_k_config::Profile {
             shell: if is_ssh { None } else { Some(shell.clone()) },
             ssh,
+            remote_command: None,
             args: Vec::new(),
             cwd: if is_ssh { None } else { pane.current_cwd() },
             env: std::collections::BTreeMap::new(),
@@ -2247,6 +2274,10 @@ impl TerminalApp {
                         value: profile.ssh.clone().unwrap_or_default(),
                     },
                     FormField {
+                        label: "Remote command",
+                        value: profile.remote_command.clone().unwrap_or_default(),
+                    },
+                    FormField {
                         label: "Args",
                         value: profile.args.join(" "),
                     },
@@ -2282,6 +2313,10 @@ impl TerminalApp {
                     FormField {
                         label: "SSH target",
                         value: pane.ssh_target.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Remote command",
+                        value: String::new(),
                     },
                     FormField {
                         label: "Args",
@@ -2394,19 +2429,22 @@ impl TerminalApp {
             FormKind::Profile { original } => {
                 let name = value(0);
                 let ssh = value(2);
+                let remote_command = value(3);
                 if name.is_empty() {
                     Err("Profile name cannot be empty".to_string())
                 } else if ssh.chars().any(char::is_whitespace) {
                     Err("SSH target cannot contain whitespace".to_string())
+                } else if remote_command.chars().any(char::is_control) {
+                    Err("Remote command cannot contain control characters".to_string())
                 } else if original.as_deref() != Some(name.as_str())
                     && self.config.profiles.contains_key(&name)
                 {
                     Err(format!("A profile named {name:?} already exists"))
                 } else {
                     let shell = value(1);
-                    let args = parse_arg_list(&value(3))?;
-                    let cwd = value(4);
-                    let env = parse_env_list(&value(5))?;
+                    let args = parse_arg_list(&value(4))?;
+                    let cwd = value(5);
+                    let env = parse_env_list(&value(6))?;
                     if let Some(old) = original
                         && old != &name
                     {
@@ -2420,6 +2458,11 @@ impl TerminalApp {
                         aspi_k_config::Profile {
                             shell: if shell.is_empty() { None } else { Some(shell) },
                             ssh: if ssh.is_empty() { None } else { Some(ssh) },
+                            remote_command: if remote_command.is_empty() {
+                                None
+                            } else {
+                                Some(remote_command)
+                            },
                             args,
                             cwd: if cwd.is_empty() { None } else { Some(cwd) },
                             env,
@@ -3010,6 +3053,11 @@ impl TerminalApp {
                     .unwrap_or_else(|| "(unbound)".to_string());
                 let bound = resolved.contains_key(action);
                 let overridden = overrides.contains_key(action);
+                let conflicts = if bound {
+                    key_conflicts(&resolved, action, &chord)
+                } else {
+                    Vec::new()
+                };
                 let rebind_action = action.clone();
                 let unbind_action = action.clone();
                 let reset_action = action.clone();
@@ -3033,8 +3081,16 @@ impl TerminalApp {
                             )
                             .child(
                                 div()
-                                    .text_color(rgb(0x00a9_b9cf))
-                                    .child(SharedString::from(chord)),
+                                    .text_color(rgb(if conflicts.is_empty() {
+                                        0x00a9_b9cf
+                                    } else {
+                                        0x00fbbf24
+                                    }))
+                                    .child(SharedString::from(if conflicts.is_empty() {
+                                        chord
+                                    } else {
+                                        format!("{chord} ⚠ {}", conflicts.join(", "))
+                                    })),
                             ),
                     )
                     .child(
@@ -3293,7 +3349,7 @@ impl TerminalApp {
                 "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16"
             }
             FormKind::Profile { .. } => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target overrides shell"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target/remote command override shell"
             }
             FormKind::Font => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
@@ -5463,6 +5519,20 @@ mod keymap_tests {
             TerminalApp::encode_key_with_mode(&ks, 8 | 16, 1).as_deref(),
             Some(b"\x1b[97;1;97u".as_slice())
         );
+    }
+
+    #[test]
+    fn key_conflicts_reports_duplicate_chords() {
+        let keys = std::collections::BTreeMap::from([
+            ("new_tab".to_string(), "ctrl-shift-t".to_string()),
+            ("other".to_string(), "ctrl-shift-t".to_string()),
+            ("search".to_string(), "ctrl-shift-f".to_string()),
+        ]);
+        assert_eq!(
+            key_conflicts(&keys, "new_tab", "ctrl-shift-t"),
+            vec!["other".to_string()]
+        );
+        assert!(key_conflicts(&keys, "search", "ctrl-shift-f").is_empty());
     }
 
     #[test]

@@ -75,9 +75,9 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
   hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
   **iTerm2 `.colorschemes`**, **Windows Terminal JSON**, and **base16**,
-  configurable keymap, profiles (shell or **SSH** target, args with shell-style
-  quoting, cwd, env), "save current shell as profile" (saves SSH panes as SSH
-  profiles).
+  configurable keymap with duplicate-chord warnings, profiles (shell or **SSH**
+  target + optional remote command, args with shell-style quoting, cwd, env),
+  "save current shell as profile" (saves SSH panes as SSH profiles).
 - **Settings panel** — tabbed editor for appearance, profiles, keybindings and
   general options: theme/font size/family/fallbacks, theme import and colour
   overrides with validation, profile CRUD (shell or SSH target, args, cwd, env,
@@ -96,7 +96,7 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   resize from all edges when floating, close button.
 
 **SSH** profiles launch system `ssh` (so `~/.ssh/config`, agents, keys and
-known_hosts work); **not yet:** native `russh`, SFTP, port forwarding, serial
+known_hosts work) and can run an optional `remote_command` (e.g. `tmux attach`); **not yet:** native `russh`, SFTP, port forwarding, serial
 (M5), auto-update, signed/notarised macOS builds, deb/AppImage/dmg packages,
 sixel/inline images, full `esctest` driver integration (the `vttest` smoke
 runner is wired in CI, and the same runner accepts an `esctest` CLI when
@@ -140,6 +140,7 @@ env = { EDITOR = "nvim" }
 
 [profiles.prod]
 ssh = "deploy@example.com:2222"     # [user@]host[:port] via system ssh
+remote_command = "tmux attach"       # optional command run after connecting
 args = ["-o", "ServerAliveInterval=30"]  # extra ssh options
 
 [keys]

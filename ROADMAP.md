@@ -19,10 +19,10 @@ This file is the authoritative public roadmap.
 | **G. M4** | Splits (equal rebalancing, draggable dividers), command palette, settings panel (persisted), named layouts + default layout, session restore, multi-window |
 | **H. Protocol polish** | OSC 52 clipboard (write + opt-in read), kitty keyboard protocol (flags/events/alternate/associated text), OSC 133 command blocks, headless `vttest` conformance runner in CI, `cargo fuzz` target |
 | **I. Dirty-row tracking** | `vt` exposes `alacritty_terminal` damage; snapshot updates only damaged rows; view reuses prepared runs in a shared row cache; bench reports incremental snapshot; perf smoke job in CI |
-| **J. SSH profiles (first slice)** | `ssh = "[user@]host[:port]"` profiles via system `ssh`; profile editor/picker/session restore/save-profile support; extra `args` become ssh options |
+| **J. SSH profiles (first slice)** | `ssh = "[user@]host[:port]"` profiles via system `ssh`, optional `remote_command`; profile editor/picker/session restore/save-profile support; extra `args` become ssh options |
 | **K. CLI, importers & packages** | `--help`/`--version`, About/version + source link in settings; iTerm2/Windows Terminal/base16 theme importers; `.deb`/`.AppImage`/`.dmg` packaging workflow + notarisation hooks; local packaging scripts |
 | **M. Accessibility** | `TerminalView` registers an AccessKit `Role::Terminal` node with visible screen text; tabs, titlebar controls, settings panel/tabs/switches, profile/keybinding buttons, palette, picker and pane menu carry roles, labels and selected/toggled state |
-| **L. UX & efficiency polish** | Adaptive idle poll loop (8 ms active → 40 ms idle), session save time-based, strip release binary, ligature toggle (`[font] ligatures`), reopen closed tab, duplicate tab, pane maximize, OSC 133 output extraction + palette copy/scroll actions, visual bell tab indicator, middle-click tab close, quoted profile args, primary-window session ownership for multi-window |
+| **L. UX & efficiency polish** | Adaptive idle poll loop (8 ms active → 40 ms idle), session save time-based, strip release binary, ligature toggle (`[font] ligatures`), reopen closed tab, duplicate tab, pane maximize, OSC 133 output extraction + palette copy/scroll actions, visual bell tab indicator, middle-click tab close, quoted profile args, primary-window session ownership for multi-window, keybinding duplicate-chord warnings |
 
 ## Now
 
