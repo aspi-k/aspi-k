@@ -9,7 +9,7 @@
 //! # Threading and repaint model
 //!
 //! The pty reader runs on its own thread and pushes chunks into an `mpsc` channel.
-//! One task on the app's background executor ticks every [`POLL_INTERVAL`], drains
+//! One task on the app's background executor ticks every [`POLL_ACTIVE_INTERVAL`], drains
 //! every tab, resizes and blinks the active one, and calls `cx.notify()` at most
 //! once per tick — never once per byte (invariant I2). Bounded per tick (I7), so a
 //! firehose producer cannot starve the renderer.
@@ -53,8 +53,14 @@ const TAB_IDLE: u32 = 0x0010_1620;
 /// Monospace family. M3 replaces this with a user-configured font + fallback chain.
 const FONT: &str = "DejaVu Sans Mono";
 
-/// How often we drain pty channels. One frame at 120 Hz is 8.3 ms.
-const POLL_INTERVAL: Duration = Duration::from_millis(8);
+/// Active drain cadence: one frame at 120 Hz is 8.3 ms.
+const POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(8);
+/// Idle cadence after a short quiet period (cuts wakeups/CPU while still fast).
+const POLL_IDLE_INTERVAL: Duration = Duration::from_millis(40);
+/// Stay on the active cadence for this long after pty output or user input.
+const POLL_BACKOFF_AFTER: Duration = Duration::from_millis(800);
+/// Session persistence cadence (time-based, not per tick).
+const SESSION_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Width of the client-side decoration shadow inset, in pixels.
 const SHADOW_INSET: f32 = 8.0;
@@ -427,6 +433,10 @@ impl Pane {
     }
 
     fn blink(&mut self) -> bool {
+        if !self.term.cursor_visible() || self.term.cursor_shape() == aspi_k_vt::CursorShape::Hidden
+        {
+            return false;
+        }
         if self.last_blink.elapsed() >= Duration::from_millis(530) {
             self.last_blink = Instant::now();
             self.cursor_on = !self.cursor_on;
@@ -593,6 +603,9 @@ fn format_env(env: &std::collections::BTreeMap<String, String>) -> String {
 #[derive(Clone)]
 enum Command {
     NewWindow,
+    ReopenTab,
+    DuplicateTab,
+    TogglePaneMaximize,
     SaveProfile,
     SaveLayout,
     LoadLayout(String),
@@ -629,6 +642,8 @@ struct Tab {
     panes: std::collections::BTreeMap<usize, Pane>,
     tree: split::SplitTree,
     focused: usize,
+    /// When set, only this pane is rendered (pane maximize/zoom).
+    maximized: Option<usize>,
 }
 
 impl Tab {
@@ -637,12 +652,22 @@ impl Tab {
     }
 
     fn new_with_profile(palette: &Palette, config: &Config, profile: Option<&str>) -> Self {
+        Self::new_with_profile_at(palette, config, profile, None)
+    }
+
+    fn new_with_profile_at(
+        palette: &Palette,
+        config: &Config,
+        profile: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Self {
         let mut panes = std::collections::BTreeMap::new();
-        panes.insert(0, Pane::spawn(palette, config, profile));
+        panes.insert(0, Pane::spawn_at(palette, config, profile, cwd));
         Self {
             panes,
             tree: split::SplitTree::new(),
             focused: 0,
+            maximized: None,
         }
     }
 
@@ -657,6 +682,7 @@ impl Tab {
             panes,
             tree,
             focused,
+            maximized: None,
         }
     }
 
@@ -768,12 +794,22 @@ impl Tab {
         self.panes
             .insert(new_id, Pane::spawn(palette, config, profile.as_deref()));
         self.focused = new_id;
+        self.maximized = None;
         Some(new_id)
     }
 
     fn focus(&mut self, id: usize) {
         if self.panes.contains_key(&id) {
+            if self.focused != id {
+                self.maximized = None;
+            }
             self.focused = id;
+        }
+    }
+
+    fn toggle_maximize(&mut self) {
+        if self.maximized.take().is_none() && self.tree.len() > 1 {
+            self.maximized = Some(self.focused);
         }
     }
 
@@ -784,6 +820,9 @@ impl Tab {
         }
         let closing = self.focused;
         let next = self.tree.neighbour(closing, true).unwrap_or(0);
+        if self.maximized == Some(closing) {
+            self.maximized = None;
+        }
         self.tree.remove(closing);
         self.panes.remove(&closing);
         self.focused = next;
@@ -830,6 +869,11 @@ struct TerminalApp {
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
+    /// Timestamp of the last user input, so the poll loop stays on the fast
+    /// cadence briefly after typing.
+    last_input: Instant,
+    /// Recently closed tabs (session trees) for Reopen closed tab.
+    closed_tabs: Vec<session::SessionNode>,
     /// Resolved keymap: action name -> chord, from config defaults + [keys].
     keys: std::collections::BTreeMap<String, String>,
     /// Left button is dragging the scrollbar thumb/track.
@@ -908,9 +952,6 @@ fn open_uri(uri: &str) {
 
 /// Items in the pane context menu, in order.
 const MENU_ITEMS: [&str; 4] = ["Split Right", "Split Down", "Close Pane", "New Tab Here"];
-
-/// Save the session roughly every this many poll ticks (a couple of seconds).
-const SESSION_EVERY: u64 = 40;
 
 impl TerminalApp {
     fn new(cx: &mut Context<Self>) -> Self {
@@ -1017,6 +1058,8 @@ impl TerminalApp {
             key_capture: None,
             commands: None,
             last_session: None,
+            last_input: Instant::now(),
+            closed_tabs: Vec::new(),
             keys,
             scrollbar_drag: false,
             tab_drag: None,
@@ -1070,18 +1113,27 @@ impl TerminalApp {
     fn spawn_poll_task(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
+            let mut interval = POLL_ACTIVE_INTERVAL;
+            let mut last_activity = Instant::now();
+            let mut last_session_save = Instant::now();
             loop {
-                cx.background_executor().timer(POLL_INTERVAL).await;
+                cx.background_executor().timer(interval).await;
                 ticks += 1;
+                let save_session = last_session_save.elapsed() >= SESSION_INTERVAL;
+                if save_session {
+                    last_session_save = Instant::now();
+                }
 
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
                     let mut changed = false;
                     let mut any_alive = false;
+                    let mut pty_activity = false;
                     for tab in &mut app.tabs {
                         for pane in tab.panes.values_mut() {
                             let (alive, dirty) = pane.drain(&palette);
                             any_alive |= alive;
+                            pty_activity |= dirty;
                             changed |= dirty;
                         }
                     }
@@ -1121,18 +1173,28 @@ impl TerminalApp {
                         }
                     }
                     changed |= app.reload_config_if_changed(cx);
-                    if ticks.is_multiple_of(SESSION_EVERY) {
+                    if save_session {
                         app.save_session();
                     }
                     if changed {
                         cx.notify();
                     }
-                    any_alive
+                    let recent_input = app.last_input.elapsed() < Duration::from_millis(300);
+                    (any_alive, pty_activity || recent_input)
                 });
 
                 match outcome {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok((true, activity)) => {
+                        if activity {
+                            last_activity = Instant::now();
+                        }
+                        interval = if last_activity.elapsed() < POLL_BACKOFF_AFTER {
+                            POLL_ACTIVE_INTERVAL
+                        } else {
+                            POLL_IDLE_INTERVAL
+                        };
+                    }
+                    Ok((false, _)) => {
                         if stats_enabled() {
                             eprintln!("aspi-k: every session ended after {ticks} ticks");
                         }
@@ -1518,6 +1580,7 @@ impl TerminalApp {
                     .font_family(self.config.font.family.clone())
                     .font_fallbacks(self.config.font.fallbacks.clone())
                     .font_size(px(self.config.font.size * self.zoom))
+                    .ligatures(self.config.font.ligatures)
                     .highlights(highlights),
             )
     }
@@ -1525,14 +1588,22 @@ impl TerminalApp {
     /// The profile picker overlay: a centred list of profiles with one highlighted.
     /// Every entry the command palette can run, in a stable order.
     fn command_items(&self) -> Vec<(String, Command)> {
-        let mut items = vec![
-            ("New window".to_string(), Command::NewWindow),
+        let mut items = vec![("New window".to_string(), Command::NewWindow)];
+        if !self.closed_tabs.is_empty() {
+            items.push(("Reopen closed tab".to_string(), Command::ReopenTab));
+        }
+        items.push(("Duplicate tab".to_string(), Command::DuplicateTab));
+        items.push((
+            "Toggle pane maximize".to_string(),
+            Command::TogglePaneMaximize,
+        ));
+        items.extend([
             (
                 "Save profile from this tab…".to_string(),
                 Command::SaveProfile,
             ),
             ("Save layout as…".to_string(), Command::SaveLayout),
-        ];
+        ]);
         for (name, tabs) in session::load_layouts(&session::layouts_path()) {
             items.push((
                 format!("Layout: {name} ({} tabs)", tabs.len()),
@@ -1602,6 +1673,12 @@ impl TerminalApp {
         }
         match command {
             Command::NewWindow => self.open_new_window(cx),
+            Command::ReopenTab => self.reopen_closed_tab(cx),
+            Command::DuplicateTab => self.duplicate_tab(cx),
+            Command::TogglePaneMaximize => {
+                self.active_tab_mut().toggle_maximize();
+                cx.notify();
+            }
             Command::SaveProfile => {
                 self.profile_prompt = Some(String::new());
                 cx.notify();
@@ -1943,6 +2020,12 @@ impl TerminalApp {
 
     fn toggle_clipboard_read(&mut self, cx: &mut Context<Self>) {
         self.config.clipboard_read = !self.config.clipboard_read;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn toggle_ligatures(&mut self, cx: &mut Context<Self>) {
+        self.config.font.ligatures = !self.config.font.ligatures;
         self.persist_config();
         cx.notify();
     }
@@ -2678,6 +2761,34 @@ impl TerminalApp {
                     .gap_2()
                     .px_3()
                     .py_1()
+                    .child("Ligatures")
+                    .child(
+                        div()
+                            .id("ligatures-toggle")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_ligatures(cx);
+                            }))
+                            .child(if self.config.font.ligatures {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
                     .child(
                         div().flex().flex_col().gap_0p5().child("Font").child(
                             div()
@@ -3270,6 +3381,12 @@ impl TerminalApp {
         match action {
             "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
+            "reopen_tab" => self.reopen_closed_tab(cx),
+            "duplicate_tab" => self.duplicate_tab(cx),
+            "pane_maximize" => {
+                self.active_tab_mut().toggle_maximize();
+                cx.notify();
+            }
             "close_pane" => {
                 let closed = self.active_tab_mut().close_focused();
                 if closed {
@@ -3327,6 +3444,7 @@ impl TerminalApp {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     let prepared = self.active().term.prepare_paste(&text);
                     self.active_mut().write(prepared.as_bytes());
+                    self.last_input = Instant::now();
                 }
             }
             "profile_picker" => self.open_picker(cx),
@@ -3439,10 +3557,50 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn reopen_closed_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.closed_tabs.pop() else {
+            return;
+        };
+        let tab = Tab::from_session(&self.palette, &self.config, &node);
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        if stats_enabled() {
+            eprintln!("aspi-k tabs: reopened closed tab");
+        }
+        cx.notify();
+    }
+
+    fn duplicate_tab(&mut self, cx: &mut Context<Self>) {
+        let focused = self.active_tab().focused();
+        let profile = focused.profile.clone();
+        let cwd = focused.current_cwd();
+        let tab = Tab::new_with_profile_at(
+            &self.palette,
+            &self.config,
+            profile.as_deref(),
+            cwd.as_deref().map(std::path::Path::new),
+        );
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        if stats_enabled() {
+            eprintln!(
+                "aspi-k tabs: duplicated -> {} tabs, active {}",
+                self.tabs.len(),
+                self.active
+            );
+        }
+        cx.notify();
+    }
+
     /// Close the tab at `index`. Closing the last tab closes the window.
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
+        }
+        let node = self.tabs[index].session_node();
+        self.closed_tabs.push(node);
+        if self.closed_tabs.len() > 10 {
+            self.closed_tabs.remove(0);
         }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
@@ -3915,6 +4073,7 @@ impl TerminalApp {
             return;
         };
         self.typed += 1;
+        self.last_input = Instant::now();
         self.active_mut().write(&bytes);
     }
 
@@ -4490,8 +4649,13 @@ impl Render for TerminalApp {
                             ),
                     )
                     .child({
+                        let maximized = self.active_tab().maximized;
                         let tree = self.active_tab().tree.root().clone();
-                        self.render_tree(&tree, &[], cx)
+                        if let Some(id) = maximized {
+                            self.render_pane(id, cx).into_any_element()
+                        } else {
+                            self.render_tree(&tree, &[], cx)
+                        }
                     }),
             )
             .when(self.profile_prompt.is_some(), |shell| {
@@ -4852,6 +5016,7 @@ impl EntityInputHandler for TerminalApp {
         }
         let prepared = self.active().term.prepare_paste(text);
         self.active_mut().write(prepared.as_bytes());
+        self.last_input = Instant::now();
     }
 
     /// Composition update. The terminal cannot show preedit inside the child's
@@ -5071,6 +5236,37 @@ mod keymap_tests {
             .expect("split");
         assert_eq!(tab.pane(new_id).profile.as_deref(), Some("work"));
         assert_eq!(tab.focused, new_id);
+        for pane in tab.panes.values_mut() {
+            if let Some(pty) = pane.pty.as_mut() {
+                let _ = pty.kill();
+            }
+        }
+    }
+
+    #[test]
+    fn pane_maximize_only_toggles_when_split_and_clears_on_focus_change() {
+        let palette = Palette::one_dark();
+        let mut config = Config::default();
+        config.profiles.insert(
+            "work".to_string(),
+            aspi_k_config::Profile {
+                shell: Some("/bin/sh".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut tab = Tab::new_with_profile(&palette, &config, Some("work"));
+        tab.toggle_maximize();
+        assert_eq!(tab.maximized, None, "single pane cannot maximize");
+        let new_id = tab
+            .split(&palette, &config, split::Direction::Horizontal)
+            .expect("split");
+        tab.toggle_maximize();
+        assert_eq!(tab.maximized, Some(new_id));
+        tab.toggle_maximize();
+        assert_eq!(tab.maximized, None);
+        tab.toggle_maximize();
+        tab.focus(0);
+        assert_eq!(tab.maximized, None, "focus change unmaximizes");
         for pane in tab.panes.values_mut() {
             if let Some(pty) = pane.pty.as_mut() {
                 let _ = pty.kill();

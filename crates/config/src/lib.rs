@@ -114,6 +114,9 @@ pub struct Font {
     pub family: String,
     /// Point size in logical pixels.
     pub size: f32,
+    /// Enable OpenType ligatures/contextual alternates (`calt`) when the font
+    /// provides them. Disable for strict one-glyph-per-cell rendering.
+    pub ligatures: bool,
     /// Families shaped for glyphs the primary family lacks (emoji, symbols,
     /// powerline, CJK...). Tried in order.
     pub fallbacks: Vec<String>,
@@ -124,6 +127,7 @@ impl Default for Font {
         Self {
             family: "DejaVu Sans Mono".to_string(),
             size: 14.0,
+            ligatures: true,
             fallbacks: vec![
                 "Noto Color Emoji".to_string(),
                 "Symbols Nerd Font".to_string(),
@@ -192,6 +196,9 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("prompt_up", "alt-shift-up"),
         ("prompt_down", "alt-shift-down"),
         ("settings", "ctrl-,"),
+        ("reopen_tab", "ctrl-shift-r"),
+        ("duplicate_tab", ""),
+        ("pane_maximize", "ctrl-shift-m"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -628,6 +635,15 @@ mod key_tests {
         let old = parse("[profiles.local]\nshell = \"/bin/bash\"").unwrap();
         assert!(old.profiles["local"].ssh.is_none());
         assert!(!old.profiles["local"].is_ssh());
+    }
+
+    #[test]
+    fn font_ligatures_default_on_and_parse() {
+        assert!(Font::default().ligatures);
+        let cfg = parse("[font]\nligatures = false").unwrap();
+        assert!(!cfg.font.ligatures);
+        let cfg = parse("[font]\nfamily = \"Mono\"").unwrap();
+        assert!(cfg.font.ligatures, "old configs keep ligatures enabled");
     }
 
     #[test]

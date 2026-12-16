@@ -33,9 +33,9 @@ use std::sync::Arc;
 
 use aspi_k_vt::{CursorShape, Damage, Palette, Rgb, Snapshot, Style as CellStyle};
 use gpui::{
-    App, Bounds, CursorStyle, Element, ElementId, Font, FontStyle, FontWeight, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels, ResizeEdge, Style,
-    TextAlign, TextRun, Window, fill, point, px, relative, size,
+    App, Bounds, CursorStyle, Element, ElementId, Font, FontFeatures, FontStyle, FontWeight,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, Pixels,
+    ResizeEdge, Style, TextAlign, TextRun, Window, fill, point, px, relative, size,
 };
 
 /// Font size in logical pixels. M3 makes this configurable.
@@ -153,10 +153,11 @@ struct RowKey {
     /// `(byte length, fg, bold, italic, underline, strike)` per run.
     runs: Vec<(usize, u32, bool, bool, bool, bool)>,
     font_size_bits: u32,
+    ligatures: bool,
 }
 
 impl RowKey {
-    fn new(text: &str, runs: &[TextRun], font_size: Pixels) -> Self {
+    fn new(text: &str, runs: &[TextRun], font_size: Pixels, ligatures: bool) -> Self {
         Self {
             text: text.to_owned(),
             runs: runs
@@ -173,6 +174,7 @@ impl RowKey {
                 })
                 .collect(),
             font_size_bits: f32::from(font_size).to_bits(),
+            ligatures,
         }
     }
 }
@@ -494,6 +496,7 @@ pub struct TerminalView {
     palette: Palette,
     font: Font,
     font_size: Pixels,
+    ligatures: bool,
     layout: LayoutWatcher,
     cache: ShapedCache,
     row_cache: RowCache,
@@ -525,6 +528,7 @@ impl TerminalView {
                 ..Font::default()
             },
             font_size: px(DEFAULT_FONT_SIZE),
+            ligatures: true,
             layout: LayoutWatcher::new(),
             cache: ShapedCache::new(),
             row_cache: RowCache::new(),
@@ -559,6 +563,18 @@ impl TerminalView {
     #[must_use]
     pub fn font_size(mut self, size: Pixels) -> Self {
         self.font_size = size;
+        self
+    }
+
+    /// Enable or disable OpenType ligatures/contextual alternates (`calt`).
+    #[must_use]
+    pub fn ligatures(mut self, enabled: bool) -> Self {
+        self.ligatures = enabled;
+        self.font.features = if enabled {
+            FontFeatures::default()
+        } else {
+            FontFeatures::disable_ligatures()
+        };
         self
     }
 
@@ -633,7 +649,12 @@ impl TerminalView {
                 strikethrough: None,
             };
             let inked_cells = text.chars().count() as u64;
-            let key = RowKey::new(&text, std::slice::from_ref(&text_run), self.font_size);
+            let key = RowKey::new(
+                &text,
+                std::slice::from_ref(&text_run),
+                self.font_size,
+                self.ligatures,
+            );
             let shaped = match cache.lookup(&key) {
                 Some(hit) => hit,
                 None => {
@@ -801,10 +822,11 @@ impl Element for TerminalView {
         let cols = self.snapshot.cols;
         let rows = self.snapshot.rows;
         let config_key = format!(
-            "{}|{:?}|{}",
+            "{}|{:?}|{}|{}",
             self.font.family,
             self.font.fallbacks,
-            f32::from(self.font_size).to_bits()
+            f32::from(self.font_size).to_bits(),
+            self.ligatures
         );
         self.row_cache.ensure(&config_key, cols, rows);
         let mut rows_built: u64 = 0;
