@@ -687,6 +687,8 @@ impl Pane {
 enum ConfigIoKind {
     Export,
     Import,
+    LayoutsExport,
+    LayoutsImport,
 }
 
 #[derive(Debug, Clone)]
@@ -820,6 +822,8 @@ enum Command {
     OpenConfigFile,
     ExportConfig,
     ImportConfig,
+    ExportLayouts,
+    ImportLayouts,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1627,6 +1631,67 @@ impl TerminalApp {
                     }
                 }
             }
+            ConfigIoKind::LayoutsExport => {
+                let layouts = session::load_layouts(&session::layouts_path());
+                if layouts.is_empty() {
+                    prompt.error = Some("no saved layouts to export".to_string());
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                match session::save_layouts(&path, &layouts) {
+                    Ok(()) => {
+                        if stats_enabled() {
+                            eprintln!(
+                                "aspi-k layouts: exported {} to {}",
+                                layouts.len(),
+                                path.display()
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
+            ConfigIoKind::LayoutsImport => {
+                if !path.is_file() {
+                    prompt.error = Some(format!("file not found: {raw}"));
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                let imported = session::load_layouts(&path);
+                if imported.is_empty() {
+                    prompt.error = Some("no layouts found in file".to_string());
+                    self.config_io_prompt = Some(prompt);
+                    cx.notify();
+                    return;
+                }
+                let target = session::layouts_path();
+                let existing = session::load_layouts(&target);
+                let merged = session::merge_layouts(&existing, &imported);
+                match session::save_layouts(&target, &merged) {
+                    Ok(()) => {
+                        if stats_enabled() {
+                            eprintln!(
+                                "aspi-k layouts: imported {} from {}",
+                                imported.len(),
+                                path.display()
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(err);
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
         }
     }
 
@@ -2098,6 +2163,8 @@ impl TerminalApp {
         items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
         items.push(("Export configuration…".to_string(), Command::ExportConfig));
         items.push(("Import configuration…".to_string(), Command::ImportConfig));
+        items.push(("Export layouts…".to_string(), Command::ExportLayouts));
+        items.push(("Import layouts…".to_string(), Command::ImportLayouts));
         items.push(("Reload configuration".to_string(), Command::ReloadConfig));
         items.push(("Open config file".to_string(), Command::OpenConfigFile));
         items.push(("Clear selection".to_string(), Command::ClearSelection));
@@ -2239,6 +2306,12 @@ impl TerminalApp {
                     error: None,
                 });
                 cx.notify();
+            }
+            Command::ExportLayouts => {
+                self.open_config_io_prompt(ConfigIoKind::LayoutsExport, cx);
+            }
+            Command::ImportLayouts => {
+                self.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
             }
             Command::WindowMinimize => {
                 window.minimize_window();
@@ -2586,6 +2659,8 @@ impl TerminalApp {
         let title = match prompt.kind {
             ConfigIoKind::Export => "Export configuration to",
             ConfigIoKind::Import => "Import configuration from",
+            ConfigIoKind::LayoutsExport => "Export layouts to",
+            ConfigIoKind::LayoutsImport => "Import layouts from",
         };
         let mut body = div()
             .id("config-io-prompt")
@@ -4186,6 +4261,45 @@ impl TerminalApp {
                         cx.notify();
                     }))
                     .child("Save current layout as…"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("layouts-export")
+                            .role(Role::Button)
+                            .aria_label("Export layouts")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::LayoutsExport, cx);
+                            }))
+                            .child("Export layouts…"),
+                    )
+                    .child(
+                        div()
+                            .id("layouts-import")
+                            .role(Role::Button)
+                            .aria_label("Import layouts")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
+                            }))
+                            .child("Import layouts…"),
+                    ),
             )
             .when(default_name.is_some(), |list| {
                 list.child(

@@ -411,6 +411,24 @@ pub fn decode_layouts(text: &str) -> Vec<(String, Vec<SessionNode>)> {
     out
 }
 
+/// Merge imported layouts into existing ones by name: imported entries replace
+/// same-named existing layouts in place (preserving order), new ones append.
+#[must_use]
+pub fn merge_layouts(
+    existing: &[(String, Vec<SessionNode>)],
+    imported: &[(String, Vec<SessionNode>)],
+) -> Vec<(String, Vec<SessionNode>)> {
+    let mut out = existing.to_vec();
+    for (name, tabs) in imported {
+        if let Some(slot) = out.iter_mut().find(|(existing, _)| existing == name) {
+            slot.1 = tabs.clone();
+        } else {
+            out.push((name.clone(), tabs.clone()));
+        }
+    }
+    out
+}
+
 /// Rename a saved layout, preserving order. If `new` already exists it is
 /// overwritten (same semantics as saving a layout under an existing name).
 /// Returns `None` when `old` does not exist.
@@ -598,6 +616,22 @@ mod layout_tests {
         ];
         let text = encode_layouts(&entries);
         assert_eq!(decode_layouts(&text), entries);
+    }
+
+    #[test]
+    fn merge_layouts_replaces_matching_names_and_appends_new() {
+        let existing = vec![
+            ("a".to_string(), vec![leaf(None, None)]),
+            ("b".to_string(), vec![leaf(Some("dev"), None)]),
+        ];
+        let imported = vec![
+            ("b".to_string(), vec![leaf(None, Some("/tmp"))]),
+            ("c".to_string(), vec![leaf(None, None)]),
+        ];
+        let merged = merge_layouts(&existing, &imported);
+        let names: Vec<&str> = merged.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["a", "b", "c"]);
+        assert_eq!(merged[1].1, imported[0].1);
     }
 
     #[test]

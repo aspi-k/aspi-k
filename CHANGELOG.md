@@ -65,6 +65,10 @@ via `git-cliff` and hand-curated before release.
   warnings before saving — duplicate profile names, unterminated/escaped args,
   malformed env/ANSI lists, invalid hex colors, empty font family, and missing
   or unparsable theme import files.
+- **Layout export/import**: Layouts settings page + palette gain export/import
+  prompts; import validates file existence/non-empty layouts and merges by name
+  (imported replaces same-named in place, new appends); `session::merge_layouts`
+  helper tested.
 - **Palette polish + conformance**: palette can clear the selection
   (`clear_selection` action, unbound) and open specific Settings pages directly
   (General/Profiles/Appearance/Layouts/Keys). Added VT tests for wide characters

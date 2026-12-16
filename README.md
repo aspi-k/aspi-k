@@ -76,7 +76,7 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings (including direct General/Profiles/
   Appearance/Layouts/Keys pages), clear selection, layouts (load/set default/rename/delete),
-  reload config / open config file / export / import configuration, copy visible
+  reload config / open config file / export / import config and layouts, copy visible
   screen, reset terminal, font
   picker, window minimize/maximize/fullscreen actions.
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
@@ -89,7 +89,7 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   Keys): theme/font size/family/fallbacks, theme import and colour overrides with
   validation, palette preview swatches, monospace font family picker, profile
   CRUD (shell or SSH target, args, cwd, env, default, duplicate, delete), saved layouts list
-  with Load / Default / Rename / Delete / Save-as, keybinding
+  with Load / Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
   profile/layout, clipboard-read / ligatures / window-opacity / window-blur
   controls, live form validation warnings (duplicate profile name, bad
