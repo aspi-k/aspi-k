@@ -28,6 +28,9 @@ via `git-cliff` and hand-curated before release.
   --example conformance`) wired for `vttest` in CI (esctest CLI accepted when
   installed); `fuzz/` cargo-fuzz target for the VT/OSC parser.
 - **Settings**: General page toggle for OSC 52 clipboard reads.
+- **Branding**: new water buffalo application icon (`packaging/aspi-k.png`, with
+  256/1024 variants and the 2048 source), wired into the desktop entry and
+  deb/AppImage/DMG packaging.
 - **CLI & About**: `--help`/`--version` flags handled before GPUI starts; version
   line in the settings header and an About row with AGPL/source link.
 - **Theme importers**: iTerm2 `.colorschemes` plist, Windows Terminal JSON
