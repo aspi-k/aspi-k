@@ -17,39 +17,114 @@ Tabs · splits · profiles · themes · layouts — without shipping a browser.
 
 > ## Status
 >
-> **Pre-alpha.** Local terminal use is feature-complete — see
-> [What works today](#what-works-today). The **v0.1.0** release pipeline is wired
-> (`cargo-dist`: GitHub release, shell installer, macOS/Linux tarballs); pushing a
-> `v0.1.0` tag publishes the first build. Watch the repo, read
-> [`ARCHITECTURE.md`](ARCHITECTURE.md), or pick up a
+> **v0.1.0 is released** — see [What works today](#what-works-today) and the
+> [GitHub release](https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0)
+> (Linux/macOS tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
+> The project is still early-stage: expect rough edges and missing advanced
+> emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) or pick up a
 > [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 >
-> Until the first release is published, use
-> [Alacritty](https://github.com/alacritty/alacritty),
-> [WezTerm](https://wezterm.org), or [Tabby](https://tabby.sh) for your daily driver.
+> If aspi-k doesn't fit your workflow yet, use whichever of the many mature
+> terminals in the [comparison below](#how-aspi-k-compares) fits best.
 
 ## Why
 
-Tabby is excellent, and it is built on Electron. That costs ~200 MB of RAM before you
-open a second tab, a 100 MB download, and a startup that you feel.
-
-The alternative to Electron doesn't have to be a compromise: Rust for the process,
-PTY, and emulation; GPUI (the renderer behind [Zed](https://zed.dev)) for GPU-painted
-text; and a native binary that starts in milliseconds. That's the whole premise.
+The terminal landscape is crowded with excellent projects, each optimizing for a
+different point. aspi-k's niche is a **native GPU desktop terminal with batteries
+included**: Rust for the process, PTY and emulation; [GPUI](https://zed.dev) (the
+UI toolkit behind Zed) for GPU-painted text; and one binary that starts in
+milliseconds without shipping a browser runtime.
 
 **What aspi-k aims to be:**
 
-- **Fast.** 120 Hz-capable painting, no per-frame allocations, coalesced PTY redraws.
+- **Fast.** GPU-painted text, damage-driven repaints, coalesced PTY redraws and a
+  low idle cost — no Chromium/Electron baseline.
 - **Correct.** A real VT emulator built on `alacritty_terminal`, with snapshot and
-  OSC tests in CI, a headless `vttest` conformance smoke runner, a `cargo fuzz`
-  target, and (planned) an `esctest` driver adapter — not "good enough for npm".
-- **Batteries included.** Profiles, splits, themes, SSH, SFTP, serial — the things
-  you install Tabby for in the first place.
-- **Yours.** No account, no telemetry, no cloud dependency, config in a text file.
+  OSC tests in CI, a headless `vttest` smoke runner, an `esctest2` subset in CI, a
+  `cargo fuzz` target and a growing conformance matrix.
+- **Batteries included.** Tabs, splits, profiles (shell/SSH/serial), SSH tunnels,
+  single-file transfers over `ssh`, themes and importers, layouts, sessions,
+  settings UI, command palette, global hotkey/tray and self-update — without a
+  JavaScript/WASM plugin runtime.
+- **Yours.** No account, no telemetry, no cloud dependency; plain `config.toml`
+  plus a settings panel for discoverability.
+
+## How aspi-k compares
+
+The comparison below is intentionally broad rather than aimed at any single
+project. Terminal emulators evolve quickly and each has a different design goal;
+treat this as a map of the landscape, not a scoreboard. Corrections and updates
+are welcome.
+
+### The landscape
+
+- **GPU minimalists** — **Alacritty**, **foot**, **Rio**: extremely fast, small and
+  config-driven; tabs and splits are usually left to a multiplexer or window
+  manager, and remote/connection tooling is not built in.
+- **Classic / X11 terminals** — **xterm**, **urxvt**, **st**: decades of maturity,
+  tiny footprint and deep configurability; no GPU renderer or modern desktop
+  conveniences out of the box.
+- **Terminal power tools** — **kitty**, **WezTerm**, **Ghostty**: GPU rendering plus
+  tabs/splits and deeper terminal features; kitty has Python "kittens", WezTerm
+  offers Lua configuration, multiplexing and SSH/domain integration, and Ghostty
+  focuses on native macOS/Linux polish and quick-terminal workflows.
+- **Desktop-integrated terminals** — **Konsole**, **GNOME Terminal / Console**,
+  **Windows Terminal**, **iTerm2**, **Terminal.app**: deep OS integration and mature
+  settings/profiles, usually tied to one platform.
+- **Extensible / browser-runtime terminals** — **Tabby**, **Hyper**: rich UIs,
+  profiles, plugins and remote tools; the trade-off is an Electron/Chromium
+  runtime's memory footprint, bundle size and startup cost.
+- **AI/cloud-first terminals** — **Warp**: workflows built around cloud accounts,
+  blocks and AI assistance; a different product category.
+- **aspi-k** — sits between the GPU minimalists and the desktop suites: native GPU
+  rendering and plain `config.toml`, plus desktop features (profiles, SSH/serial,
+  tunnels, file transfers, settings panel, command palette, layouts, sessions,
+  hotkey/tray, auto-update) in one binary and without a JS plugin runtime.
+
+### Feature map
+
+Legend: ✅ built in · ~ partial, via plugin/external tool/config · ❌ not built in.
+
+| Terminal | Stack | Platforms | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
+|---|---|---|---|---|---|---|
+| **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS | ✅ tabs + splits | ✅ shell, SSH, serial; tunnels; ssh file transfers | `config.toml` + settings panel | ❌ none by design |
+| Alacritty | Rust + OpenGL | Linux, macOS, Windows, BSD | ❌ external multiplexer | shell via config/CLI | text config only | ❌ |
+| xterm | C / X11 | Linux, macOS (XQuartz), BSD | ❌ multiple windows | shell only | X resources / CLI | ❌ |
+| kitty | C + Python + OpenGL | Linux, macOS | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
+| WezTerm | Rust + OpenGL | Linux, macOS, Windows | ✅ tabs + splits | SSH/domains incl. mux; serial domain | Lua config + command palette | ✅ Lua |
+| Ghostty | Zig + Metal/OpenGL | Linux, macOS | ✅ tabs + splits | shell + shell integration | text config + native UI pieces | ❌ no plugin runtime |
+| Rio | Rust + WebGPU | Linux, macOS, Windows | ~ tabs/splits (version-dependent) | shell only | TOML config | ❌ |
+| foot | C + Wayland | Linux (Wayland) | ❌ server/client only | shell only | INI config | ❌ |
+| Konsole | C++ / Qt | Linux | ✅ tabs + splits | profiles; SSH via plugins | GUI settings + profiles | ~ plugins/scripts |
+| GNOME Terminal | C / GTK | Linux | tabs only | shell profiles | GUI settings + dconf | ❌ |
+| Windows Terminal | C++ / WinUI | Windows | ✅ tabs + splits | profiles; SSH via command-line profiles | GUI settings + JSON | ~ fragments/extensions |
+| iTerm2 | Swift/Obj-C + Metal | macOS | ✅ tabs + splits | profiles; SSH integration | GUI settings | ✅ Python API |
+| Terminal.app | Swift/Obj-C | macOS | tabs only | shell profiles | GUI settings | ❌ |
+| Tabby | TypeScript / Electron | Linux, macOS, Windows | ✅ tabs + splits | SSH, SFTP, serial, telnet | GUI settings + YAML | ✅ JS plugins |
+| Hyper | TypeScript / Electron | Linux, macOS, Windows | ~ tabs/splits | via plugins | JS config | ✅ JS plugins |
+
+### Choosing between them
+
+- Want the smallest, fastest single-terminal renderer? **Alacritty**, **foot** or
+  **Rio** are great fits; pair them with tmux/zellij for tabs and splits.
+- Want deep terminal protocols, multiplexing or scripting? **kitty**, **WezTerm**
+  or **Ghostty** are the closest peers.
+- Want native OS integration and platform defaults? **Konsole**, **GNOME
+  Terminal**, **Windows Terminal**, **iTerm2** or **Terminal.app**.
+- Want an extensible IDE-like terminal with JS plugins? **Tabby** or **Hyper**.
+- Want one native GPU binary that already includes profiles, SSH/serial, settings
+  UI, layouts, session restore, command palette, hotkey/tray and auto-update?
+  That is the niche **aspi-k** targets.
+
+No terminal wins everywhere; aspi-k deliberately does **not** implement a
+plugin/JS runtime, cloud sync, AI assistant, or sixel/kitty graphics yet, and the
+macOS builds are not notarised yet. See [Roadmap](#roadmap) for the current
+priorities.
 
 ## What works today
 
-Pre-0.1.0, everything below is implemented and covered by the test suite:
+The current tree implements the following and covers it with the test suite
+(features added after v0.1.0 ship in the next release):
 
 - **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection
   (including select-all across scrollback), copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1006), cursor shapes
@@ -83,14 +158,16 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
 - **Config & appearance** — `config.toml` with hot reload, four built-in themes,
   hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
   **iTerm2 `.colorschemes`**, **Windows Terminal JSON**, and **base16**,
-  configurable keymap with duplicate-chord warnings, profiles (shell or **SSH**
-  target + optional remote command, args with shell-style quoting, cwd, env),
-  "save current shell as profile" (saves SSH panes as SSH profiles).
+  configurable keymap with duplicate-chord warnings, profiles (shell, **SSH**
+  target + optional remote command, or **serial** device/baud, plus args with
+  shell-style quoting, cwd, env, forwarding specs and groups),
+  "save current shell as profile" (captures shell, SSH target or serial device).
 - **Settings panel** — tabbed editor (General / Profiles / Appearance / Layouts /
   Keys): theme/font size/family/fallbacks, theme import and colour overrides with
   validation, palette preview swatches, monospace font family picker, profile
-  CRUD (shell or SSH target, args, cwd, env, default, duplicate, delete) with
-  ↑/↓ profile reordering and Export / Import profiles, saved layouts list
+  CRUD (shell, SSH target, serial device/baud, forwards, group, args, cwd, env,
+  default, duplicate, delete) with ↑/↓ profile reordering and Export / Import
+  profiles, saved layouts list
   with Load / Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
   profile/layout, clipboard-read / ligatures / window-opacity / window-blur
@@ -137,11 +214,13 @@ Pre-0.1.0, everything below is implemented and covered by the test suite:
   resize from all edges when floating, close button.
 
 **SSH** profiles launch system `ssh` (so `~/.ssh/config`, agents, keys and
-known_hosts work) and can run an optional `remote_command` (e.g. `tmux attach`); **not yet:** native `russh`, SFTP, port forwarding, serial
-(M5), auto-update, signed/notarised macOS builds, deb/AppImage/dmg packages,
-sixel/inline images, full `esctest` driver integration (the `vttest` smoke
-runner is wired in CI, and the same runner accepts an `esctest` CLI when
-installed), Windows testing.
+known_hosts work) and can run an optional `remote_command` (e.g. `tmux attach`);
+port forwarding uses background `ssh -N` and remote file copy streams over `ssh`.
+Serial profiles open `/dev/tty*`/COM-style devices directly. **Not yet:** a native
+`russh`/SFTP protocol stack with an embedded file browser and key vault,
+sixel/kitty inline graphics, full `esctest` suite coverage (a curated `esctest2`
+subset plus the `vttest` smoke runner are in CI), signed/notarised macOS builds,
+and Windows support/testing.
 
 ## Configuration
 
@@ -183,10 +262,16 @@ args = ["-l"]
 cwd = "~/projects"
 env = { EDITOR = "nvim" }
 
+[profiles.board]
+serial = "/dev/ttyUSB0"             # raw serial console profile
+baud = 115200
+group = "lab"                       # optional picker/settings group label
+
 [profiles.prod]
 ssh = "deploy@example.com:2222"     # [user@]host[:port] via system ssh
 remote_command = "tmux attach"       # optional command run after connecting
 args = ["-o", "ServerAliveInterval=30"]  # extra ssh options
+forwards = ["L 8080:localhost:80", "D 1080"]  # ssh -N tunnel profiles
 
 [keys]
 new_tab = "alt-n"                   # override any action's chord
@@ -279,16 +364,15 @@ cd fuzz && cargo +nightly fuzz run vt_feed   # weekly/manual CI workflow in .git
 
 ## Screenshots
 
-<!-- TODO: replace with real captures with v0.1.0 -->
-
-_Coming with v0.1.0. Local terminal use is feature-complete — tabs, splits, profiles,
-themes, settings, session restore, OSC 8/133 — it is just not packaged yet._
+_No screenshots are checked in yet — contributions welcome. Run aspi-k locally to
+try tabs, splits, profiles, themes, settings and sessions._
 
 ## Install
 
 Release builds are produced by `cargo-dist` from a `v*` tag and published on
 [GitHub Releases](https://github.com/aspi-k/aspi-k/releases); the `Release
-packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets. Linux needs
+packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets (see
+[v0.1.0](https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0)). Linux needs
 Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
 
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
@@ -298,10 +382,13 @@ useful for a compositor-bound shortcut).
 Version and source link are also shown in the settings panel (General → About).
 
 ```bash
-# Linux x86_64 / macOS arm64 or x86_64 (once v0.1.0 is tagged)
+# Linux x86_64 / macOS arm64 or x86_64 (v0.1.0)
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://github.com/aspi-k/aspi-k/releases/latest/download/aspi-k-installer.sh | sh
 ```
+
+Prefer a package? Download the `.deb`, `.AppImage` or `.dmg` from
+[Releases](https://github.com/aspi-k/aspi-k/releases).
 
 Or build from source:
 
@@ -319,8 +406,8 @@ cargo build --release -p aspi-k
 | **M2** — tabs, keybindings, selection, search | ✅ |
 | **M3** — profiles, themes, config, IME, OSC 133 | ✅ |
 | **M4** — splits, palette, settings, session restore | ✅ |
-| **M4b** — packaging + **v0.1.0** | 🚧 release pipeline wired; tag pending |
-| **M5** — SSH, SFTP, serial, quake mode | ⬜ |
+| **M4b** — packaging + **v0.1.0** | ✅ released (tarballs, deb, AppImage, dmg) |
+| **M5** — SSH, SFTP, serial, quake mode | 🚧 system-ssh profiles/tunnels + file copy, serial via `serial2`, toggle/hotkey/tray; native `russh`/SFTP stack still pending |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 and [`ROADMAP.md`](ROADMAP.md).
@@ -355,9 +442,9 @@ convention. Security issues go to [`SECURITY.md`](SECURITY.md), never a public i
 
 ### Why AGPL?
 
-The goal is a real alternative to a closed-source-era Electron app, with the source
-always available to the people who run it — including people who run a modified
-version as a service. AGPL is the only mainstream license that guarantees that.
+The goal is a native, open-source terminal whose source stays available to the
+people who run it — including when a modified version is offered as a service.
+AGPL is the mainstream license that guarantees that.
 
 Practically, for you:
 
@@ -381,12 +468,12 @@ trademark rights: forks must be renamed and rebranded. See
 
 ## Not affiliated with
 
-aspi-k is **not** affiliated with, endorsed by, or derived from
-[Tabby](https://tabby.sh), [Alacritty](https://github.com/alacritty/alacritty),
-[WezTerm](https://wezterm.org), [Ghostty](https://ghostty.org), or
-[Zed Industries](https://zed.dev). Tabby's name and code belong to its authors. GPUI
-is used under its Apache-2.0 license. Zed's own `terminal` crate is GPL-3.0 and no
-code from it is used here.
+aspi-k is **not** affiliated with, endorsed by, or derived from any other terminal
+project — including Alacritty, kitty, WezTerm, Ghostty, Rio, foot, Konsole, GNOME
+Terminal/Console, Windows Terminal, iTerm2, Terminal.app, Tabby, Hyper, Warp or
+[Zed Industries](https://zed.dev). All third-party names and trademarks belong to
+their respective owners. GPUI is used under its Apache-2.0 license; Zed's own
+`terminal` crate is GPL-3.0 and no code from it is used here.
 
 ---
 
