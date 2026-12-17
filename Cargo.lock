@@ -294,6 +294,7 @@ dependencies = [
  "global-hotkey",
  "gpui",
  "gpui_platform",
+ "image",
  "serde_json",
  "serial2",
  "sha2",

@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Icon placement**: X11 windows now set the embedded buffalo icon via
+  `WindowOptions.icon`; all windows set `app_id = "aspi-k"` and the app identity;
+  `.desktop` gains `TryExec`/`StartupWMClass`; Linux tray exposes ARGB
+  `IconPixmap`s (32/64/256px) in addition to `IconName`; deb/AppImage install the
+  full hicolor 16–1024px set; DMG uses the 1024px source for `.icns` generation
+  and adds a `.VolumeIcon.icns` volume icon.
+
 - **esctest2 CI integration**: conformance job clones ThomasDickey/esctest2 and
   runs cursor/erase/insert/delete/save-restore tests headlessly through the
   existing PTY conformance bridge (Python 3 fork of gnachman esctest).

@@ -704,6 +704,52 @@ fn sftp_transfer(
     }
 }
 
+/// Embedded application icon for X11 windows and tray pixmaps.
+fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    static ICON: std::sync::OnceLock<Option<std::sync::Arc<image::RgbaImage>>> =
+        std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        image::load_from_memory_with_format(
+            include_bytes!("../../../packaging/aspi-k-256.png"),
+            image::ImageFormat::Png,
+        )
+        .ok()
+        .map(|img| std::sync::Arc::new(img.to_rgba8()))
+    })
+    .clone()
+}
+
+#[cfg(target_os = "linux")]
+fn tray_icon_pixmaps() -> &'static Vec<(i32, i32, Vec<u8>)> {
+    static PIXMAPS: std::sync::OnceLock<Vec<(i32, i32, Vec<u8>)>> = std::sync::OnceLock::new();
+    PIXMAPS.get_or_init(|| {
+        let Some(icon) = app_icon() else {
+            return Vec::new();
+        };
+        let mut pixmaps = Vec::new();
+        for size in [32_u32, 64_u32, 256_u32] {
+            let resized = if icon.width() == size && icon.height() == size {
+                icon.as_ref().clone()
+            } else {
+                image::imageops::resize(
+                    icon.as_ref(),
+                    size,
+                    size,
+                    image::imageops::FilterType::Lanczos3,
+                )
+            };
+            let raw = resized.into_raw();
+            let mut argb = Vec::with_capacity(raw.len());
+            for px in raw.as_chunks::<4>().0 {
+                // StatusNotifierItem IconPixmap uses ARGB32 network byte order.
+                argb.extend_from_slice(&[px[3], px[0], px[1], px[2]]);
+            }
+            pixmaps.push((size as i32, size as i32, argb));
+        }
+        pixmaps
+    })
+}
+
 /// Minimal Linux StatusNotifierItem tray icon (left click toggles the window).
 #[cfg(target_os = "linux")]
 fn start_tray() {
@@ -737,6 +783,11 @@ fn start_tray() {
         #[zbus(property)]
         fn icon_name(&self) -> &str {
             "aspi-k"
+        }
+
+        #[zbus(property)]
+        fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
+            tray_icon_pixmaps().clone()
         }
 
         #[zbus(property)]
@@ -2041,6 +2092,8 @@ impl TerminalApp {
                 window_bounds: Some(primary_bounds),
                 window_background: WindowBackgroundAppearance::Opaque,
                 window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("aspi-k".to_string()),
+                icon: app_icon(),
                 ..Default::default()
             },
             |_, cx| cx.new(TerminalApp::new_window),
@@ -8798,6 +8851,7 @@ fn main() {
     let _hotkey_manager = start_global_hotkey();
     start_tray();
     application().run(|cx: &mut App| {
+        cx.set_app_identity("com.aspi-k.terminal", "aspi-k");
         // `ASPI_FONTS=1` dumps what GPUI can actually see.
         if std::env::var_os("ASPI_FONTS").is_some() {
             let mut names = cx.text_system().all_font_names();
@@ -8833,6 +8887,8 @@ fn main() {
                 window_background: WindowBackgroundAppearance::Opaque,
                 // GNOME ignores xdg-decoration; the Server default gives no chrome.
                 window_decorations: Some(WindowDecorations::Client),
+                app_id: Some("aspi-k".to_string()),
+                icon: app_icon(),
                 ..Default::default()
             },
             |_, cx| cx.new(TerminalApp::new),
@@ -8848,6 +8904,8 @@ fn main() {
                     window_bounds: Some(bounds),
                     window_background: WindowBackgroundAppearance::Opaque,
                     window_decorations: Some(WindowDecorations::Client),
+                    app_id: Some("aspi-k".to_string()),
+                    icon: app_icon(),
                     ..Default::default()
                 },
                 move |_, cx| {
