@@ -232,6 +232,14 @@ tray/hotkey registration errors only printed with `ASPI_STATS=1`.
 Window styling: `[window] opacity = 0.9`, `blur = true`,
 `hotkey = "ctrl+Backquote"` (global toggle; empty/unset disables).
 
+Packaging icons: hicolor PNGs 16–1024px are installed by the deb and inside the
+AppImage (root icon + `.DirIcon` + hicolor tree); the DMG builds a real
+`aspi-k.app` bundle with a generated `.icns` plus a volume icon. Windows are
+tagged with app id `aspi-k` (Wayland/X11 grouping, `StartupWMClass`), X11 windows
+embed `packaging/aspi-k-256.png` as their window icon, and the Linux tray exposes
+both `IconName=aspi-k` and embedded ARGB `IconPixmap`s (32/64/256px) so it works
+even when running from an unpacked tarball.
+
 Packaging: `packaging/build-deb.sh` installs the binary, desktop entry, icons,
 docs, shell integration scripts and runs desktop/icon cache hooks via
 `postinst`/`postrm`; `packaging/build-dmg.sh` builds a real `aspi-k.app` bundle

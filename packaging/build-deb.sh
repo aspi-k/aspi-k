@@ -19,8 +19,15 @@ trap 'rm -rf "$STAGE"' EXIT
 
 install -Dm755 "$BINARY" "$STAGE/usr/bin/aspi-k"
 install -Dm644 "$ROOT/packaging/aspi-k.desktop" "$STAGE/usr/share/applications/aspi-k.desktop"
-install -Dm644 "$ROOT/packaging/aspi-k-256.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/aspi-k.png"
-install -Dm644 "$ROOT/packaging/aspi-k.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/aspi-k.png"
+for entry in \
+  16:aspi-k-16.png 24:aspi-k-24.png 32:aspi-k-32.png 48:aspi-k-48.png \
+  64:aspi-k-64.png 128:aspi-k-128.png 256:aspi-k-256.png \
+  512:aspi-k.png 1024:aspi-k-1024.png; do
+  size="${entry%%:*}"
+  file="${entry#*:}"
+  install -Dm644 "$ROOT/packaging/$file" \
+    "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/aspi-k.png"
+done
 install -Dm644 "$ROOT/README.md" "$STAGE/usr/share/doc/aspi-k/README.md"
 install -Dm644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/aspi-k/LICENSE"
 install -Dm644 "$ROOT/CHANGELOG.md" "$STAGE/usr/share/doc/aspi-k/CHANGELOG.md"

@@ -22,12 +22,14 @@ mkdir -p "$VOL" "$OUTDIR"
 APP="$VOL/aspi-k.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m755 "$BINARY" "$APP/Contents/MacOS/aspi-k"
+ICON_SOURCE="$ROOT/packaging/aspi-k-1024.png"
+[ -f "$ICON_SOURCE" ] || ICON_SOURCE="$ROOT/packaging/aspi-k.png"
 if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
   ICONSET="$STAGE/aspi-k.iconset"
   mkdir -p "$ICONSET"
   for size in 16 32 128 256 512; do
-    if sips -z "$size" "$size" "$ROOT/packaging/aspi-k.png" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null 2>&1; then
-      sips -z "$((size * 2))" "$((size * 2))" "$ROOT/packaging/aspi-k.png" \
+    if sips -z "$size" "$size" "$ICON_SOURCE" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null 2>&1; then
+      sips -z "$((size * 2))" "$((size * 2))" "$ICON_SOURCE" \
         --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null 2>&1 || true
     fi
   done
@@ -56,6 +58,12 @@ install -m644 "$ROOT/README.md" "$VOL/README.md"
 install -m644 "$ROOT/LICENSE" "$VOL/LICENSE"
 install -m644 "$ROOT/CHANGELOG.md" "$VOL/CHANGELOG.md"
 ln -s /Applications "$VOL/Applications"
+if [ -f "$APP/Contents/Resources/aspi-k.icns" ]; then
+  install -m644 "$APP/Contents/Resources/aspi-k.icns" "$VOL/.VolumeIcon.icns"
+  if command -v SetFile >/dev/null 2>&1; then
+    SetFile -a C "$VOL" >/dev/null 2>&1 || true
+  fi
+fi
 
 OUT="$OUTDIR/aspi-k-${VERSION}-${ARCH}.dmg"
 hdiutil create -volname "aspi-k $VERSION" -srcfolder "$VOL" -ov -format UDZO "$OUT" >/dev/null
