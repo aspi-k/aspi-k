@@ -2504,6 +2504,10 @@ enum Command {
     SftpUpload,
     SetHotkey,
     LinkHints,
+    CopyMode,
+    SelectLastOutput,
+    PromptUp,
+    PromptDown,
     CycleTabBarPosition,
     EditTabColors,
     WindowMinimize,
@@ -2542,6 +2546,12 @@ struct HintTarget {
 struct HintsState {
     targets: Vec<HintTarget>,
     typed: String,
+}
+
+#[derive(Debug, Clone)]
+struct CopyModeState {
+    anchor: (usize, usize),
+    cursor: (usize, usize),
 }
 
 struct SearchState {
@@ -2884,6 +2894,8 @@ struct TerminalApp {
     divider_drag: Option<DividerDrag>,
     /// Keyboard link/path hints overlay.
     hints: Option<HintsState>,
+    /// Vi-style keyboard copy/selection mode.
+    copy_mode: Option<CopyModeState>,
     /// When synchronized output started being held back from painting.
     sync_hold_since: Option<Instant>,
     /// Window focus in/out subscriptions for DEC mode 1004 reporting.
@@ -3148,6 +3160,7 @@ impl TerminalApp {
             font_picker: None,
             divider_drag: None,
             hints: None,
+            copy_mode: None,
             sync_hold_since: None,
             focus_subs: Vec::new(),
         };
@@ -3856,6 +3869,7 @@ impl TerminalApp {
         } else {
             None
         };
+        let copy_mode_active = focused && self.copy_mode.is_some();
         let cache = pane.cache.clone();
         let rows_cache = pane.rows.clone();
         let cursor_on = pane.cursor_on;
@@ -4068,6 +4082,24 @@ impl TerminalApp {
                     .transparent_background(self.config.window.opacity < 0.999)
                     .highlights(highlights),
             )
+            .when(copy_mode_active, |pane| {
+                pane.child(
+                    div()
+                        .absolute()
+                        .bottom(px(8.0))
+                        .left(px(8.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .bg(rgb(0x001f_3548))
+                        .text_color(rgb(0x009e_d8ff))
+                        .font_family(FONT)
+                        .text_xs()
+                        .child(
+                            "COPY: h/j/k/l · 0/$ · w/b · v anchor · y copy · q keep · Esc clear",
+                        ),
+                )
+            })
             .when_some(hints, |pane, (hints, geometry)| {
                 let typed = hints.typed.clone();
                 let labels: Vec<_> = hints
@@ -4252,6 +4284,13 @@ impl TerminalApp {
         ));
         items.push(("Set global hotkey…".to_string(), Command::SetHotkey));
         items.push(("Open link/path hints".to_string(), Command::LinkHints));
+        items.push(("Keyboard copy mode".to_string(), Command::CopyMode));
+        items.push((
+            "Select last command output".to_string(),
+            Command::SelectLastOutput,
+        ));
+        items.push(("Jump to previous prompt".to_string(), Command::PromptUp));
+        items.push(("Jump to next prompt".to_string(), Command::PromptDown));
         items.push((
             "Cycle tab bar position (top/bottom/hidden)".to_string(),
             Command::CycleTabBarPosition,
@@ -4482,6 +4521,10 @@ impl TerminalApp {
             Command::SftpUpload => self.open_transfer_form(true, cx),
             Command::SetHotkey => self.open_hotkey_form(cx),
             Command::LinkHints => self.open_hints(cx),
+            Command::CopyMode => self.open_copy_mode(cx),
+            Command::SelectLastOutput => self.select_last_output(cx),
+            Command::PromptUp => self.jump_prompt(false, cx),
+            Command::PromptDown => self.jump_prompt(true, cx),
             Command::CycleTabBarPosition => self.cycle_tab_position(cx),
             Command::EditTabColors => self.open_tab_colors_form(cx),
             Command::ResetConfig => {
@@ -5819,6 +5862,165 @@ impl TerminalApp {
         } else {
             self.paste_text_now(&text, cx);
         }
+    }
+
+    fn jump_prompt(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        if tab.term.jump_to_prompt(forward) {
+            tab.refresh(&palette);
+            cx.notify();
+        }
+    }
+
+    fn select_last_output(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        let Some(command) = tab.term.last_command().cloned() else {
+            self.notice = Some("No OSC 133 command block yet".to_string());
+            cx.notify();
+            return;
+        };
+        if tab.term.select_command_output(&command) {
+            tab.refresh(&palette);
+            cx.notify();
+        } else {
+            self.notice = Some("Last command has no output range yet".to_string());
+            cx.notify();
+        }
+    }
+
+    fn open_copy_mode(&mut self, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let tab = self.active_mut();
+        let (row, col) = tab.term.cursor();
+        let rows = tab.term.rows();
+        let cols = tab.term.cols();
+        let cursor = (
+            row.min(rows.saturating_sub(1)),
+            col.min(cols.saturating_sub(1)),
+        );
+        tab.term.selection_start(cursor.0, cursor.1);
+        tab.term.selection_update(cursor.0, cursor.1);
+        tab.refresh(&palette);
+        self.copy_mode = Some(CopyModeState {
+            anchor: cursor,
+            cursor,
+        });
+        cx.notify();
+    }
+
+    fn handle_copy_mode_key(&mut self, keystroke: &gpui::Keystroke, cx: &mut Context<Self>) {
+        let key = keystroke.key.to_ascii_lowercase();
+        let shift = keystroke.modifiers.shift;
+        let finish = |app: &mut Self, clear: bool, cx: &mut Context<Self>| {
+            if clear {
+                app.active_mut().term.selection_clear();
+            }
+            app.copy_mode = None;
+            cx.notify();
+        };
+        match key.as_str() {
+            "escape" => {
+                finish(self, true, cx);
+                return;
+            }
+            "q" => {
+                finish(self, false, cx);
+                return;
+            }
+            "y" | "enter" => {
+                if let Some(text) = self.active().term.selection_text() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                }
+                finish(self, false, cx);
+                return;
+            }
+            _ => {}
+        }
+        let Some(mut state) = self.copy_mode.clone() else {
+            return;
+        };
+        let (rows, cols) = {
+            let term = &self.active().term;
+            (term.rows(), term.cols())
+        };
+        let (mut row, mut col) = state.cursor;
+        let moved = match key.as_str() {
+            "h" | "left" => {
+                col = col.saturating_sub(1);
+                true
+            }
+            "l" | "right" => {
+                col = (col + 1).min(cols.saturating_sub(1));
+                true
+            }
+            "k" | "up" => {
+                row = row.saturating_sub(1);
+                true
+            }
+            "j" | "down" => {
+                row = (row + 1).min(rows.saturating_sub(1));
+                true
+            }
+            "0" | "home" => {
+                col = 0;
+                true
+            }
+            "$" | "end" => {
+                col = cols.saturating_sub(1);
+                true
+            }
+            "g" => {
+                row = if shift { rows.saturating_sub(1) } else { 0 };
+                true
+            }
+            "w" => {
+                let row_text = self.active().snapshot.row_text(row);
+                let chars: Vec<char> = row_text.chars().collect();
+                col = (col + 1).min(cols.saturating_sub(1));
+                while col < chars.len() && !chars[col].is_whitespace() {
+                    col += 1;
+                }
+                while col < chars.len() && chars[col].is_whitespace() {
+                    col += 1;
+                }
+                col = col.min(cols.saturating_sub(1));
+                true
+            }
+            "b" => {
+                let row_text = self.active().snapshot.row_text(row);
+                let chars: Vec<char> = row_text.chars().collect();
+                col = col.saturating_sub(1);
+                while col > 0 && col < chars.len() && !chars[col].is_whitespace() {
+                    col -= 1;
+                }
+                while col > 0 && col < chars.len() && chars[col].is_whitespace() {
+                    col -= 1;
+                }
+                true
+            }
+            "v" => {
+                state.anchor = state.cursor;
+                true
+            }
+            _ => false,
+        };
+        if !moved {
+            cx.notify();
+            return;
+        }
+        state.cursor = (
+            row.min(rows.saturating_sub(1)),
+            col.min(cols.saturating_sub(1)),
+        );
+        self.copy_mode = Some(state.clone());
+        let palette = self.palette;
+        let tab = self.active_mut();
+        tab.term.selection_start(state.anchor.0, state.anchor.1);
+        tab.term.selection_update(state.cursor.0, state.cursor.1);
+        tab.refresh(&palette);
+        cx.notify();
     }
 
     fn remember_search(&mut self) {
@@ -8440,6 +8642,7 @@ impl TerminalApp {
             "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
             "link_hints" => self.open_hints(cx),
+            "copy_mode" => self.open_copy_mode(cx),
             "reopen_tab" => self.reopen_closed_tab(cx),
             "rename_tab" => {
                 let index = self.active;
@@ -8543,13 +8746,7 @@ impl TerminalApp {
                 cx.notify();
             }
             "prompt_up" | "prompt_down" => {
-                let forward = action == "prompt_down";
-                let palette = self.palette;
-                let tab = self.active_mut();
-                if tab.term.jump_to_prompt(forward) {
-                    tab.refresh(&palette);
-                    cx.notify();
-                }
+                self.jump_prompt(action == "prompt_down", cx);
             }
             "minimize_window" => {
                 window.minimize_window();
@@ -8818,6 +9015,7 @@ impl TerminalApp {
 
     fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.settings_open = false;
+        self.copy_mode = None;
         if index < self.tabs.len() && index != self.active {
             self.active = index;
             self.tabs[index].focused_mut().bell = false;
@@ -8892,6 +9090,13 @@ impl TerminalApp {
                 eprintln!("aspi-k keys: bound {action:?} -> {chord:?}");
             }
             cx.notify();
+            return;
+        }
+
+        // Keyboard copy/selection mode captures movement/copy keys.
+        if self.copy_mode.is_some() {
+            let keystroke = event.keystroke.clone();
+            self.handle_copy_mode_key(&keystroke, cx);
             return;
         }
 

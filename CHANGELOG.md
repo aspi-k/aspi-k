@@ -10,6 +10,12 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Keyboard copy mode** (`Ctrl+Shift+B`, palette): vi-style navigation
+  (`h/j/k/l`, arrows, `0`/`$`, `g`/`G`, `w`/`b`), `v` re-anchor, `y`/Enter
+  copy, `q` keep selection, `Esc` clear, overlay status hint.
+- **OSC 133 command UX**: palette **Select last command output** (uses anchored
+  command output range), palette prompt previous/next actions; `Terminal::select_command_output` with test.
+
 - **Taskbar/dock progress**: active pane OSC 9;4 progress is forwarded to Linux
   docks via Unity `LauncherEntry` `Update` D-Bus signals (dash-to-dock/Plank/etc.);
   clears when progress ends/app quits. Other platforms are no-ops (no GPUI API).

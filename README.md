@@ -203,6 +203,9 @@ The current tree implements the following and covers it with the test suite
 - **Safety & alerts** — closing a tab/pane/window with a running job asks for
   confirmation; bells set the visual tab indicator and request OS window
   attention when unfocused, with optional audible bell (`audible_bell`).
+- **Keyboard copy mode** — `Ctrl+Shift+B` or palette **Keyboard copy mode**:
+  vi-style `h/j/k/l`, arrows, `0`/`$`, `g`/`G`, `w`/`b`, `v` re-anchor,
+  `y`/Enter copy, `q` keep selection, `Esc` clear.
 - **Link/path hints** — `Ctrl+Shift+H` or palette **Open link/path hints** overlays
   letter labels on visible OSC 8 links, URLs (`http(s)://`, `file://`, `www.`)
   and existing local paths; type the label to open it, Backspace edits, Esc
@@ -248,7 +251,8 @@ The current tree implements the following and covers it with the test suite
   emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
-  with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress
+  with `Alt+Shift+Up/Down` or palette prompt actions, select/copy last command
+  output, non-zero exit badge on the tab), **OSC 9;4** progress
   badge plus Linux taskbar/dock progress via Unity `LauncherEntry` D-Bus signals
   (best effort on docks that support it).
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
@@ -346,7 +350,7 @@ Defaults (all except `Alt+1..9` and overlay/search editing keys can be remapped 
 | `split_down` | `Ctrl+Shift+E` | `focus_left/right/up/down` | `Ctrl+Shift+arrows` |
 | `next_tab` / `prev_tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | switch tab | `Alt+1..9` |
 | `copy` / `paste` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `search` | `Ctrl+Shift+F` |
-| `link_hints` | `Ctrl+Shift+H` | | |
+| `link_hints` | `Ctrl+Shift+H` | `copy_mode` | `Ctrl+Shift+B` |
 | `profile_picker` | `Ctrl+Shift+P` | `command_palette` | `Ctrl+Shift+Space` |
 | `zoom_in` / `zoom_out` / `zoom_reset` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `prompt_up` / `prompt_down` | `Alt+Shift+Up/Down` |
 | `settings` | `Ctrl+,` | `reopen_tab` | `Ctrl+Shift+R` |

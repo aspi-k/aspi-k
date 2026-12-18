@@ -436,6 +436,7 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("profile_picker", "ctrl-shift-p"),
         ("search", "ctrl-shift-f"),
         ("link_hints", "ctrl-shift-h"),
+        ("copy_mode", "ctrl-shift-b"),
         ("command_palette", "ctrl-shift-space"),
         ("zoom_in", "ctrl-="),
         ("zoom_out", "ctrl--"),
