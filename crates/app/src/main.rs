@@ -22,6 +22,7 @@
 
 #![forbid(unsafe_code)]
 
+mod buff;
 mod session;
 mod split;
 
@@ -32,7 +33,7 @@ use std::time::{Duration, Instant};
 use aspi_k_config::Config;
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, RowCache, ShapedCache, TerminalView};
-use aspi_k_vt::{MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
+use aspi_k_vt::{MouseEncoding, MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -75,6 +76,104 @@ const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 /// Grid size used for the very first frame, before layout has been measured.
 /// Set by the single-instance Unix-socket listener when `aspi-k --toggle` runs.
 static TOGGLE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Commands received over the instance Unix socket, drained by the poll task.
+static IPC_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn ipc_push(command: String) {
+    if let Ok(mut queue) = IPC_QUEUE.lock() {
+        queue.push_back(command);
+        if queue.len() > 64 {
+            queue.pop_front();
+        }
+    }
+}
+
+fn ipc_take() -> Vec<String> {
+    IPC_QUEUE
+        .lock()
+        .map(|mut queue| queue.drain(..).collect())
+        .unwrap_or_default()
+}
+
+fn ipc_b64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = ((u32::from(b[0])) << 16) | ((u32::from(b[1])) << 8) | u32::from(b[2]);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn ipc_b64_decode(text: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.is_empty() {
+        return Some(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let value = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let last = index + 1 == bytes.len() / 4;
+        let pad = chunk.iter().filter(|&&b| b == b'=').count();
+        if pad > 2 || (pad > 0 && !last) {
+            return None;
+        }
+        let v0 = value(chunk[0])?;
+        let v1 = value(chunk[1])?;
+        let v2 = if chunk[2] == b'=' {
+            0
+        } else {
+            value(chunk[2])?
+        };
+        let v3 = if chunk[3] == b'=' {
+            0
+        } else {
+            value(chunk[3])?
+        };
+        let n = ((u32::from(v0)) << 18)
+            | ((u32::from(v1)) << 12)
+            | ((u32::from(v2)) << 6)
+            | u32::from(v3);
+        out.push((n >> 16) as u8);
+        if chunk[2] != b'=' {
+            out.push((n >> 8) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
 
 const COLS: u16 = 100;
 const ROWS: u16 = 30;
@@ -196,6 +295,64 @@ fn expand_tilde(path: &str) -> String {
         return format!("{home}/{rest}");
     }
     path.to_string()
+}
+
+/// Find URL/path-like tokens in a visible row, returning `(start_col, end_col, target)`.
+fn scan_row_hints(text: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        let token: String = chars[start..i].iter().collect();
+        let trimmed =
+            token.trim_end_matches([',', '.', ';', ':', '!', '?', ')', ']', '}', '\'', '"']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let target = if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("file://")
+        {
+            Some(trimmed.to_string())
+        } else if lower.starts_with("www.") {
+            Some(format!("https://{trimmed}"))
+        } else if trimmed.starts_with("~/") || trimmed.starts_with('/') {
+            let expanded = expand_tilde(trimmed);
+            std::path::Path::new(&expanded)
+                .exists()
+                .then(|| trimmed.to_string())
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            let end = start + trimmed.chars().count();
+            out.push((start, end, target));
+        }
+    }
+    out
+}
+
+fn hint_label(index: usize) -> String {
+    const ALPHABET: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
+    if index < 26 {
+        String::from(ALPHABET[index] as char)
+    } else {
+        let n = index - 26;
+        format!(
+            "{}{}",
+            ALPHABET[(n / 26) % 26] as char,
+            ALPHABET[n % 26] as char
+        )
+    }
 }
 
 /// Live validation warning shown under an open settings form before Enter saves.
@@ -570,12 +727,28 @@ fn start_instance_listener() {
                 for stream in listener.incoming().flatten() {
                     let mut stream = stream;
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-                    let mut buf = [0_u8; 32];
-                    if let Ok(n) = stream.read(&mut buf)
-                        && n > 0
-                        && String::from_utf8_lossy(&buf[..n]).trim() == "toggle"
-                    {
+                    let mut buf = [0_u8; 2048];
+                    let mut text = String::new();
+                    loop {
+                        match stream.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                                if text.len() >= 64 * 1024 || text.contains('\n') {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let command = text.trim();
+                    if command.is_empty() {
+                        continue;
+                    }
+                    if command == "toggle" {
                         TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    } else {
+                        ipc_push(command.to_string());
                     }
                 }
             });
@@ -588,18 +761,23 @@ fn start_instance_listener() {
 fn start_instance_listener() {}
 
 #[cfg(unix)]
-fn send_instance_toggle() -> bool {
+fn send_instance_command(command: &str) -> bool {
     use std::io::Write;
     use std::os::unix::net::UnixStream;
     let path = instance_socket_path();
     match UnixStream::connect(&path) {
-        Ok(mut stream) => match stream.write_all(b"toggle\n") {
-            Ok(()) => true,
-            Err(err) => {
-                eprintln!("aspi-k: could not toggle running instance: {err}");
-                false
+        Ok(mut stream) => {
+            let result = stream
+                .write_all(command.as_bytes())
+                .and_then(|()| stream.write_all(b"\n"));
+            match result {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!("aspi-k: could not send command to running instance: {err}");
+                    false
+                }
             }
-        },
+        }
         Err(err) => {
             eprintln!("aspi-k: no running instance at {}: {err}", path.display());
             false
@@ -608,8 +786,8 @@ fn send_instance_toggle() -> bool {
 }
 
 #[cfg(not(unix))]
-fn send_instance_toggle() -> bool {
-    eprintln!("aspi-k: --toggle is only supported on Unix");
+fn send_instance_command(_command: &str) -> bool {
+    eprintln!("aspi-k: instance commands are only supported on Unix");
     false
 }
 
@@ -701,6 +879,40 @@ fn sftp_transfer(
             ));
         }
         Ok(format!("Downloaded {remote} to {}", local.display()))
+    }
+}
+
+/// Best-effort desktop notification for OSC 99 / 777 / 9 requests.
+fn send_desktop_notification(title: &str, body: &str) {
+    let title: String = title.replace('\0', "").chars().take(120).collect();
+    let body: String = body.replace('\0', "").chars().take(512).collect();
+    let title = if title.trim().is_empty() {
+        "aspi-k".to_string()
+    } else {
+        title
+    };
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args(["--app-name", "aspi-k", &title, &body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = "on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\n end run";
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", script, "--", &title, &body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (title, body);
     }
 }
 
@@ -1074,7 +1286,13 @@ impl Pane {
             {
                 args.push(command.to_string());
             }
-            ("ssh".to_string(), args, target.clone())
+            let program = std::env::current_exe().map_or_else(
+                |_| "ssh".to_string(),
+                |path| path.to_string_lossy().into_owned(),
+            );
+            let mut helper_args = vec!["buff".to_string(), "ssh".to_string()];
+            helper_args.extend(args);
+            (program, helper_args, target.clone())
         } else {
             (
                 shell_name.clone(),
@@ -1338,27 +1556,63 @@ impl Pane {
     }
 
     /// Send a mouse event to the application if it asked for mouse reporting.
-    fn report_mouse(&mut self, row: usize, col: usize, button: u8, press: bool) -> bool {
+    fn report_mouse(
+        &mut self,
+        row: usize,
+        col: usize,
+        button: u8,
+        press: bool,
+        pixel: Option<(f32, f32)>,
+    ) -> bool {
         if self.term.mouse_reporting() == MouseReporting::Off {
             return false;
         }
-        let sgr = self.term.sgr_mouse();
-        let seq = if sgr {
-            let final_byte = if press { 'M' } else { 'm' };
-            format!("\x1b[<{button};{};{}{final_byte}", col + 1, row + 1)
-        } else {
-            let cb = if press { button } else { 3 } + 32;
-            format!(
-                "\x1b[M{}{}{}",
-                char::from_u32(u32::from(cb)).unwrap_or('\u{7f}'),
-                char::from_u32(32 + (col + 1).min(223) as u32).unwrap_or('\u{7f}'),
-                char::from_u32(32 + (row + 1).min(223) as u32).unwrap_or('\u{7f}')
-            )
+        let encoding = self.term.mouse_encoding();
+        let (cell_x, cell_y) = (col + 1, row + 1);
+        let (pixel_x, pixel_y) = pixel
+            .and_then(|(x, y)| {
+                self.layout.geometry().map(|g| {
+                    (
+                        ((x - g.origin_x).max(0.0) as usize) + 1,
+                        ((y - g.origin_y).max(0.0) as usize) + 1,
+                    )
+                })
+            })
+            .unwrap_or((cell_x, cell_y));
+        let release = !press && matches!(encoding, MouseEncoding::Sgr | MouseEncoding::SgrPixels);
+        let seq = match encoding {
+            MouseEncoding::Sgr => {
+                let final_byte = if press { 'M' } else { 'm' };
+                format!("\x1b[<{button};{cell_x};{cell_y}{final_byte}")
+            }
+            MouseEncoding::SgrPixels => {
+                let final_byte = if press { 'M' } else { 'm' };
+                format!("\x1b[<{button};{pixel_x};{pixel_y}{final_byte}")
+            }
+            MouseEncoding::Urxvt => {
+                let cb = if press { button } else { 3 } + 32;
+                format!("\x1b[{cb};{cell_x};{cell_y}M")
+            }
+            MouseEncoding::Utf8 => {
+                let cb = if press { button } else { 3 } + 32;
+                let ch = |v: usize| char::from_u32((32 + v.min(2014)) as u32).unwrap_or('\u{7f}');
+                format!("\x1b[M{}{}{}", ch(cb as usize), ch(cell_x), ch(cell_y))
+            }
+            MouseEncoding::Default => {
+                let cb = if press { button } else { 3 } + 32;
+                format!(
+                    "\x1b[M{}{}{}",
+                    char::from_u32(u32::from(cb)).unwrap_or('\u{7f}'),
+                    char::from_u32(32 + cell_x.min(223) as u32).unwrap_or('\u{7f}'),
+                    char::from_u32(32 + cell_y.min(223) as u32).unwrap_or('\u{7f}')
+                )
+            }
         };
         if stats_enabled() {
             eprintln!("aspi-k mouse: {seq:?}");
         }
         self.write(seq.as_bytes());
+        let _ = release;
         true
     }
 
@@ -1616,6 +1870,7 @@ enum Command {
     SftpDownload,
     SftpUpload,
     SetHotkey,
+    LinkHints,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -1638,6 +1893,20 @@ struct DividerDrag {
     start_ratio: f32,
     /// Full size in pixels of the split along that axis.
     span: f32,
+}
+
+#[derive(Debug, Clone)]
+struct HintTarget {
+    label: String,
+    row: usize,
+    start: usize,
+    target: String,
+}
+
+#[derive(Debug, Clone)]
+struct HintsState {
+    targets: Vec<HintTarget>,
+    typed: String,
 }
 
 struct SearchState {
@@ -1958,6 +2227,8 @@ struct TerminalApp {
     font_picker: Option<FontPickerState>,
     /// Split divider being dragged, if any.
     divider_drag: Option<DividerDrag>,
+    /// Keyboard link/path hints overlay.
+    hints: Option<HintsState>,
     /// Window focus in/out subscriptions for DEC mode 1004 reporting.
     focus_subs: Vec<Subscription>,
 }
@@ -2210,6 +2481,7 @@ impl TerminalApp {
             confirm: None,
             font_picker: None,
             divider_drag: None,
+            hints: None,
             focus_subs: Vec::new(),
         };
 
@@ -2273,12 +2545,8 @@ impl TerminalApp {
                     last_session_save = Instant::now();
                 }
 
-                let outcome = this.update(cx, |app, cx| {
-                    let palette = app.palette;
-                    let mut changed = app.poll_updates() || app.poll_transfer();
-                    app.tunnels
-                        .retain_mut(|tunnel| !matches!(tunnel.child.try_wait(), Ok(Some(_))));
-                    if TOGGLE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if TOGGLE_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    cx.update(|cx| {
                         let handles: Vec<_> = cx
                             .windows()
                             .into_iter()
@@ -2293,7 +2561,15 @@ impl TerminalApp {
                                 }
                             });
                         }
-                    }
+                    });
+                }
+
+                let outcome = this.update(cx, |app, cx| {
+                    let palette = app.palette;
+                    let mut changed = app.poll_updates() || app.poll_transfer();
+                    changed |= app.handle_ipc_commands(cx);
+                    app.tunnels
+                        .retain_mut(|tunnel| !matches!(tunnel.child.try_wait(), Ok(Some(_))));
                     let mut any_alive = false;
                     let mut pty_activity = false;
                     for tab in &mut app.tabs {
@@ -2307,6 +2583,15 @@ impl TerminalApp {
                                 changed = true;
                             }
                         }
+                    }
+                    let mut notifications = Vec::new();
+                    for tab in &mut app.tabs {
+                        for pane in tab.panes.values_mut() {
+                            notifications.extend(pane.term.take_notifications());
+                        }
+                    }
+                    for notification in notifications {
+                        send_desktop_notification(&notification.title, &notification.body);
                     }
                     for tab in &mut app.tabs {
                         for pane in tab.panes.values_mut() {
@@ -2817,6 +3102,12 @@ impl TerminalApp {
         let focused = tab.focused == id;
         let snapshot = pane.snapshot.clone();
         let layout = pane.layout.clone();
+        let geometry = pane.layout.geometry();
+        let hints = if focused {
+            self.hints.clone().zip(geometry)
+        } else {
+            None
+        };
         let cache = pane.cache.clone();
         let rows_cache = pane.rows.clone();
         let cursor_on = pane.cursor_on;
@@ -2827,6 +3118,7 @@ impl TerminalApp {
 
         div()
             .id(SharedString::from(format!("pane-{id}")))
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -2867,8 +3159,9 @@ impl TerminalApp {
                         return;
                     }
                     let tab = this.active_mut();
+                    let pixel = Some((f32::from(event.position.x), f32::from(event.position.y)));
                     if let Some((row, col)) = tab.cell_at(event.position)
-                        && !tab.report_mouse(row, col, 0, true)
+                        && !tab.report_mouse(row, col, 0, true, pixel)
                     {
                         if event.modifiers.control
                             && let Some(uri) = tab.term.hyperlink_at(row, col)
@@ -2904,7 +3197,13 @@ impl TerminalApp {
                     let tab = this.active_mut();
                     if let Some((row, col)) = tab.cell_at(event.position) {
                         if tab.term.mouse_reporting() != MouseReporting::Off {
-                            tab.report_mouse(row, col, 32, true);
+                            tab.report_mouse(
+                                row,
+                                col,
+                                32,
+                                true,
+                                Some((f32::from(event.position.x), f32::from(event.position.y))),
+                            );
                             return;
                         }
                         tab.term.selection_update(row, col);
@@ -2919,7 +3218,13 @@ impl TerminalApp {
                     this.scrollbar_drag = false;
                     let tab = this.active_mut();
                     if let Some((row, col)) = tab.cell_at(event.position) {
-                        tab.report_mouse(row, col, 0, false);
+                        tab.report_mouse(
+                            row,
+                            col,
+                            0,
+                            false,
+                            Some((f32::from(event.position.x), f32::from(event.position.y))),
+                        );
                     }
                 }),
             )
@@ -2937,7 +3242,13 @@ impl TerminalApp {
                     if tab.term.mouse_reporting() != MouseReporting::Off {
                         let button = if lines > 0 { 64 } else { 65 };
                         if let Some((row, col)) = tab.cell_at(event.position) {
-                            tab.report_mouse(row, col, button, true);
+                            tab.report_mouse(
+                                row,
+                                col,
+                                button,
+                                true,
+                                Some((f32::from(event.position.x), f32::from(event.position.y))),
+                            );
                         }
                         return;
                     }
@@ -2979,6 +3290,36 @@ impl TerminalApp {
                     .transparent_background(self.config.window.opacity < 0.999)
                     .highlights(highlights),
             )
+            .when_some(hints, |pane, (hints, geometry)| {
+                let typed = hints.typed.clone();
+                let labels: Vec<_> = hints
+                    .targets
+                    .iter()
+                    .filter(|target| target.label.starts_with(&typed))
+                    .map(|target| {
+                        div()
+                            .absolute()
+                            .left(px(geometry.origin_x + target.start as f32 * geometry.cell_w))
+                            .top(px(geometry.origin_y + target.row as f32 * geometry.cell_h))
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .rounded(px(3.0))
+                            .bg(rgb(0x00f5_9e0b))
+                            .text_color(rgb(0x0011_1827))
+                            .font_family(FONT)
+                            .text_xs()
+                            .child(SharedString::from(target.label.clone()))
+                    })
+                    .collect();
+                pane.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .children(labels),
+                )
+            })
     }
 
     /// The profile picker overlay: a centred list of profiles with one highlighted.
@@ -3122,6 +3463,7 @@ impl TerminalApp {
             Command::CheckUpdates,
         ));
         items.push(("Set global hotkey…".to_string(), Command::SetHotkey));
+        items.push(("Open link/path hints".to_string(), Command::LinkHints));
         if let Some(update) = &self.pending_update {
             items.push((
                 format!("Install update: {}", update.tag),
@@ -3345,6 +3687,7 @@ impl TerminalApp {
             Command::SftpDownload => self.open_transfer_form(false, cx),
             Command::SftpUpload => self.open_transfer_form(true, cx),
             Command::SetHotkey => self.open_hotkey_form(cx),
+            Command::LinkHints => self.open_hints(cx),
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -4270,6 +4613,163 @@ impl TerminalApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.transfer_rx = None;
+                true
+            }
+        }
+    }
+
+    fn handle_ipc_commands(&mut self, cx: &mut Context<Self>) -> bool {
+        let commands = ipc_take();
+        if commands.is_empty() {
+            return false;
+        }
+        for command in commands {
+            let (name, arg) = command
+                .split_once('\t')
+                .map_or((command.as_str(), None), |(name, arg)| (name, Some(arg)));
+            match name {
+                "new-tab" => {
+                    let profile = arg.map(str::trim).filter(|name| !name.is_empty());
+                    if let Some(profile) = profile
+                        && profile != "default"
+                        && !self.config.profiles.contains_key(profile)
+                    {
+                        self.notice = Some(format!("Unknown profile {profile:?}"));
+                    } else {
+                        self.open_tab_with_profile(profile, cx);
+                    }
+                }
+                "new-window" => self.open_new_window(cx),
+                "send-text" => {
+                    if let Some(bytes) = arg.and_then(ipc_b64_decode) {
+                        self.active_mut().write(&bytes);
+                        self.last_input = Instant::now();
+                        cx.notify();
+                    }
+                }
+                "toggle" => {
+                    TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                other => {
+                    if stats_enabled() {
+                        eprintln!("aspi-k ipc: unknown command {other:?}");
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn open_hints(&mut self, cx: &mut Context<Self>) {
+        let targets = self.collect_hint_targets();
+        if targets.is_empty() {
+            self.notice = Some("No links or paths visible on this screen".to_string());
+            cx.notify();
+            return;
+        }
+        self.hints = Some(HintsState {
+            targets,
+            typed: String::new(),
+        });
+        cx.notify();
+    }
+
+    fn collect_hint_targets(&self) -> Vec<HintTarget> {
+        let pane = self.active();
+        let snapshot = &pane.snapshot;
+        let mut targets = Vec::new();
+        let mut used: Vec<(usize, usize, usize)> = Vec::new();
+        for span in pane.term.visible_links() {
+            if let Some(uri) = pane.term.hyperlink_at(span.row, span.start) {
+                used.push((span.row, span.start, span.end));
+                targets.push(HintTarget {
+                    label: String::new(),
+                    row: span.row,
+                    start: span.start,
+                    target: uri.to_string(),
+                });
+            }
+        }
+        for row in 0..snapshot.rows {
+            let text = snapshot.row_text(row);
+            for (start, end, target) in scan_row_hints(&text) {
+                if used.iter().any(|(used_row, used_start, used_end)| {
+                    *used_row == row && start < *used_end && end > *used_start
+                }) {
+                    continue;
+                }
+                used.push((row, start, end));
+                targets.push(HintTarget {
+                    label: String::new(),
+                    row,
+                    start,
+                    target,
+                });
+                if targets.len() >= 200 {
+                    break;
+                }
+            }
+            if targets.len() >= 200 {
+                break;
+            }
+        }
+        for (index, target) in targets.iter_mut().enumerate() {
+            target.label = hint_label(index);
+        }
+        targets
+    }
+
+    fn handle_hint_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.hints.is_none() {
+            return false;
+        }
+        match key {
+            "escape" => {
+                self.hints = None;
+                cx.notify();
+                true
+            }
+            "backspace" => {
+                if let Some(hints) = &mut self.hints {
+                    hints.typed.pop();
+                }
+                cx.notify();
+                true
+            }
+            _ => {
+                let mut chars = key.chars();
+                let ch = match (chars.next(), chars.next()) {
+                    (Some(ch), None) if ch.is_ascii_alphabetic() => ch.to_ascii_lowercase(),
+                    _ => return true,
+                };
+                let open = {
+                    let Some(hints) = &mut self.hints else {
+                        return false;
+                    };
+                    hints.typed.push(ch);
+                    let typed = hints.typed.clone();
+                    if let Some(target) = hints.targets.iter().find(|t| t.label == typed).cloned() {
+                        Some(target.target)
+                    } else {
+                        if !hints.targets.iter().any(|t| t.label.starts_with(&typed)) {
+                            hints.typed.clear();
+                        }
+                        None
+                    }
+                };
+                if let Some(target) = open {
+                    self.hints = None;
+                    if target.starts_with("http://")
+                        || target.starts_with("https://")
+                        || target.starts_with("file://")
+                        || target.starts_with("www.")
+                    {
+                        open_uri(&target);
+                    } else {
+                        open_external(&expand_tilde(&target));
+                    }
+                }
+                cx.notify();
                 true
             }
         }
@@ -6705,6 +7205,7 @@ impl TerminalApp {
         match action {
             "new_window" => self.open_new_window(cx),
             "new_tab" => self.open_tab(cx),
+            "link_hints" => self.open_hints(cx),
             "reopen_tab" => self.reopen_closed_tab(cx),
             "rename_tab" => {
                 let index = self.active;
@@ -7125,6 +7626,13 @@ impl TerminalApp {
                 eprintln!("aspi-k keys: bound {action:?} -> {chord:?}");
             }
             cx.notify();
+            return;
+        }
+
+        // Hints mode captures keys until a label is chosen or Esc is pressed.
+        if self.hints.is_some() {
+            let key = event.keystroke.key.clone();
+            self.handle_hint_key(&key, cx);
             return;
         }
 
@@ -7893,6 +8401,12 @@ impl TerminalApp {
             "pagedown" => Some(57355),
             "home" => Some(57356),
             "end" => Some(57357),
+            "capslock" | "caps_lock" => Some(57358),
+            "scrolllock" | "scroll_lock" => Some(57359),
+            "numlock" | "num_lock" => Some(57360),
+            "printscreen" | "print_screen" => Some(57361),
+            "pause" => Some(57362),
+            "menu" => Some(57363),
             _ if key.starts_with('f') => key[1..]
                 .parse::<u32>()
                 .ok()
@@ -8793,6 +9307,10 @@ fn print_help() {
          \x20 -V, --version        Print the version\n\
          \x20 --config <PATH>      Use an alternate config.toml (session/layouts/windows live beside it)\n\
          \x20 --toggle             Toggle/minimize the running window via the instance socket (Unix)\n\
+         \x20 --new-tab [PROFILE]  Open a new tab in the running instance (optional profile)\n\
+         \x20 --new-window         Open a new window in the running instance\n\
+         \x20 --send-text <TEXT>   Send text to the focused pane of the running instance\n\
+         \x20 buff <command>       Helper CLI (ssh remote setup, transfer); see `aspi-k buff --help`\n\
          \n\
          Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
          Diagnostics: ASPI_STATS=1, ASPI_FONTS=1, ASPI_DUMP=1, ASPI_RESIZE_TEST=1",
@@ -8802,8 +9320,23 @@ fn print_help() {
 
 fn main() {
     // Handle CLI flags before touching the GPU/window system.
-    let mut args = std::env::args().skip(1);
-    let mut toggle = false;
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let invoked_as_buff = std::env::args().next().is_some_and(|arg0| {
+        std::path::Path::new(&arg0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("buff")
+    });
+    if invoked_as_buff || raw.first().map(String::as_str) == Some("buff") {
+        let rest: Vec<String> = if invoked_as_buff {
+            raw
+        } else {
+            raw.into_iter().skip(1).collect()
+        };
+        std::process::exit(buff::run(&rest));
+    }
+    let mut args = raw.into_iter().peekable();
+    let mut ipc_command: Option<String> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -8814,7 +9347,25 @@ fn main() {
                 println!("aspi-k {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
-            "--toggle" => toggle = true,
+            "--toggle" => ipc_command = Some("toggle".to_string()),
+            "--new-window" => ipc_command = Some("new-window".to_string()),
+            "--new-tab" => {
+                let profile = args.peek().filter(|next| !next.starts_with('-')).cloned();
+                if profile.is_some() {
+                    args.next();
+                }
+                ipc_command = Some(match profile {
+                    Some(profile) => format!("new-tab\t{profile}"),
+                    None => "new-tab".to_string(),
+                });
+            }
+            "--send-text" => {
+                let Some(text) = args.next() else {
+                    eprintln!("aspi-k: --send-text requires a value");
+                    std::process::exit(2);
+                };
+                ipc_command = Some(format!("send-text\t{}", ipc_b64_encode(text.as_bytes())));
+            }
             "--config" => {
                 let Some(path) = args.next() else {
                     eprintln!("aspi-k: --config requires a path");
@@ -8841,8 +9392,8 @@ fn main() {
             }
         }
     }
-    if toggle {
-        if !send_instance_toggle() {
+    if let Some(command) = ipc_command {
+        if !send_instance_command(&command) {
             std::process::exit(1);
         }
         return;
@@ -9350,6 +9901,29 @@ mod keymap_tests {
         );
         assert!(latest_release_tag(r#"{"name":"x"}"#).is_err());
         assert!(latest_release_tag("not json").is_err());
+    }
+
+    #[test]
+    fn hint_labels_and_row_scanning_work() {
+        assert_eq!(hint_label(0), "a");
+        assert_eq!(hint_label(25), "z");
+        assert_eq!(hint_label(26), "aa");
+        assert_eq!(hint_label(27), "ab");
+        let row = "see https://example.com/a, and www.example.org/x.";
+        let found = scan_row_hints(row);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].2, "https://example.com/a");
+        assert_eq!(found[1].2, "https://www.example.org/x");
+        assert!(scan_row_hints("no links here").is_empty());
+    }
+
+    #[test]
+    fn ipc_base64_round_trips_binary_text() {
+        for text in ["", "hello", "ls -la\n", "héllo 🌊", "a\0b"] {
+            let encoded = ipc_b64_encode(text.as_bytes());
+            assert_eq!(ipc_b64_decode(&encoded).unwrap(), text.as_bytes());
+        }
+        assert!(ipc_b64_decode("not base64!").is_none());
     }
 
     #[test]

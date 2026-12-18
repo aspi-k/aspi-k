@@ -49,6 +49,7 @@ pub const DEFAULT_SCROLLBACK: usize = 10_000;
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 
 /// Maximum raw OSC payload we will buffer (base64 expands 1 MiB to ~1.4 MiB).
+const MAX_NOTIFICATION_EVENTS: usize = 64;
 const MAX_OSC_BYTES: usize = 1_500_000;
 
 /// Maximum queued clipboard events per terminal between app polls.
@@ -273,6 +274,35 @@ pub enum MouseReporting {
     Motion,
 }
 
+/// Mouse coordinate encoding requested by the application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseEncoding {
+    /// Legacy X10 `ESC [ M Cb Cx Cy` (byte-limited coordinates).
+    #[default]
+    Default,
+    /// DECSET 1005: UTF-8 encoded coordinates.
+    Utf8,
+    /// DECSET 1006: SGR `ESC [ < Cb ; Cx ; Cy M/m`.
+    Sgr,
+    /// DECSET 1015: urxvt `ESC [ Cb ; Cx ; Cy M`.
+    Urxvt,
+    /// DECSET 1016: SGR with pixel coordinates.
+    SgrPixels,
+}
+
+/// A desktop notification requested by a program (OSC 99 / OSC 777 / OSC 9).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Notification {
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct NotificationBuilder {
+    title: String,
+    body: String,
+}
+
 /// Where the cursor sits, in cells from the top-left of the visible screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
@@ -395,6 +425,12 @@ pub struct Terminal {
     rows: usize,
     osc_state: OscState,
     osc_buf: Vec<u8>,
+    dec_state: DecState,
+    dec_buf: Vec<u8>,
+    urxvt_mouse: bool,
+    sgr_pixels: bool,
+    notifications: Vec<Notification>,
+    notification_parts: std::collections::BTreeMap<i64, NotificationBuilder>,
     open_link: Option<(String, (i32, usize))>,
     links: Vec<Hyperlink>,
     prompts: Vec<i32>,
@@ -446,6 +482,13 @@ enum OscState {
     OscEsc,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecState {
+    Ground,
+    Esc,
+    Csi,
+}
+
 impl std::fmt::Debug for Terminal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Terminal")
@@ -485,6 +528,12 @@ impl Terminal {
             rows,
             osc_state: OscState::Ground,
             osc_buf: Vec::new(),
+            dec_state: DecState::Ground,
+            dec_buf: Vec::new(),
+            urxvt_mouse: false,
+            sgr_pixels: false,
+            notifications: Vec::new(),
+            notification_parts: std::collections::BTreeMap::new(),
             open_link: None,
             links: Vec::new(),
             prompts: Vec::new(),
@@ -518,7 +567,7 @@ impl Terminal {
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut i = 0;
         while i < bytes.len() {
-            if self.osc_state == OscState::Ground {
+            if self.osc_state == OscState::Ground && self.dec_state == DecState::Ground {
                 let start = i;
                 while i < bytes.len() && bytes[i] != 0x1b {
                     i += 1;
@@ -529,11 +578,17 @@ impl Terminal {
                 if i < bytes.len() {
                     self.processor.advance(&mut self.term, &bytes[i..i + 1]);
                     self.osc_state = OscState::Esc;
+                    self.dec_state = DecState::Esc;
+                    self.dec_buf.clear();
                     i += 1;
                 }
             } else {
-                self.processor.advance(&mut self.term, &bytes[i..i + 1]);
-                self.scan_osc_byte(bytes[i]);
+                let b = bytes[i];
+                self.processor.advance(&mut self.term, &[b]);
+                self.scan_osc_byte(b);
+                if matches!(self.osc_state, OscState::Ground | OscState::Esc) {
+                    self.scan_dec_byte(b);
+                }
                 i += 1;
             }
         }
@@ -546,6 +601,8 @@ impl Terminal {
                 if b == b']' {
                     self.osc_buf.clear();
                     self.osc_state = OscState::Osc;
+                    self.dec_state = DecState::Ground;
+                    self.dec_buf.clear();
                 } else if b != 0x1b {
                     self.osc_state = OscState::Ground;
                 }
@@ -572,6 +629,59 @@ impl Terminal {
                     }
                     self.osc_state = OscState::Osc;
                 }
+            }
+        }
+    }
+
+    fn scan_dec_byte(&mut self, b: u8) {
+        match self.dec_state {
+            DecState::Ground => {}
+            DecState::Esc => {
+                if b == b'[' {
+                    self.dec_state = DecState::Csi;
+                    self.dec_buf.clear();
+                } else if b != 0x1b {
+                    self.dec_state = DecState::Ground;
+                }
+            }
+            DecState::Csi => match b {
+                0x1b => {
+                    self.dec_state = DecState::Esc;
+                    self.dec_buf.clear();
+                }
+                b'?' | b';' | b'0'..=b'9' => {
+                    if self.dec_buf.len() < 64 {
+                        self.dec_buf.push(b);
+                    } else {
+                        self.dec_state = DecState::Ground;
+                        self.dec_buf.clear();
+                    }
+                }
+                b'h' | b'l' => {
+                    self.apply_dec_modes(b == b'h');
+                    self.dec_state = DecState::Ground;
+                    self.dec_buf.clear();
+                }
+                _ => {
+                    self.dec_state = DecState::Ground;
+                    self.dec_buf.clear();
+                }
+            },
+        }
+    }
+
+    fn apply_dec_modes(&mut self, enable: bool) {
+        let Some(rest) = self.dec_buf.strip_prefix(b"?") else {
+            return;
+        };
+        for param in rest.split(|byte| *byte == b';') {
+            let Ok(text) = std::str::from_utf8(param) else {
+                continue;
+            };
+            match text.trim().parse::<u16>() {
+                Ok(1015) => self.urxvt_mouse = enable,
+                Ok(1016) => self.sgr_pixels = enable,
+                _ => {}
             }
         }
     }
@@ -615,6 +725,55 @@ impl Terminal {
                     value: value.map(|v| v.min(100)),
                 }),
             };
+        } else if let Some(rest) = payload.strip_prefix("99;") {
+            let (meta, data) = rest.split_once(';').unwrap_or((rest, ""));
+            let mut id = 0_i64;
+            let mut done = true;
+            let mut body = false;
+            let mut encoded = false;
+            for part in meta.split(':') {
+                if let Some((key, value)) = part.split_once('=') {
+                    match key.trim() {
+                        "i" => id = value.trim().parse().unwrap_or(0),
+                        "d" => done = value.trim() != "0",
+                        "p" => body = value.trim().eq_ignore_ascii_case("body"),
+                        "e" => encoded = value.trim() == "1",
+                        _ => {}
+                    }
+                }
+            }
+            let text = if encoded {
+                base64_decode(data)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default()
+            } else {
+                data.to_string()
+            };
+            let entry = self.notification_parts.entry(id).or_default();
+            if body {
+                entry.body.push_str(&text);
+            } else {
+                entry.title.push_str(&text);
+            }
+            if done
+                && let Some(entry) = self.notification_parts.remove(&id)
+                && (!entry.title.is_empty() || !entry.body.is_empty())
+            {
+                self.notifications.push(Notification {
+                    title: entry.title,
+                    body: entry.body,
+                });
+                if self.notifications.len() > MAX_NOTIFICATION_EVENTS {
+                    self.notifications.remove(0);
+                }
+            }
+        } else if let Some(rest) = payload.strip_prefix("777;") {
+            if let Some(rest) = rest.strip_prefix("notify;") {
+                let (title, body) = rest.split_once(';').unwrap_or((rest, ""));
+                self.push_notification(title.to_string(), body.to_string());
+            }
+        } else if let Some(rest) = payload.strip_prefix("9;") {
+            self.push_notification("aspi-k".to_string(), rest.to_string());
         } else if let Some(rest) = payload.strip_prefix("52;") {
             if let Some((targets, data)) = rest.split_once(';') {
                 let target = targets
@@ -836,6 +995,40 @@ impl Terminal {
             .collect()
     }
 
+    fn push_notification(&mut self, title: String, body: String) {
+        if title.is_empty() && body.is_empty() {
+            return;
+        }
+        self.notifications.push(Notification { title, body });
+        if self.notifications.len() > MAX_NOTIFICATION_EVENTS {
+            self.notifications.remove(0);
+        }
+    }
+
+    /// Drain pending desktop notification requests from the application.
+    pub fn take_notifications(&mut self) -> Vec<Notification> {
+        std::mem::take(&mut self.notifications)
+    }
+
+    /// Active mouse coordinate encoding.
+    #[must_use]
+    pub fn mouse_encoding(&self) -> MouseEncoding {
+        if self.sgr_pixels {
+            MouseEncoding::SgrPixels
+        } else {
+            let mode = self.term.mode();
+            if mode.contains(TermMode::SGR_MOUSE) {
+                MouseEncoding::Sgr
+            } else if self.urxvt_mouse {
+                MouseEncoding::Urxvt
+            } else if mode.contains(TermMode::UTF8_MOUSE) {
+                MouseEncoding::Utf8
+            } else {
+                MouseEncoding::Default
+            }
+        }
+    }
+
     /// Active kitty keyboard protocol flags (bits 1/2/4/8/16), 0 when disabled.
     #[must_use]
     pub fn kitty_keyboard_flags(&self) -> u8 {
@@ -897,6 +1090,12 @@ impl Terminal {
         self.processor.advance(&mut self.term, b"\x1bc");
         self.osc_state = OscState::Ground;
         self.osc_buf.clear();
+        self.dec_state = DecState::Ground;
+        self.dec_buf.clear();
+        self.urxvt_mouse = false;
+        self.sgr_pixels = false;
+        self.notifications.clear();
+        self.notification_parts.clear();
         self.open_link = None;
         self.links.clear();
         self.prompts.clear();
@@ -2777,5 +2976,76 @@ mod scrollbar_tests {
         assert_eq!(t.display_offset(), history);
         t.scroll_to_offset(0);
         assert_eq!(t.display_offset(), 0);
+    }
+}
+
+#[cfg(test)]
+mod protocol_completeness_tests {
+    use super::*;
+
+    #[test]
+    fn mouse_encodings_1005_1015_1016_are_tracked() {
+        let mut t = Terminal::new(20, 5, 100);
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Default);
+        t.feed(b"\x1b[?1005h");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Utf8);
+        t.feed(b"\x1b[?1015h");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Urxvt);
+        t.feed(b"\x1b[?1006h");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Sgr);
+        t.feed(b"\x1b[?1016h");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::SgrPixels);
+        t.feed(b"\x1b[?1016l");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Sgr);
+        t.feed(b"\x1b[?1015l\x1b[?1006l\x1b[?1005l");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Default);
+        // Split across feeds.
+        t.feed(b"\x1b[?10");
+        t.feed(b"15h");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Urxvt);
+        t.feed(b"\x1b[?1015l");
+        assert_eq!(t.mouse_encoding(), MouseEncoding::Default);
+    }
+
+    #[test]
+    fn osc99_notifications_support_chunks_ids_base64_and_777() {
+        let mut t = Terminal::new(20, 5, 100);
+        t.feed(b"\x1b]99;i=1:d=0;Build\x1b\\");
+        assert!(t.take_notifications().is_empty());
+        t.feed(b"\x1b]99;i=1:p=body;done\x1b\\");
+        assert_eq!(
+            t.take_notifications(),
+            vec![Notification {
+                title: "Build".into(),
+                body: "done".into()
+            }]
+        );
+        // base64 payload for "Héllo"
+        let encoded = base64_encode("Héllo".as_bytes());
+        let seq = format!("\x1b]99;i=2:e=1:p=title;{encoded}\x1b\\");
+        t.feed(seq.as_bytes());
+        assert_eq!(
+            t.take_notifications(),
+            vec![Notification {
+                title: "Héllo".into(),
+                body: String::new()
+            }]
+        );
+        t.feed(b"\x1b]777;notify;Title;Body\x07");
+        assert_eq!(
+            t.take_notifications(),
+            vec![Notification {
+                title: "Title".into(),
+                body: "Body".into()
+            }]
+        );
+        t.feed(b"\x1b]9;hello\x07");
+        assert_eq!(
+            t.take_notifications(),
+            vec![Notification {
+                title: "aspi-k".into(),
+                body: "hello".into()
+            }]
+        );
     }
 }

@@ -18,6 +18,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 install -Dm755 "$BINARY" "$STAGE/usr/bin/aspi-k"
+ln -s aspi-k "$STAGE/usr/bin/buff"
 install -Dm644 "$ROOT/packaging/aspi-k.desktop" "$STAGE/usr/share/applications/aspi-k.desktop"
 for entry in \
   16:aspi-k-16.png 24:aspi-k-24.png 32:aspi-k-32.png 48:aspi-k-48.png \

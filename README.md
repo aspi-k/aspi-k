@@ -92,7 +92,7 @@ only to compare orders of magnitude.
 
 | Terminal | Stack | Platforms | Rendering | Idle RAM (est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
 |---|---|---|---|---|---|---|---|---|---|
-| **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits | ✅ shell, SSH, serial; tunnels; ssh file transfers | `config.toml` + settings panel | ❌ none by design |
+| **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits | ✅ shell, SSH, serial; tunnels; ssh file transfers | `config.toml` + settings panel | ❌ no plugin runtime (CLI/IPC + `buff` helper only) |
 | Alacritty | Rust + OpenGL | Linux, macOS, Windows, BSD | GPU (OpenGL) | ~30–70 MB | ~15–30 MB | ❌ external multiplexer | shell via config/CLI | text config only | ❌ |
 | xterm | C / X11 | Linux, macOS (XQuartz), BSD | CPU (X11/Xft) | ~5–20 MB | ~2–5 MB | ❌ multiple windows | shell only | X resources / CLI | ❌ |
 | kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
@@ -136,8 +136,9 @@ The current tree implements the following and covers it with the test suite
 (features added after v0.1.0 ship in the next release):
 
 - **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection
-  (including select-all across scrollback), copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1006), cursor shapes
-  and blink, search, scrollback with a click/drag scrollbar, font fallback,
+  (including select-all across scrollback), copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1005/1006/1015/1016), cursor shapes
+  and blink, **desktop notifications** (OSC 99 chunks/base64, OSC 777, OSC 9),
+  search, scrollback with a click/drag scrollbar, font fallback,
   font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,
   alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
@@ -187,6 +188,22 @@ The current tree implements the following and covers it with the test suite
   error display; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
+- **Link/path hints** — `Ctrl+Shift+H` or palette **Open link/path hints** overlays
+  letter labels on visible OSC 8 links, URLs (`http(s)://`, `file://`, `www.`)
+  and existing local paths; type the label to open it, Backspace edits, Esc
+  cancels.
+- **`buff` helper CLI** — aspi-k doubles as a water-buffalo-style helper
+  (`buff` symlink, or `aspi-k buff`):
+  - `buff ssh [--no-remote-setup] [ssh-options] [user@]host [command]` first
+    installs shell-integration scripts + rc source hooks on the remote host
+    (best-effort key-auth-only `BatchMode=yes`, cached per destination), then
+    runs system `ssh`. SSH profiles spawned by aspi-k go through this helper.
+  - `buff setup-remote [ssh-options] [user@]host` forces remote setup.
+  - `buff transfer [scp-options] <source>... <destination>` wraps `scp -r` for
+    recursive directories and multi-file transfers.
+- **CLI automation IPC** — `--new-tab [PROFILE]`, `--new-window`,
+  `--send-text <TEXT>` and `--toggle` talk to the running instance over the
+  Unix socket; useful for compositor shortcuts, scripts and launchers.
 - **SSH port-forward profiles** — `forwards = ["L 8080:localhost:80", "D 1080"]`
   plus `ssh = "user@host"`; palette **Start SSH tunnels: <profile>** runs
   `ssh -N ...` in the background, **Stop SSH tunnels** kills them; tunnel specs
@@ -299,6 +316,7 @@ Defaults (all except `Alt+1..9` and overlay/search editing keys can be remapped 
 | `split_down` | `Ctrl+Shift+E` | `focus_left/right/up/down` | `Ctrl+Shift+arrows` |
 | `next_tab` / `prev_tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` | switch tab | `Alt+1..9` |
 | `copy` / `paste` | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `search` | `Ctrl+Shift+F` |
+| `link_hints` | `Ctrl+Shift+H` | | |
 | `profile_picker` | `Ctrl+Shift+P` | `command_palette` | `Ctrl+Shift+Space` |
 | `zoom_in` / `zoom_out` / `zoom_reset` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `prompt_up` / `prompt_down` | `Alt+Shift+Up/Down` |
 | `settings` | `Ctrl+,` | `reopen_tab` | `Ctrl+Shift+R` |
@@ -334,10 +352,11 @@ embed `packaging/aspi-k-256.png` as their window icon, and the Linux tray expose
 both `IconName=aspi-k` and embedded ARGB `IconPixmap`s (32/64/256px) so it works
 even when running from an unpacked tarball.
 
-Packaging: `packaging/build-deb.sh` installs the binary, desktop entry, icons,
-docs, shell integration scripts and runs desktop/icon cache hooks via
-`postinst`/`postrm`; `packaging/build-dmg.sh` builds a real `aspi-k.app` bundle
-(Info.plist + generated icns when `sips`/`iconutil` are available) inside the DMG.
+Packaging: `packaging/build-deb.sh` installs the binary + `buff` alias, desktop
+entry, icons, docs, shell integration scripts and runs desktop/icon cache hooks
+via `postinst`/`postrm`; `packaging/build-appimage.sh` includes the same alias;
+`packaging/build-dmg.sh` builds a real `aspi-k.app` bundle (Info.plist + generated
+icns when `sips`/`iconutil` are available, plus a `buff` symlink) inside the DMG.
 
 ## Shell integration
 
@@ -387,7 +406,9 @@ Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
 alternate `config.toml`; session, layouts and per-window files live beside it),
 `aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
-useful for a compositor-bound shortcut).
+useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
+`--send-text <TEXT>` (instance IPC), plus `aspi-k buff --help` / `buff ...` for
+the SSH setup and recursive transfer helper.
 Version and source link are also shown in the settings panel (General → About).
 
 ```bash

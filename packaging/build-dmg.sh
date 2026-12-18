@@ -22,6 +22,7 @@ mkdir -p "$VOL" "$OUTDIR"
 APP="$VOL/aspi-k.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m755 "$BINARY" "$APP/Contents/MacOS/aspi-k"
+ln -s aspi-k "$APP/Contents/MacOS/buff"
 ICON_SOURCE="$ROOT/packaging/aspi-k-1024.png"
 [ -f "$ICON_SOURCE" ] || ICON_SOURCE="$ROOT/packaging/aspi-k.png"
 if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then

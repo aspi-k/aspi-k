@@ -10,6 +10,21 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Protocol completeness**: mouse encodings 1005 (UTF-8), 1015 (urxvt) and
+  1016 (SGR-Pixels) are tracked/encoded; extra kitty functional keys
+  (caps/scroll/num lock, print screen, pause, menu); desktop notifications via
+  OSC 99 (chunked/base64), OSC 777 and OSC 9 wired to `notify-send`/`osascript`.
+- **Link/path hints mode** (`Ctrl+Shift+H`, palette): overlays labels on visible
+  OSC 8 links, URLs and existing local paths; label typing opens the target.
+- **`buff` helper CLI**: `buff ssh` (remote aspi-k shell-integration bootstrap
+  over `/bin/sh -s` with `BatchMode=yes` and per-destination marker cache, then
+  execs system `ssh`), `buff setup-remote`, and `buff transfer` recursive
+  `scp -r` wrapper. SSH profiles now spawn `buff ssh`; deb/AppImage/DMG install a
+  `buff` alias/symlink.
+- **Instance IPC**: `--new-tab [PROFILE]`, `--new-window`, and `--send-text
+  <TEXT>` alongside `--toggle` over the Unix socket; fixed a double-entity-borrow
+  panic when toggling a window from the poll task.
+
 - **Icon placement**: X11 windows now set the embedded buffalo icon via
   `WindowOptions.icon`; all windows set `app_id = "aspi-k"` and the app identity;
   `.desktop` gains `TryExec`/`StartupWMClass`; Linux tray exposes ARGB
