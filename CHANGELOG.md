@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Tab bar options**: `[tabs]` config (`position = top|bottom|hidden`,
+  `compact`, `active_color`, `inactive_color`), Appearance settings controls
+  (position cycle, compact toggle, colors form), and palette actions/commands.
+
 - **Capability/query audit**: new DCS tap answers XTGETTCAP (`DCS + q`) with
   hex-encoded `TN`/`Co`/`RGB`/basic SGR caps or failure responses, and DECRQSS
   (`DCS $ q`) for SGR (`m`) and cursor style (` q`); XTWINOPS `CSI 16 t` cell

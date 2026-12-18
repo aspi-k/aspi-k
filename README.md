@@ -192,7 +192,8 @@ The current tree implements the following and covers it with the test suite
   env/args/ANSI/hex, missing or unparsable theme import, empty font family),
   open config file/folder, export/import configuration to/from a path, reset
   configuration to defaults (confirmed), layout overwrite confirmation, config
-  error display, copy-on-select / audible-bell toggles; writes through to `config.toml`.
+  error display, copy-on-select / audible-bell toggles, tab bar
+  position/compact/colour controls; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
 - **Clipboard & selection** — mouse selection updates the PRIMARY selection on
@@ -292,6 +293,12 @@ fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
 [window]
 opacity = 1.0                       # 0.2..=1.0; < 1 asks the compositor for transparency
 blur = false                        # compositor blur behind a translucent window (if supported)
+
+[tabs]
+position = "top"                    # top | bottom | hidden
+compact = false                     # tighter tab bar padding/width
+# active_color = "#313d4f"          # optional #rrggbb overrides
+# inactive_color = "#1a2432"
 
 [theme]
 name = "one-dark"                   # one-dark | dracula | solarized-dark | gruvbox-dark
