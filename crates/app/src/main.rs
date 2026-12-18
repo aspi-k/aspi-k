@@ -463,7 +463,15 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             if family.is_empty() {
                 Some("font family cannot be empty".to_string())
             } else {
-                None
+                field(2)
+                    .split(',')
+                    .map(str::trim)
+                    .find(|spec| {
+                        !spec.is_empty() && aspi_k_config::parse_font_feature(spec).is_none()
+                    })
+                    .map(|bad| {
+                        format!("invalid font feature {bad:?} (examples: +ss01, -calt, smpl=2)")
+                    })
             }
         }
         FormKind::Theme => {
@@ -4182,6 +4190,14 @@ impl TerminalApp {
                     .font_fallbacks(self.config.font.fallbacks.clone())
                     .font_size(px(self.config.font.size * self.zoom))
                     .ligatures(self.config.font.ligatures)
+                    .font_feature_list(
+                        self.config
+                            .font
+                            .features
+                            .iter()
+                            .filter_map(|spec| aspi_k_config::parse_font_feature(spec))
+                            .collect(),
+                    )
                     .transparent_background(self.config.window.opacity < 0.999)
                     .highlights(highlights),
             )
@@ -6473,6 +6489,10 @@ impl TerminalApp {
                         label: "Fallbacks",
                         value: self.config.font.fallbacks.join(", "),
                     },
+                    FormField {
+                        label: "Features",
+                        value: self.config.font.features.join(", "),
+                    },
                 ],
                 active: 0,
                 error: None,
@@ -6720,8 +6740,20 @@ impl TerminalApp {
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
                         .collect();
+                    let features: Vec<String> = value(2)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|spec| !spec.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    for spec in &features {
+                        if aspi_k_config::parse_font_feature(spec).is_none() {
+                            return Err(format!("Invalid font feature {spec:?}"));
+                        }
+                    }
                     self.config.font.family = family;
                     self.config.font.fallbacks = fallbacks;
+                    self.config.font.features = features;
                     Ok(None)
                 }
             }
@@ -8463,7 +8495,7 @@ impl TerminalApp {
                 "Hex colors (#rrggbb), empty clears override · Enter saves · Esc cancels"
             }
             FormKind::Font => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2"
             }
         };
         let mut body = div()

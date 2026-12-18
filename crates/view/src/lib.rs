@@ -155,10 +155,17 @@ struct RowKey {
     runs: Vec<(usize, u32, bool, bool, bool, bool)>,
     font_size_bits: u32,
     ligatures: bool,
+    features: Vec<(String, u32)>,
 }
 
 impl RowKey {
-    fn new(text: &str, runs: &[TextRun], font_size: Pixels, ligatures: bool) -> Self {
+    fn new(
+        text: &str,
+        runs: &[TextRun],
+        font_size: Pixels,
+        ligatures: bool,
+        features: &[(String, u32)],
+    ) -> Self {
         Self {
             text: text.to_owned(),
             runs: runs
@@ -176,6 +183,7 @@ impl RowKey {
                 .collect(),
             font_size_bits: f32::from(font_size).to_bits(),
             ligatures,
+            features: features.to_vec(),
         }
     }
 }
@@ -592,6 +600,22 @@ impl TerminalView {
         self
     }
 
+    /// Apply extra OpenType feature overrides, respecting the `ligatures` toggle
+    /// (`calt=0` is forced when ligatures are disabled).
+    #[must_use]
+    pub fn font_feature_list(mut self, mut features: Vec<(String, u32)>) -> Self {
+        if !self.ligatures {
+            features.retain(|(tag, _)| tag != "calt");
+            features.push(("calt".to_string(), 0));
+        }
+        self.font.features = if features.is_empty() {
+            FontFeatures::default()
+        } else {
+            FontFeatures(std::sync::Arc::new(features))
+        };
+        self
+    }
+
     /// Families to shape for glyphs missing from the primary family, in order.
     #[must_use]
     pub fn font_fallbacks(mut self, fallbacks: Vec<String>) -> Self {
@@ -683,6 +707,7 @@ impl TerminalView {
                 std::slice::from_ref(&text_run),
                 self.font_size,
                 self.ligatures,
+                self.font.features.tag_value_list(),
             );
             let shaped = match cache.lookup(&key) {
                 Some(hit) => hit,
@@ -864,11 +889,12 @@ impl Element for TerminalView {
         let cols = self.snapshot.cols;
         let rows = self.snapshot.rows;
         let config_key = format!(
-            "{}|{:?}|{}|{}",
+            "{}|{:?}|{}|{}|{:?}",
             self.font.family,
             self.font.fallbacks,
             f32::from(self.font_size).to_bits(),
-            self.ligatures
+            self.ligatures,
+            self.font.features.tag_value_list()
         );
         self.row_cache.ensure(&config_key, cols, rows);
         let mut rows_built: u64 = 0;

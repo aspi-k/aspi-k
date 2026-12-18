@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Font OpenType feature overrides**: `[font] features = ["+ss01", "-calt", "smpl=2"]`
+  parsed/validated/normalized; font form Features field; GPUI shaping cache key
+  includes active feature tags; ligatures toggle still forces `calt=0`.
+
 - **Per-user desktop integration**: `aspi-k --install-desktop` / palette **Install
   desktop entry and icons** writes `~/.local/share/applications/aspi-k.desktop`
   (Exec points at the current binary) + hicolor icons 16–1024px and refreshes

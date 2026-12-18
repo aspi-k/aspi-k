@@ -156,6 +156,8 @@ The current tree implements the following and covers it with the test suite
   (`DCS $ q`) reports SGR/cursor style or failure; **synchronized output**
   (DECSET 2026) coalesces repaints while an application is drawing a frame
   (120 ms safety flush).
+  **OpenType feature overrides** (`[font] features`: `+tag`, `-tag`, `tag=N`; e.g.
+  stylistic sets/contextual alternates), editable in the font form with validation.
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
@@ -294,6 +296,7 @@ family = "DejaVu Sans Mono"
 size = 14.0
 ligatures = true                    # OpenType calt ligatures when the font has them
 fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
+# features = ["+ss01", "-calt", "smpl=2"]  # optional OpenType feature overrides
 
 [window]
 opacity = 1.0                       # 0.2..=1.0; < 1 asks the compositor for transparency
