@@ -404,8 +404,9 @@ both `IconName=aspi-k` and embedded ARGB `IconPixmap`s (32/64/256px) so it works
 even when running from an unpacked tarball.
 
 Packaging: `packaging/build-deb.sh` installs the binary + `buff` alias, desktop
-entry, icons, docs, shell integration scripts and runs desktop/icon cache hooks
-via `postinst`/`postrm`; `packaging/build-appimage.sh` includes the same alias;
+entry, AppStream metadata (`com.aspik.terminal.metainfo.xml`), icons, docs,
+shell integration scripts and runs desktop/icon cache hooks via
+`postinst`/`postrm`; `packaging/build-appimage.sh` includes the same alias;
 `packaging/build-dmg.sh` builds a real `aspi-k.app` bundle (Info.plist + generated
 icns when `sips`/`iconutil` are available, plus a `buff` symlink) inside the DMG.
 

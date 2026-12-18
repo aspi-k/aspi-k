@@ -23,6 +23,8 @@ mkdir -p "$APPDIR/usr/bin" "$OUTDIR"
 install -Dm755 "$BINARY" "$APPDIR/usr/bin/aspi-k"
 ln -s aspi-k "$APPDIR/usr/bin/buff"
 install -Dm644 "$ROOT/packaging/aspi-k.desktop" "$APPDIR/aspi-k.desktop"
+install -Dm644 "$ROOT/packaging/com.aspik.terminal.metainfo.xml" \
+  "$APPDIR/usr/share/metainfo/com.aspik.terminal.metainfo.xml"
 install -Dm644 "$ROOT/packaging/aspi-k.png" "$APPDIR/aspi-k.png"
 ln -sf aspi-k.png "$APPDIR/.DirIcon"
 for entry in \

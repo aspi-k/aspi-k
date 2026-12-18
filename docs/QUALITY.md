@@ -70,10 +70,12 @@ packaging/smoke.sh target/release/aspi-k
 ASPI_SMOKE_NETWORK=1 packaging/smoke.sh target/release/aspi-k
 ```
 
-`packaging/smoke.sh` verifies `--version`, isolated per-user `--install-desktop`
-(desktop file + hicolor icons), the `.deb` layout (binary, `buff` symlink,
-desktop file, icons, shell scripts), and optionally the live
-`--check-updates` call.
+`packaging/smoke.sh` validates the desktop entry and AppStream metadata when
+`desktop-file-validate`/`appstreamcli` are installed, verifies `--version`,
+isolated per-user `--install-desktop` (desktop file + hicolor icons), the `.deb`
+layout (binary, `buff` symlink, desktop file, AppStream metainfo, icons, shell
+scripts), and optionally the live `--check-updates` call. CI also runs the
+`packaging metadata` job for these validators and `bash -n packaging/*.sh`.
 
 Manual package/release checks:
 

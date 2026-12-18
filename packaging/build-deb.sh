@@ -20,6 +20,8 @@ trap 'rm -rf "$STAGE"' EXIT
 install -Dm755 "$BINARY" "$STAGE/usr/bin/aspi-k"
 ln -s aspi-k "$STAGE/usr/bin/buff"
 install -Dm644 "$ROOT/packaging/aspi-k.desktop" "$STAGE/usr/share/applications/aspi-k.desktop"
+install -Dm644 "$ROOT/packaging/com.aspik.terminal.metainfo.xml" \
+  "$STAGE/usr/share/metainfo/com.aspik.terminal.metainfo.xml"
 for entry in \
   16:aspi-k-16.png 24:aspi-k-24.png 32:aspi-k-32.png 48:aspi-k-48.png \
   64:aspi-k-64.png 128:aspi-k-128.png 256:aspi-k-256.png \

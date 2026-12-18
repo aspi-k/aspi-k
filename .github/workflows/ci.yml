@@ -30,6 +30,21 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  packaging:
+    name: packaging metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install validators
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo apt-get install -y --no-install-recommends appstream desktop-file-utils
+      - name: Validate desktop entry, AppStream metadata and scripts
+        run: |
+          desktop-file-validate packaging/aspi-k.desktop
+          appstreamcli validate --no-net packaging/com.aspik.terminal.metainfo.xml
+          bash -n packaging/*.sh
+
   clippy:
     name: clippy
     runs-on: ubuntu-latest

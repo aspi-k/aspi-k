@@ -15,6 +15,13 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "$ROOT/packaging/aspi-k.desktop"
+fi
+if command -v appstreamcli >/dev/null 2>&1; then
+  appstreamcli validate --no-net "$ROOT/packaging/com.aspik.terminal.metainfo.xml" >/dev/null
+fi
+
 echo "smoke: version"
 "$BINARY" --version | grep -q '^aspi-k '
 
@@ -38,6 +45,7 @@ if [[ "$(uname -s)" == Linux ]] && command -v dpkg-deb >/dev/null 2>&1; then
   grep -q '/usr/bin/aspi-k$' <<<"$CONTENTS"
   grep -q '/usr/bin/buff -> aspi-k$' <<<"$CONTENTS"
   grep -q '/usr/share/applications/aspi-k.desktop$' <<<"$CONTENTS"
+  grep -q '/usr/share/metainfo/com.aspik.terminal.metainfo.xml$' <<<"$CONTENTS"
   grep -q '/usr/share/icons/hicolor/256x256/apps/aspi-k.png$' <<<"$CONTENTS"
   grep -q '/usr/share/aspi-k/shell/aspi-k.bash$' <<<"$CONTENTS"
 fi
