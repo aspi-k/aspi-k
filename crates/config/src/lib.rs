@@ -23,6 +23,8 @@ pub struct Config {
     pub font: Font,
     pub theme: Theme,
     pub window: WindowStyle,
+    /// Tab bar placement and colours.
+    pub tabs: TabsStyle,
     /// Lines of scrollback kept per terminal.
     pub scrollback: usize,
     /// Shell to spawn. `None` means `$SHELL`, then `/bin/bash`, then `/bin/sh`.
@@ -59,6 +61,7 @@ impl Default for Config {
             font: Font::default(),
             theme: Theme::default(),
             window: WindowStyle::default(),
+            tabs: TabsStyle::default(),
             scrollback: 10_000,
             shell: None,
             profiles: BTreeMap::new(),
@@ -111,6 +114,22 @@ impl Config {
                 Some(hotkey.to_string())
             };
         }
+        self.tabs.active_color = self.tabs.active_color.take().and_then(|value| {
+            let value = value.trim();
+            if value.is_empty() || aspi_k_themes::parse_hex(value).is_err() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        });
+        self.tabs.inactive_color = self.tabs.inactive_color.take().and_then(|value| {
+            let value = value.trim();
+            if value.is_empty() || aspi_k_themes::parse_hex(value).is_err() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        });
         if self
             .shell
             .as_deref()
@@ -253,6 +272,59 @@ impl Profile {
             );
         }
         Some(PathBuf::from(cwd))
+    }
+}
+
+/// Where the tab bar is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TabBarPosition {
+    #[default]
+    Top,
+    Bottom,
+    Hidden,
+}
+
+impl TabBarPosition {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    #[must_use]
+    pub fn next(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Hidden,
+            Self::Hidden => Self::Top,
+        }
+    }
+}
+
+/// `[tabs]` section: tab bar placement/style/colour overrides.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TabsStyle {
+    pub position: TabBarPosition,
+    pub compact: bool,
+    /// Optional `#rrggbb` active-tab background override.
+    pub active_color: Option<String>,
+    /// Optional `#rrggbb` inactive-tab background override.
+    pub inactive_color: Option<String>,
+}
+
+impl Default for TabsStyle {
+    fn default() -> Self {
+        Self {
+            position: TabBarPosition::Top,
+            compact: false,
+            active_color: None,
+            inactive_color: None,
+        }
     }
 }
 
@@ -1076,5 +1148,26 @@ group = "  lab  "
         assert!(blank.profiles["x"].serial.is_none());
         assert!(blank.profiles["x"].group.is_none());
         assert!(!blank.profiles["x"].is_serial());
+    }
+}
+
+#[cfg(test)]
+mod tabs_style_tests {
+    use super::*;
+
+    #[test]
+    fn tabs_style_parses_and_normalizes_colors() {
+        let mut config = parse(
+            "[tabs]\nposition = \"bottom\"\ncompact = true\nactive_color = \"#112233\"\ninactive_color = \"bad\"\n",
+        )
+        .expect("parse");
+        assert_eq!(config.tabs.position, TabBarPosition::Bottom);
+        assert!(config.tabs.compact);
+        config.normalize();
+        assert_eq!(config.tabs.active_color.as_deref(), Some("#112233"));
+        assert!(config.tabs.inactive_color.is_none());
+        assert_eq!(TabBarPosition::Top.next(), TabBarPosition::Bottom);
+        assert_eq!(TabBarPosition::Bottom.next(), TabBarPosition::Hidden);
+        assert_eq!(TabBarPosition::Hidden.next(), TabBarPosition::Top);
     }
 }

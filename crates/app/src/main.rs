@@ -445,6 +445,17 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
                 None
             }
         }
+        FormKind::TabColors => {
+            for (index, label) in [(0, "active color"), (1, "inactive color")] {
+                let value = field(index);
+                if !value.is_empty()
+                    && let Err(err) = aspi_k_themes::parse_hex(value)
+                {
+                    return Some(format!("{label}: {err}"));
+                }
+            }
+            None
+        }
         FormKind::Font => {
             let family = field(0);
             if family.is_empty() {
@@ -2230,6 +2241,7 @@ enum FormKind {
     Theme,
     Transfer { profile: String, upload: bool },
     Hotkey,
+    TabColors,
 }
 
 #[derive(Debug, Clone)]
@@ -2411,6 +2423,8 @@ enum Command {
     SftpUpload,
     SetHotkey,
     LinkHints,
+    CycleTabBarPosition,
+    EditTabColors,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -4149,6 +4163,11 @@ impl TerminalApp {
         ));
         items.push(("Set global hotkey…".to_string(), Command::SetHotkey));
         items.push(("Open link/path hints".to_string(), Command::LinkHints));
+        items.push((
+            "Cycle tab bar position (top/bottom/hidden)".to_string(),
+            Command::CycleTabBarPosition,
+        ));
+        items.push(("Edit tab bar colors…".to_string(), Command::EditTabColors));
         if let Some(update) = &self.pending_update {
             items.push((
                 format!("Install update: {}", update.tag),
@@ -4374,6 +4393,8 @@ impl TerminalApp {
             Command::SftpUpload => self.open_transfer_form(true, cx),
             Command::SetHotkey => self.open_hotkey_form(cx),
             Command::LinkHints => self.open_hints(cx),
+            Command::CycleTabBarPosition => self.cycle_tab_position(cx),
+            Command::EditTabColors => self.open_tab_colors_form(cx),
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -5370,6 +5391,40 @@ impl TerminalApp {
         }
     }
 
+    fn cycle_tab_position(&mut self, cx: &mut Context<Self>) {
+        self.config.tabs.position = self.config.tabs.position.next();
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn toggle_compact_tabs(&mut self, cx: &mut Context<Self>) {
+        self.config.tabs.compact = !self.config.tabs.compact;
+        self.persist_config();
+        cx.notify();
+    }
+
+    fn open_tab_colors_form(&mut self, cx: &mut Context<Self>) {
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::TabColors,
+                title: "Tab bar colors".to_string(),
+                fields: vec![
+                    FormField {
+                        label: "Active bg",
+                        value: self.config.tabs.active_color.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Inactive bg",
+                        value: self.config.tabs.inactive_color.clone().unwrap_or_default(),
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
     fn open_hotkey_form(&mut self, cx: &mut Context<Self>) {
         self.open_settings_form(
             ConfigForm {
@@ -6211,6 +6266,26 @@ impl TerminalApp {
                     self.notice = Some(format!("{direction} via {profile}…"));
                     Ok(None)
                 }
+            }
+            FormKind::TabColors => {
+                let active = value(0);
+                let inactive = value(1);
+                for (label, color) in [("active color", &active), ("inactive color", &inactive)] {
+                    if !color.is_empty() {
+                        aspi_k_themes::parse_hex(color).map_err(|err| format!("{label}: {err}"))?;
+                    }
+                }
+                self.config.tabs.active_color = if active.is_empty() {
+                    None
+                } else {
+                    Some(active)
+                };
+                self.config.tabs.inactive_color = if inactive.is_empty() {
+                    None
+                } else {
+                    Some(inactive)
+                };
+                Ok(None)
             }
             FormKind::Hotkey => {
                 let chord = value(0);
@@ -7161,6 +7236,101 @@ impl TerminalApp {
                     .gap_2()
                     .px_3()
                     .py_1()
+                    .child("Tab bar position")
+                    .child(
+                        div()
+                            .id("tab-position-cycle")
+                            .role(Role::Button)
+                            .aria_label("Cycle tab bar position")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.cycle_tab_position(cx);
+                            }))
+                            .child(self.config.tabs.position.label()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Compact tabs")
+                    .child(
+                        div()
+                            .id("compact-tabs-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Compact tabs")
+                            .aria_toggled(Toggled::from(self.config.tabs.compact))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_compact_tabs(cx);
+                            }))
+                            .child(if self.config.tabs.compact {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Tab colors")
+                    .child(
+                        div()
+                            .id("tab-colors-edit")
+                            .role(Role::Button)
+                            .aria_label("Edit tab bar colors")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_tab_colors_form(cx);
+                            }))
+                            .child(SharedString::from(format!(
+                                "{} / {}",
+                                self.config
+                                    .tabs
+                                    .active_color
+                                    .as_deref()
+                                    .unwrap_or("default"),
+                                self.config
+                                    .tabs
+                                    .inactive_color
+                                    .as_deref()
+                                    .unwrap_or("default")
+                            ))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
                     .child(
                         div().flex().flex_col().gap_0p5().child("Font").child(
                             div()
@@ -7876,6 +8046,9 @@ impl TerminalApp {
             }
             FormKind::Hotkey => {
                 "Global hotkey syntax (global-hotkey): e.g. ctrl+Backquote, Super+Space; empty disables · Enter saves · Esc cancels"
+            }
+            FormKind::TabColors => {
+                "Hex colors (#rrggbb), empty clears override · Enter saves · Esc cancels"
             }
             FormKind::Font => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated"
@@ -9573,6 +9746,18 @@ impl TerminalApp {
     }
 
     fn render_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs_cfg = self.config.tabs.clone();
+        let active_bg = tabs_cfg
+            .active_color
+            .as_deref()
+            .and_then(|value| aspi_k_themes::parse_hex(value).ok())
+            .map_or(TAB_ACTIVE, |color| color.to_u32());
+        let inactive_bg = tabs_cfg
+            .inactive_color
+            .as_deref()
+            .and_then(|value| aspi_k_themes::parse_hex(value).ok())
+            .map_or(TAB_IDLE, |color| color.to_u32());
+        let compact = tabs_cfg.compact;
         let tabs: Vec<_> = (0..self.tabs.len())
             .map(|index| {
                 let is_active = index == self.active;
@@ -9588,12 +9773,12 @@ impl TerminalApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .px_2()
-                    .py_1()
+                    .px(if compact { px(6.0) } else { px(8.0) })
+                    .py(if compact { px(2.0) } else { px(4.0) })
                     .rounded(px(4.0))
-                    .max_w(px(240.0))
+                    .max_w(if compact { px(180.0) } else { px(240.0) })
                     .overflow_hidden()
-                    .bg(rgb(if is_active { TAB_ACTIVE } else { TAB_IDLE }))
+                    .bg(rgb(if is_active { active_bg } else { inactive_bg }))
                     .text_color(rgb(if is_active { 0x00d6_dde8 } else { DIM }))
                     .cursor(CursorStyle::PointingHand)
                     .on_mouse_down(
@@ -9946,7 +10131,12 @@ impl Render for TerminalApp {
                                     }
                                 },
                             ))
-                            .child(self.render_strip(cx))
+                            .child(match self.config.tabs.position {
+                                aspi_k_config::TabBarPosition::Top => {
+                                    self.render_strip(cx).into_any_element()
+                                }
+                                _ => div().flex_1().into_any_element(),
+                            })
                             .child(
                                 div()
                                     .flex()
@@ -10020,7 +10210,26 @@ impl Render for TerminalApp {
                         } else {
                             self.render_tree(&tree, &[], cx)
                         }
-                    }),
+                    })
+                    .when(
+                        self.config.tabs.position == aspi_k_config::TabBarPosition::Bottom,
+                        |shell| {
+                            shell.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .px_2()
+                                    .py_1()
+                                    .border_t_1()
+                                    .border_color(rgb(0x001c_2633))
+                                    .font_family(FONT)
+                                    .text_sm()
+                                    .text_color(rgb(DIM))
+                                    .child(self.render_strip(cx)),
+                            )
+                        },
+                    ),
             )
             .when(self.profile_prompt.is_some(), |shell| {
                 shell.child(self.render_profile_prompt())

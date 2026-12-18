@@ -30,6 +30,7 @@ sequence, not schedule.
 | **Q. Safety, alerts & IPC** | Close confirmation for tabs/panes/windows with running jobs, audible bell option + OS window attention (unfocused), request/reply instance IPC with `--list-tabs`, `--focus-tab`, `--close-tab`, `--close-window` |
 | **R. SSH workflow depth** | Profile `jump`/`-J` support across panes/tunnels/tests/transfers, tunnel auto-retry (3×5 s) with status notices, palette SSH connection test diagnostic, recursive/multi-path transfer UI over ssh tar streams |
 | **S. Query/capability replies** | DCS tap for XTGETTCAP + DECRQSS, XTWINOPS `CSI 16 t` cell size and `CSI 20/21 t` title/icon reports |
+| **T. Tab bar options** | `[tabs]` position top/bottom/hidden, compact mode, active/inactive color overrides, Appearance controls + palette commands |
 
 ## Now — post-v0.1.0 priorities
 
@@ -47,7 +48,6 @@ Ordered by day-to-day developer value.
 ### P1. Developer text workflow
 - OSC 133 command-block UX: clearer select/copy output, prompt navigation, command output actions.
 - Keyboard copy/vi-style selection mode; search/copy ergonomics.
-- Tab bar position/style/colour options.
 - Audit bash/zsh/fish shell-integration edge cases as users report them.
 - Taskbar/dock progress integration for OSC 9;4 (audible bell + window attention are done).
 
