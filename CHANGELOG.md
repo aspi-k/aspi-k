@@ -10,6 +10,14 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Local shell integration auto-injection**: bash (`--rcfile` wrapper sourcing
+  `~/.bashrc` then integration), zsh (`ZDOTDIR` wrapper dotfiles preserving real
+  dotfiles), and fish (`-C source`); scripts/wrappers written under
+  `<config-dir>/shell/`. Login/custom-`-c` bash invocations are skipped.
+- **Clipboard & selection polish**: mouse selection writes PRIMARY; middle-click
+  pastes PRIMARY (fallback clipboard); new `copy_on_select` config + Settings →
+  General toggle; multi-line clipboard pastes require confirmation.
+
 - **Protocol query replies**: OSC 4/10/11/12 colour queries (and resets
   104/110/111/112) are answered using the active palette + terminal overrides;
   XTWINOPS CSI 14/18 size queries reply from real cell metrics; synchronized
