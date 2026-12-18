@@ -1,10 +1,11 @@
 # Roadmap
 
-This file is the authoritative public roadmap.
+This file is the authoritative public roadmap. Dates are deliberately absent —
+sequence, not schedule.
 
-> Pre-alpha: feature-complete as a local terminal emulator. The `v0.1.0` release
-> pipeline is wired; the first public build is pending the `v0.1.0` tag.
-> Dates are deliberately absent — sequence, not schedule.
+> **v0.1.0 is released** (tarballs, `.deb`, `.AppImage`, `.dmg`). Current focus is
+> stability and dev workflow depth, not new graphics protocols. Sixel/Kitty
+> graphics are explicitly out of scope (see “Explicit non-goals” below).
 
 ## Done
 
@@ -15,35 +16,67 @@ This file is the authoritative public roadmap.
 | **C. M0** | GPUI window + PTY echo |
 | **D. M1** | Grid renderer + VT core on `alacritty_terminal`; 60 fps gate passed |
 | **E. M2** | Tabs (drag-reorder), configurable keymap, selection, copy/paste, search, scrollback + scrollbar |
-| **F. M3** | Profiles, config + hot reload, 4 themes + kitty/alacritty import, font fallback, zoom, IME, OSC 0/2/7/8/133/9;4 |
+| **F. M3** | Profiles, config + hot reload, 4 themes + kitty/alacritty/iTerm2/Windows Terminal/base16 importers, font fallback, zoom, IME, OSC 0/2/7/8/133/9;4 |
 | **G. M4** | Splits (equal rebalancing, draggable dividers), command palette, settings panel (persisted), named layouts + default layout, session restore, multi-window |
-| **H. Protocol polish** | OSC 52 clipboard (write + opt-in read), kitty keyboard protocol (flags/events/alternate/associated text), OSC 133 command blocks, headless `vttest` conformance runner in CI, `cargo fuzz` target |
-| **I. Dirty-row tracking** | `vt` exposes `alacritty_terminal` damage; snapshot updates only damaged rows; view reuses prepared runs in a shared row cache; bench reports incremental snapshot; perf smoke job in CI |
-| **J. SSH profiles (first slice)** | `ssh = "[user@]host[:port]"` profiles via system `ssh`, optional `remote_command`; profile editor/picker/session restore/save-profile support; extra `args` become ssh options |
-| **K. CLI, importers & packages** | `--help`/`--version`, About/version + source link in settings; iTerm2/Windows Terminal/base16 theme importers; `.deb`/`.AppImage`/`.dmg` packaging workflow + notarisation hooks; local packaging scripts |
-| **M. Accessibility** | `TerminalView` registers an AccessKit `Role::Terminal` node with visible screen text; tabs, titlebar controls, settings panel/tabs/switches, profile/keybinding buttons, palette, picker and pane menu carry roles, labels and selected/toggled state |
-| **L. UX & efficiency polish** | Adaptive idle poll loop (8 ms active → 40 ms idle), session save time-based, strip release binary, ligature toggle (`[font] ligatures`), reopen closed tab, duplicate tab, pane maximize, OSC 133 output extraction + palette copy/scroll actions, visual bell tab indicator, middle-click tab close, quoted profile args, per-window session files under `windows/` with multi-window restore on startup (secondary close removes its file; primary close quits gracefully and saves all windows), keybinding duplicate-chord warnings, persistent custom tab titles (`rename_tab` palette action), multi-window session restore under `windows/`, window opacity/blur settings (`[window] opacity/blur`), right-click tab context menu, monospace font family picker, per-window geometry (size/position/maximized) persisted in session files, palette config reload/open, layout rename/delete actions, live settings-form validation warnings (including theme import parse + hex), window minimize/maximize/fullscreen palette actions, palette preview swatches, scheduled fuzz workflow, Layouts settings page (load/default/rename/delete/save), pane swap actions (`swap_pane_next`/`prev`), pane grow/shrink (`grow_pane`/`shrink_pane`) and `rotate_split`, duplicate profile button, clear scrollback action (`Ctrl+Shift+K`) with OSC 8/133 anchor rebasing, select-all (`Ctrl+Shift+A`), reset terminal + copy visible screen actions, extra VT conformance tests (DECAWM, scroll regions, reflow, DECOM, IRM, alt-screen restore, DECSC/DECRC, HTS tab stops), clickable palette swatches, config export/import prompts, clear-selection action, settings-page palette entries, layouts and profiles export/import with name merge, config load normalization, wide-char wrap + SGR colon/underline + combining-mark conformance tests, SGR underline/strikethrough rendering fix, confirmation dialog for config reset/layout overwrite, open config folder action, DECCKM application cursor keys (SS3 arrows), focus reporting (DECSET 1004), palette copy config/layouts path + open layouts folder, SGR dim/hidden/reset conformance tests, case-sensitive and whole-word search toggles (`Ctrl+I` / `Ctrl+W` in Find), search history (↑/↓), copy current line, session folder/path actions, profile reordering (`profile_order` + Settings ↑/↓), DEC private-mode matrix + wide-glyph integration tests, CLI `--config <path>` override, embedded installable bash/zsh/fish shell-integration scripts, regex search mode (`Ctrl+R` / `[.*]`), serial profiles via `serial2`, SSH port-forward manager (`ssh -N`) + profile groups, full GitHub-release auto-update (download/SHA-256/atomic replace), Unix-socket `--toggle` instance switch, global hotkey + Linux StatusNotifierItem tray, SFTP-style single-file transfer over system `ssh`, `.app` bundle DMG + deb maintainer scripts |
+| **H. Protocol polish** | OSC 52 clipboard (write + opt-in read), kitty keyboard protocol (flags/events/alternate/associated text), OSC 133 command blocks, headless `vttest` conformance runner + `esctest2` subset in CI, `cargo fuzz` target |
+| **I. Dirty-row tracking** | `vt` exposes `alacritty_terminal` damage; snapshot/view incremental updates and shared row cache; bench/perf smoke CI |
+| **J. SSH & serial profiles** | System `ssh` profiles + `remote_command`, serial profiles via `serial2`, SSH tunnel profiles (`ssh -N`), profile groups/order, save-profile support |
+| **K. CLI, importers & packages** | `--config <PATH>` override, `--help`/`--version`, packaging scripts for `.deb`/`.AppImage`/`.dmg`, desktop/icon integration, maintainer hooks, shell integration scripts |
+| **L. UX & efficiency polish** | Adaptive idle polling, command palette/settings/layouts/profiles/keymap editing, search history + regex/whole-word/case toggles, confirmations, theme import/validation, session/window geometry, multi-window restore, visual bell/progress/exit badges, accessibility roles/labels |
+| **M. v0.1.0 release** | GitHub Release `v0.1.0` published with Linux/macOS tarballs + checksums, shell installer, `.deb`, `.AppImage`, `.dmg`; packaging workflow dispatchable |
+| **N. Post-0.1.0 hardening** | Auto-update (download + SHA-256 verify + atomic replace), global hotkey + Linux StatusNotifierItem tray, `--toggle`/`--new-tab`/`--new-window`/`--send-text` IPC, `buff` helper (`buff ssh` remote shell-integration setup + rc hooks, `buff setup-remote`, `buff transfer` recursive `scp -r`), link/path hints mode (`Ctrl+Shift+H`), mouse protocols 1005/1015/1016, extra kitty functional keys, desktop notifications (OSC 99/777/9), icon coverage across window/tray/deb/AppImage/DMG/desktop, toml 1.2 bump |
 
-## Now
+## Now — post-v0.1.0 priorities
 
-| Milestone | Goal | Done when |
-|---|---|---|
-| **M4b. Packaging** | `cargo-dist` (shell installer, Linux/macOS tarballs) **wired**; deb/AppImage/dmg, macOS signing/notarisation, tag **v0.1.0** | a stranger can install and launch it |
+Ordered by day-to-day developer value.
 
-## Next
+### P0. Stability, performance & polish
+- Idle CPU/redraw tuning, large-output throughput, input latency and memory bounds.
+- Resize/compositor edge cases, multi-monitor geometry, session/restore reliability.
+- Regression coverage from real bugs; keep `fmt`/`clippy`/tests/conformance green.
 
-**P1 (polish):** full `esctest` driver adapter, Windows testing.
+### P1. SSH / remote workflow depth
+- Make SSH/`buff` first-class: jump-host fields, tunnel status/reconnect, clearer profile diagnostics.
+- Directory/multi-file transfer UI (the CLI already has `buff transfer`), later optional native SFTP browser/key vault.
+- Remote shell integration polish and profile/session restore behavior.
 
-**P2 (remote):** native `russh` client, SFTP file browser, port forwarding, serial
-profiles, quake mode / tray / global hotkey, auto-update.
+### P1. Developer text workflow
+- OSC 133 command-block UX: clearer select/copy output, prompt navigation, command output actions.
+- Keyboard copy mode/selection improvements; search/copy ergonomics.
+- Local shell-integration injection/install UX (remote setup already exists via `buff ssh`).
+- Shell integration scripts kept in sync; audit common bash/zsh/fish setups.
 
-## Later
+### P1. Small automation surface
+- Extend Unix-socket IPC only where useful: list/focus/close tab/window, profile-aware commands.
+- Keep no embedded Python/JS runtime; document `buff` + CLI IPC as the scripting story.
 
-**P3 (probably never):** plugin system, cloud sync, sixel/kitty graphics,
-full Windows parity, screen-reader navigation of terminal output beyond value text.
+### P1. Release & platform hardening
+- macOS signing/notarisation once credentials exist (external blocker).
+- Package/installer polish, update-channel validation, shell-installer desktop/icon integration.
+- Wayland/X11 hotkey/tray behavior documentation; macOS menu/tray evaluation.
 
-## Won't do
+### P1. Targeted protocol & conformance work
+- Reply to dynamic colour queries (OSC 4/10/11/12/104/110/111/112) using palette + overrides where applicable.
+- Synchronized output mode 2026 (flicker-free TUI updates).
+- XTWINOPS size/geometry query replies (`CSI 14/16/18t`), plus audit DECRQSS/XTGETTCAP/DA replies.
+- More `esctest2`/`vttest` coverage and font/emoji/grapheme fixes driven by real applications.
 
-- An Electron/Tauri shell.
-- A JS plugin runtime.
-- Closed-source *client* features. Only the backend is closed.
+## Later (P2 candidates)
+
+- Native `russh`/SFTP stack (file browser, transfers, key vault) if system-ssh ergonomics become the bottleneck.
+- Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
+- Font controls (font features, symbol maps, per-style families), minimum contrast, automatic light/dark theme switching.
+- Bidi/RTL support (large; evaluate demand first).
+- OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering, remaining kitty keyboard edge cases.
+- Copy mode/vi-style keyboard selection, middle-click/PRIMARY selection paste, multi-line paste confirmation, close confirmation for running jobs.
+- Session logging/scrollback export, triggers/smart selection.
+- macOS native menu bar, Secure Keyboard Entry, dock progress/badge; Windows port if ever requested (currently skipped).
+
+## Explicit non-goals / probably never
+
+- **Sixel, Kitty graphics, iTerm2 inline images, image animation, Unicode image placeholders** — excluded deliberately after review: large complexity, low everyday developer value for aspi-k’s positioning.
+- Plugin/JS/Python/WASM runtime.
+- Cloud sync, accounts, AI assistant / cloud-first workflows.
+- An Electron/Tauri/browser shell.
+- Full Windows parity (currently skipped; no release targets/tests).
+- Screen-reader navigation of terminal output beyond AccessKit value text.
