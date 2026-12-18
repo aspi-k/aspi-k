@@ -10,6 +10,11 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Recursive/multi-path transfer UI**: transfer form Local path(s) accepts
+  directories and multiple quoted local paths (tar streamed over ssh into remote
+  directory); downloads auto-detect remote directory vs file and extract
+  recursively; preserves `-J` jump/args/port.
+
 - **SSH jump hosts**: profile `jump = "[user@]host[:port]"` adds `-J` for SSH
   panes, tunnel profiles, tests and transfers; profile editor field + preview.
 - **SSH tunnel reliability**: duplicate starts prevented; exited tunnels retry
