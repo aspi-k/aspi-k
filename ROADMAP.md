@@ -40,6 +40,7 @@ sequence, not schedule.
 | **AA. Update-check CLI & platform notes** | `--check-updates` live release validation, README platform/update-channel documentation |
 | **AB. Conformance/font test expansion** | Expanded esctest2 CI subset (cursor/erase/scroll-region/margins/modes), Unicode ZWJ/flag/combining robustness test, kitty functional-key assertions |
 | **AC. OSC 22 pointer shape** | Parsed OSC 22 shape state, GPUI cursor mapping, reset/RIS clearing + tests |
+| **AD. P0 baseline (perf/robustness)** | Expanded headless bench (search/export/select/paste), idle poll trim (300 ms backoff, replies only on data), hostile OSC/DCS/APC bounds, scrollback/paste stress tests, `docs/PERFORMANCE.md` + `docs/QUALITY.md` |
 
 ## Now — reassessed plan after rows O–AC
 

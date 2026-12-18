@@ -57,8 +57,9 @@ cargo test --workspace --locked
    themes and session formats, and a manual check in `vim`, `tmux`, and `htop` for
    anything touching the emulator.
 6. **Performance claims need a measurement.** Use
-   `cargo run --release -p aspi-k-vt --example bench` (feed MiB/s and snapshot
-   ms/frame) and `ASPI_STATS=1` for frame timings.
+   `cargo run --release -p aspi-k-vt --example bench` and `ASPI_STATS=1`; see
+   [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) for the full methodology and
+   [`docs/QUALITY.md`](docs/QUALITY.md) for the robustness/install smoke matrix.
 
 ## Releasing
 

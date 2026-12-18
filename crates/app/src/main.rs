@@ -61,7 +61,11 @@ const POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(8);
 /// Idle cadence after a short quiet period (cuts wakeups/CPU while still fast).
 const POLL_IDLE_INTERVAL: Duration = Duration::from_millis(40);
 /// Stay on the active cadence for this long after pty output or user input.
-const POLL_BACKOFF_AFTER: Duration = Duration::from_millis(800);
+/// Kept short: after a prompt/keystroke burst the poll task drops back to the
+/// idle cadence quickly, cutting idle wakeups without adding output latency.
+const POLL_BACKOFF_AFTER: Duration = Duration::from_millis(300);
+/// User input keeps the fast cadence for this long (echo/rendering latency).
+const POLL_INPUT_WINDOW: Duration = Duration::from_millis(300);
 /// Session persistence cadence (time-based, not per tick).
 const SESSION_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -243,6 +247,15 @@ const ROWS: u16 = 30;
 
 fn stats_enabled() -> bool {
     std::env::var_os("ASPI_STATS").is_some()
+}
+
+/// Cadence for the background drain/blink/session task.
+fn poll_interval(since_activity: Duration) -> Duration {
+    if since_activity < POLL_BACKOFF_AFTER {
+        POLL_ACTIVE_INTERVAL
+    } else {
+        POLL_IDLE_INTERVAL
+    }
 }
 
 /// Longest tab title we will show, in characters. The parser caps an OSC string at
@@ -2220,6 +2233,7 @@ impl Pane {
                     self.serial = None;
                     if got_data {
                         self.refresh(palette);
+                        self.flush_replies();
                     }
                     let title_changed = self.sync_title();
                     return (false, got_data || title_changed);
@@ -2229,11 +2243,17 @@ impl Pane {
 
         if got_data {
             self.refresh(palette);
+            self.flush_replies();
         }
 
-        // The emulator answers some queries by queueing bytes for the child (cursor
-        // position, device attributes). Forward them; otherwise the asking program
-        // waits forever.
+        let title_changed = self.sync_title();
+        (true, got_data || title_changed)
+    }
+
+    /// Forward replies queued by the emulator for the child. Only called when
+    /// input was fed (or the pane is closing): on an idle tick there is nothing
+    /// to flush, so we avoid three listener locks per pane per wakeup.
+    fn flush_replies(&mut self) {
         let replies = self.term.take_replies();
         for reply in replies {
             self.write(reply.as_bytes());
@@ -2252,9 +2272,6 @@ impl Pane {
                 self.write(reply.as_bytes());
             }
         }
-
-        let title_changed = self.sync_title();
-        (true, got_data || title_changed)
     }
 
     /// Apply a grid size published by the view element: resize the emulator and the
@@ -3533,7 +3550,7 @@ impl TerminalApp {
                             cx.notify();
                         }
                     }
-                    let recent_input = app.last_input.elapsed() < Duration::from_millis(300);
+                    let recent_input = app.last_input.elapsed() < POLL_INPUT_WINDOW;
                     (any_alive, pty_activity || recent_input)
                 });
 
@@ -3542,11 +3559,7 @@ impl TerminalApp {
                         if activity {
                             last_activity = Instant::now();
                         }
-                        interval = if last_activity.elapsed() < POLL_BACKOFF_AFTER {
-                            POLL_ACTIVE_INTERVAL
-                        } else {
-                            POLL_IDLE_INTERVAL
-                        };
+                        interval = poll_interval(last_activity.elapsed());
                     }
                     Ok((false, _)) => {
                         if stats_enabled() {
@@ -11557,6 +11570,20 @@ mod tests {
 
     fn bytes(spec: &'static str) -> Option<Vec<u8>> {
         TerminalApp::encode_key(&Keystroke::parse(spec).expect("valid keystroke"))
+    }
+
+    #[test]
+    fn poll_interval_uses_fast_cadence_only_briefly_after_activity() {
+        assert_eq!(poll_interval(Duration::ZERO), POLL_ACTIVE_INTERVAL);
+        assert_eq!(
+            poll_interval(POLL_BACKOFF_AFTER - Duration::from_millis(1)),
+            POLL_ACTIVE_INTERVAL
+        );
+        assert_eq!(poll_interval(POLL_BACKOFF_AFTER), POLL_IDLE_INTERVAL);
+        assert_eq!(
+            poll_interval(POLL_BACKOFF_AFTER + Duration::from_secs(30)),
+            POLL_IDLE_INTERVAL
+        );
     }
 
     #[test]

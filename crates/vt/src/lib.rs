@@ -58,6 +58,19 @@ const MAX_CLIPBOARD_EVENTS: usize = 64;
 /// Maximum retained OSC 133 command records.
 const MAX_COMMAND_BLOCKS: usize = 1024;
 
+/// Maximum in-progress OSC 99 notification fragments (ids) retained.
+const MAX_NOTIFICATION_PARTS: usize = 16;
+/// Maximum title characters kept per notification.
+const MAX_NOTIFICATION_TITLE_CHARS: usize = 256;
+/// Maximum body characters kept per notification.
+const MAX_NOTIFICATION_BODY_CHARS: usize = 4096;
+/// Maximum OSC 8 URI bytes retained; longer links are ignored.
+const MAX_LINK_URI_BYTES: usize = 2048;
+/// Maximum OSC 7 cwd bytes retained; longer paths are ignored.
+const MAX_CWD_BYTES: usize = 4096;
+/// Maximum characters retained for an OSC 133 command record.
+const MAX_COMMAND_CHARS: usize = 4096;
+
 /// Receives the emulator's out-of-band events.
 ///
 /// `VoidListener` dropped all of them, which meant:
@@ -875,11 +888,13 @@ impl Terminal {
                     self.links.remove(0);
                 }
             }
-            if !uri.is_empty() {
+            if !uri.is_empty() && uri.len() <= MAX_LINK_URI_BYTES {
                 self.open_link = Some((uri.to_string(), cursor));
             }
         } else if payload.starts_with("7;") {
-            if let Some(path) = decode_osc7(&payload) {
+            if let Some(path) = decode_osc7(&payload)
+                && path.len() <= MAX_CWD_BYTES
+            {
                 self.cwd = Some(path);
             }
         } else if let Some(rest) = payload.strip_prefix("9;4;") {
@@ -928,11 +943,20 @@ impl Terminal {
             } else {
                 data.to_string()
             };
+            if !self.notification_parts.contains_key(&id)
+                && self.notification_parts.len() >= MAX_NOTIFICATION_PARTS
+            {
+                // Evict the oldest in-progress notification rather than letting
+                // unterminated fragments grow without bound.
+                if let Some(oldest) = self.notification_parts.keys().next().copied() {
+                    self.notification_parts.remove(&oldest);
+                }
+            }
             let entry = self.notification_parts.entry(id).or_default();
             if body {
-                entry.body.push_str(&text);
+                append_bounded(&mut entry.body, &text, MAX_NOTIFICATION_BODY_CHARS);
             } else {
-                entry.title.push_str(&text);
+                append_bounded(&mut entry.title, &text, MAX_NOTIFICATION_TITLE_CHARS);
             }
             if done
                 && let Some(entry) = self.notification_parts.remove(&id)
@@ -993,6 +1017,7 @@ impl Terminal {
                     .map(|start| self.grid_slice_text(start, cursor))
                     .unwrap_or_default();
                 let prompt_line = self.prompts.last().copied();
+                let command = command.chars().take(MAX_COMMAND_CHARS).collect();
                 self.commands.push(CommandBlock {
                     command,
                     prompt_line,
@@ -1175,6 +1200,8 @@ impl Terminal {
     }
 
     fn push_notification(&mut self, title: String, body: String) {
+        let title = truncate_chars(&title, MAX_NOTIFICATION_TITLE_CHARS);
+        let body = truncate_chars(&body, MAX_NOTIFICATION_BODY_CHARS);
         if title.is_empty() && body.is_empty() {
             return;
         }
@@ -2193,6 +2220,24 @@ fn indexed_color(index: u8, palette: &Palette) -> Rgb {
             Rgb::new(g, g, g)
         }
     }
+}
+
+/// Keep at most `max` characters, preserving valid UTF-8.
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        text.chars().take(max).collect()
+    }
+}
+
+/// Append `text`, stopping at `max` characters total.
+fn append_bounded(target: &mut String, text: &str, max: usize) {
+    let used = target.chars().count();
+    if used >= max {
+        return;
+    }
+    target.extend(text.chars().take(max - used));
 }
 
 fn push_trimmed(lines: &mut [String]) {
@@ -3632,6 +3677,101 @@ mod robustness_tests {
         assert_eq!(snap.rows, 24);
         assert_eq!(snap.cols, 80);
         assert_eq!(snap.cells.len(), 24 * 80);
+    }
+
+    #[test]
+    fn oversized_dcs_and_apc_recovers_and_keeps_grid() {
+        let mut t = Terminal::new(20, 3, 10);
+        let mut payload = Vec::with_capacity(1_000_000);
+        payload.extend_from_slice(b"\x1bP+q");
+        payload.extend(std::iter::repeat_n(b'A', 900_000));
+        payload.extend_from_slice(b"\x1b\\hello");
+        t.feed(&payload);
+        assert_eq!(t.lines()[0], "hello");
+        // APC (kitty graphics prefix) must be ignored without corrupting input.
+        let mut apc = Vec::with_capacity(200_000);
+        apc.extend_from_slice(b"\x1b_G");
+        apc.extend(std::iter::repeat_n(b'B', 150_000));
+        apc.extend_from_slice(b"\x1b\\ok");
+        t.feed(&apc);
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!((snap.rows, snap.cols, snap.cells.len()), (3, 20, 60));
+    }
+
+    #[test]
+    fn partial_osc99_fragments_are_bounded_and_later_notifications_deliver() {
+        let mut t = Terminal::new(20, 3, 10);
+        for id in 0..(MAX_NOTIFICATION_PARTS + 8) {
+            let seq = format!("\x1b]99;i={id}:d=0;title{id}\x07");
+            t.feed(seq.as_bytes());
+        }
+        // The final fragment for the newest id still completes.
+        let last = MAX_NOTIFICATION_PARTS + 7;
+        let seq = format!("\x1b]99;i={last}:p=body;done\x1b\\");
+        t.feed(seq.as_bytes());
+        let notes = t.take_notifications();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.title == format!("title{last}") && n.body == "done")
+        );
+
+        // Huge payloads are truncated to the retained bounds.
+        let huge_body = "x".repeat(MAX_NOTIFICATION_BODY_CHARS + 1000);
+        t.feed(format!("\x1b]777;notify;Title;{huge_body}\x07").as_bytes());
+        let notes = t.take_notifications();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].body.chars().count(), MAX_NOTIFICATION_BODY_CHARS);
+    }
+
+    #[test]
+    fn oversized_uri_cwd_and_command_are_bounded() {
+        let mut t = Terminal::new(80, 80, 100);
+        let uri = "u".repeat(MAX_LINK_URI_BYTES + 10);
+        t.feed(format!("\x1b]8;;{uri}\x07link\x1b]8;;\x07").as_bytes());
+        assert!(t.hyperlinks().is_empty());
+
+        let path = format!("/tmp/{}", "p".repeat(MAX_CWD_BYTES));
+        t.feed(format!("\x1b]7;file://host{path}\x07").as_bytes());
+        assert_eq!(t.cwd(), None);
+
+        t.feed(b"\x1b]133;B\x07");
+        let long = "c".repeat(MAX_COMMAND_CHARS + 500);
+        t.feed(long.as_bytes());
+        t.feed(b"\x1b]133;C\x07");
+        assert_eq!(
+            t.last_command().unwrap().command.chars().count(),
+            MAX_COMMAND_CHARS
+        );
+    }
+
+    #[test]
+    fn scrollback_search_export_and_selection_handle_full_history() {
+        let mut t = Terminal::new(80, 24, 10_000);
+        for i in 0..12_000 {
+            t.feed(format!("line{i:05} payload\r\n").as_bytes());
+        }
+        assert!(t.history_size() <= 10_000);
+        let text = t.scrollback_text();
+        assert!(text.contains("line11999"));
+        assert!(!text.contains("line00000"));
+        assert!(!t.search("line11999").is_empty());
+        assert!(t.search("not-present-anywhere").is_empty());
+        t.select_all();
+        let selected = t.selection_text().unwrap_or_default();
+        assert!(selected.contains("line11999"));
+    }
+
+    #[test]
+    fn large_bracketed_paste_round_trips() {
+        let mut t = Terminal::new(80, 24, 10);
+        t.feed(b"\x1b[?2004h");
+        let big = "paste-".repeat(200_000);
+        let wrapped = t.prepare_paste(&big);
+        assert!(wrapped.starts_with("\x1b[200~"));
+        assert!(wrapped.ends_with("\x1b[201~"));
+        assert_eq!(wrapped.len(), big.len() + 12);
+        assert!(wrapped[6..6 + big.len()].starts_with("paste-"));
     }
 }
 
