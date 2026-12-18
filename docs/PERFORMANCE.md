@@ -1,0 +1,83 @@
+# Performance baseline
+
+aspi-k keeps performance claims measurable and report-only in CI. Numbers vary
+with CPU frequency, load and font setup; compare runs on the same host and record
+the environment alongside them.
+
+## Headless emulator benchmark
+
+```bash
+cargo run --release -p aspi-k-vt --example bench
+```
+
+The benchmark feeds 32 MiB of coloured shell-like output into a 120×40 terminal
+with 10,000 lines of scrollback, then measures:
+
+- `feed` — VT parser/emulator throughput (MiB/s).
+- `snapshot` — full visible-grid snapshot (`ms/frame`).
+- `dirty snapshot` — damage-tracked incremental snapshot (`ms/frame`).
+- `scrollback` — capped history line count after the feed.
+- `search` — case-insensitive search across full scrollback (matches and total ms).
+- `export` — `scrollback_text()` export of full history (KiB and ms).
+- `select all` — select-all + `selection_text()` extraction (KiB and ms).
+- `paste` — bracketed-paste wrapping/preparation for a ~1 MiB payload (ms).
+
+The `perf smoke` CI job runs this benchmark on `ubuntu-latest` and appends the
+output to the job summary. It is report-only: thresholds are avoided because
+shared-runner noise is larger than typical regressions.
+
+### Sample local run
+
+Release build on the development host (single run; indicative only):
+
+```text
+feed:      ~36 MiB/s
+snapshot:  ~0.10 ms/frame
+dirty snapshot: ~0.10 ms/frame
+scrollback: 10000 lines
+search:    ~10.5 ms (9,939 matches)
+export:    ~13 ms (592.4 KiB)
+select all: ~10 ms (592.4 KiB)
+paste:     ~1.6 ms (976.6 KiB)
+```
+
+## GUI idle and latency checks
+
+There is no headless display in CI, so measure the interactive app manually:
+
+```bash
+# Frame/paint diagnostics (stderr)
+ASPI_STATS=1 aspi-k
+
+# Idle CPU and RSS sample (Linux)
+pid=$(pgrep -n aspi-k)
+ps -o pid,%cpu,%mem,rss,etime -p "$pid"
+sleep 30
+ps -o pid,%cpu,%mem,rss,etime -p "$pid"
+
+# Wakeup context switches over 30s (optional, if perf is installed)
+perf stat -p "$pid" -e context-switches -- sleep 30
+```
+
+Current cadence design (in `crates/app/src/main.rs`):
+
+- Active drain/blink cadence: `8 ms` (~120 Hz).
+- Idle cadence: `40 ms` (25 wakeups/s), kept for fresh-output responsiveness.
+- Fast cadence is held for `300 ms` after PTY output or keyboard input, then the
+  poll task returns to idle cadence (previously `800 ms`).
+- Emulator replies (cursor/device/size queries) are flushed only when bytes were
+  drained or a pane closes, avoiding listener lock traffic on idle ticks.
+- Session persistence only writes when the encoded session or window geometry
+  changed; config hot-reload checks mtime at most once per second.
+
+Measurements to capture for a baseline: idle CPU %, RSS, wakeups/s, output
+latency after idle, input-to-echo latency while idle, and frame time under
+large output (`cat`/`yes`/`cargo build`).
+
+## Memory expectations
+
+- Scrollback cost is `scrollback_lines × columns × cell_size`; 10,000 lines at
+  200 columns is roughly 16 MB.
+- Raw OSC payloads are bounded (1.5 MB raw OSC, 4 KB DCS, 1 MB OSC 52), while
+  retained state is tightly capped: notification fragments, title/body sizes,
+  hyperlink URIs, cwd paths, and OSC 133 command text all have upper bounds.

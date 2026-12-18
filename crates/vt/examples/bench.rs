@@ -62,4 +62,53 @@ fn main() {
         "dirty snapshot: {frames} frames in {dirty_elapsed:.2?} = {:.2} ms/frame",
         dirty_elapsed.as_secs_f64() * 1000.0 / frames as f64
     );
+
+    // Full-history operations on the capped scrollback left by the feed above.
+    println!("scrollback: {} lines", term.history_size());
+
+    let search_start = Instant::now();
+    let matches = term.search("cargo test --workspace");
+    let search_elapsed = search_start.elapsed();
+    black_box(&matches);
+    println!(
+        "search:   {} matches in {search_elapsed:.2?} = {:.2} ms",
+        matches.len(),
+        search_elapsed.as_secs_f64() * 1000.0
+    );
+
+    let export_start = Instant::now();
+    let text = term.scrollback_text();
+    let export_elapsed = export_start.elapsed();
+    let exported_bytes = text.len();
+    black_box(&text);
+    println!(
+        "export:   {:.1} KiB in {export_elapsed:.2?} = {:.2} ms",
+        exported_bytes as f64 / 1024.0,
+        export_elapsed.as_secs_f64() * 1000.0
+    );
+
+    term.select_all();
+    let select_start = Instant::now();
+    let selected = term.selection_text().unwrap_or_default();
+    let select_elapsed = select_start.elapsed();
+    black_box(&selected);
+    println!(
+        "select all: {:.1} KiB in {select_elapsed:.2?} = {:.2} ms",
+        selected.len() as f64 / 1024.0,
+        select_elapsed.as_secs_f64() * 1000.0
+    );
+
+    // Pasting a large block only wraps it (bracketed paste) or clones it; this
+    // measures the UI-side preparation cost for a 1 MiB paste.
+    term.feed(b"\x1b[?2004h");
+    let paste_payload = "paste-data\n".repeat(1_000_000 / 11);
+    let paste_start = Instant::now();
+    let wrapped = term.prepare_paste(&paste_payload);
+    let paste_elapsed = paste_start.elapsed();
+    black_box(&wrapped);
+    println!(
+        "paste:    {:.1} KiB in {paste_elapsed:.2?} = {:.2} ms",
+        wrapped.len() as f64 / 1024.0,
+        paste_elapsed.as_secs_f64() * 1000.0
+    );
 }

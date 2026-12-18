@@ -1,0 +1,74 @@
+# Quality and robustness checklist
+
+This checklist is the P0 quality baseline. Automated pieces run in CI; the manual
+matrix below lives outside CI until a GUI/display runner is available.
+
+## Automated gates
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo run --release -p aspi-k-vt --example bench
+```
+
+CI additionally runs `vttest` and an `esctest2` subset headlessly through
+`aspi-k-vt`'s conformance example.
+
+Automated robustness coverage includes:
+
+- oversized OSC/OSC 52/DCS/APC payload recovery and bounded state
+- partial OSC 99 fragments, notification truncation, oversized OSC 8 URI/cwd/
+  OSC 133 command limits
+- capped scrollback (10k lines) with snapshot, search, export and select-all
+- large bracketed paste preparation
+- malformed session/layout lines, session/window geometry round trips
+- unicode ZWJ/flag/combining edge cases, kitty key encoding, OSC 22 pointer
+  shape, synchronized output, protocol queries
+
+## Real-application smoke matrix (manual)
+
+Run the app on a real display and verify in each program:
+
+- `vim` / `nvim`: colors, cursor shapes, alt-screen, resize, mouse, copy/paste
+- `tmux`: panes, status line, resize, scrollback, truecolor
+- `htop`: live updates, function keys, resize
+- `less`: scroll/paging, search, resize
+- `fzf`: interactive filtering, SIGWINCH, control keys
+- shell integration: OSC 133 prompt marks, command selection, cwd restore,
+  exit codes
+- clipboard: OSC 52 store/load, bracketed paste, multi-line paste confirm,
+  primary selection/middle-click where applicable
+- tabs/splits: focus switching, close confirmation with running jobs, layout
+  save/apply, session restore across multiple windows
+
+## Window/compositor matrix (manual)
+
+- Wayland and X11 sessions where available
+- single and multiple monitors, mixed DPI
+- window resize edge/corner drag, maximize, fullscreen, minimize/restore
+- transparency/blur enabled and disabled
+- global hotkey/tray behavior on the target desktop environment
+
+## Install/update smoke
+
+```bash
+# Debian package contents/structure (dummy check uses a built binary)
+packaging/build-deb.sh target/release/aspi-k 0.1.0 /tmp/aspi-k-pkg
+dpkg-deb -I /tmp/aspi-k-pkg/aspi-k_0.1.0_amd64.deb
+dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.1.0_amd64.deb
+
+# Desktop entry installer into a throwaway data dir
+HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) \
+  target/release/aspi-k --install-desktop
+
+# Live update check against GitHub Releases
+target/release/aspi-k --check-updates
+```
+
+- AppImage: exercise `packaging/build-appimage.sh` when `appimagetool` is
+  available and check the AppDir binary, `buff` symlink, desktop file, icons.
+- macOS DMG: built and downloaded in CI; verify mount, `.app` bundle, volume icon
+  and Applications symlink.
+- Record any skipped checks (network, compositor, missing tooling) in the PR or
+  release notes rather than claiming coverage.

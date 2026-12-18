@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Quality baseline (P0)**: expanded `aspi-k-vt` benchmark (scrollback search,
+  export, select-all and large paste), added hostile-output/scrollback stress
+  tests, bounded notification fragments/title/body, OSC 8 URI, OSC 7 cwd and
+  OSC 133 command state, trimmed idle poll work (reply locks only on data,
+  300 ms active backoff) and documented performance/quality smoke checklists in
+  `docs/PERFORMANCE.md` and `docs/QUALITY.md`.
+
 - **OSC 22 pointer shape**: parses `OSC 22;<shape>` (default clears), maps common
   CSS/xterm cursor names to GPUI cursor styles (text/pointer/crosshair/grab/
   resize/not-allowed/etc.), resize edges still take precedence; reset clears.
