@@ -1930,6 +1930,8 @@ struct Pane {
     /// Title shown in the tab strip: the application's OSC 0/2 title when set,
     /// otherwise the shell's name.
     display_title: String,
+    /// Default title when the child has not sent OSC 0/2 (shell/command/remote).
+    base_title: String,
     cursor_on: bool,
     last_blink: Instant,
     /// Profile this pane was spawned with, for session restore.
@@ -2026,6 +2028,7 @@ impl Pane {
             term.set_palette(*palette);
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&device);
+            let base_title = display_title.clone();
             return Self {
                 pty: None,
                 serial,
@@ -2042,6 +2045,7 @@ impl Pane {
                 serial_device: Some(device),
                 serial_baud: Some(baud),
                 display_title,
+                base_title,
                 cursor_on: true,
                 last_blink: Instant::now(),
                 profile: profile_name.map(str::to_string),
@@ -2177,6 +2181,7 @@ impl Pane {
         let snapshot = Arc::new(term.snapshot(palette));
 
         let display_title = display_title(&initial_title);
+        let base_title = display_title.clone();
 
         Self {
             pty,
@@ -2194,6 +2199,7 @@ impl Pane {
             serial_device: None,
             serial_baud: None,
             display_title,
+            base_title,
             cursor_on: true,
             last_blink: Instant::now(),
             profile: profile_name.map(str::to_string),
@@ -2272,13 +2278,7 @@ impl Pane {
     }
 
     fn default_title(&self) -> String {
-        self.ssh_target.clone().unwrap_or_else(|| {
-            self.shell
-                .rsplit('/')
-                .next()
-                .unwrap_or(&self.shell)
-                .to_string()
-        })
+        self.base_title.clone()
     }
 
     /// Re-read the title the application set (OSC 0/2). Returns true if it changed.

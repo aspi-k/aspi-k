@@ -387,7 +387,10 @@ Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`
 tray/hotkey registration errors only printed with `ASPI_STATS=1`. Performance
 methodology and the quality/install smoke checklist live in
 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) and [`docs/QUALITY.md`](docs/QUALITY.md);
-run `packaging/smoke.sh target/release/aspi-k` to smoke-test CLI/desktop/.deb.
+run `packaging/smoke.sh target/release/aspi-k` to smoke-test CLI/desktop/.deb;
+`packaging/smoke-gui.sh` (display required) exercises IPC and session restore,
+and `packaging/smoke-apps.sh` runs installed real apps through the headless PTY
+conformance harness.
 
 Window styling: `[window] opacity = 0.9`, `blur = true`,
 `hotkey = "ctrl+Backquote"` (global toggle; empty/unset disables).
