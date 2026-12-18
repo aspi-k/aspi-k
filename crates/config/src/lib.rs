@@ -49,6 +49,8 @@ pub struct Config {
     /// Copy mouse selections to the system clipboard automatically (in addition
     /// to the X11/Wayland PRIMARY selection).
     pub copy_on_select: bool,
+    /// Play an audible system bell in addition to the visual tab indicator.
+    pub audible_bell: bool,
 }
 
 impl Default for Config {
@@ -66,6 +68,7 @@ impl Default for Config {
             default_layout: None,
             clipboard_read: false,
             copy_on_select: false,
+            audible_bell: false,
         }
     }
 }
