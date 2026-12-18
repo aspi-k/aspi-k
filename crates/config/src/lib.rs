@@ -100,6 +100,14 @@ impl Config {
             .filter(|fallback| !fallback.is_empty())
             .map(str::to_string)
             .collect();
+        self.font.features = self
+            .font
+            .features
+            .iter()
+            .map(|feature| feature.trim())
+            .filter(|feature| parse_font_feature(feature).is_some())
+            .map(str::to_string)
+            .collect();
         self.scrollback = self.scrollback.min(100_000);
         self.window.opacity = if self.window.opacity.is_finite() {
             self.window.opacity.clamp(0.2, 1.0)
@@ -328,6 +336,29 @@ impl Default for TabsStyle {
     }
 }
 
+/// Parse an OpenType feature override: `+tag` (enable), `-tag` (disable),
+/// `tag` (enable), or `tag=N` (numeric value). Tags are 4 ASCII alphanumerics.
+#[must_use]
+pub fn parse_font_feature(spec: &str) -> Option<(String, u32)> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let (tag, value) = if let Some(rest) = spec.strip_prefix('+') {
+        (rest, 1)
+    } else if let Some(rest) = spec.strip_prefix('-') {
+        (rest, 0)
+    } else if let Some((tag, value)) = spec.split_once('=') {
+        (tag, value.trim().parse::<u32>().ok()?)
+    } else {
+        (spec, 1)
+    };
+    if tag.len() != 4 || !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((tag.to_string(), value))
+}
+
 /// `[font]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -341,6 +372,8 @@ pub struct Font {
     /// Families shaped for glyphs the primary family lacks (emoji, symbols,
     /// powerline, CJK...). Tried in order.
     pub fallbacks: Vec<String>,
+    /// Extra OpenType feature overrides, e.g. `["+ss01", "-calt", "smpl=2"]`.
+    pub features: Vec<String>,
 }
 
 impl Default for Font {
@@ -354,6 +387,7 @@ impl Default for Font {
                 "Symbols Nerd Font".to_string(),
                 "DejaVu Sans".to_string(),
             ],
+            features: Vec::new(),
         }
     }
 }
@@ -1170,5 +1204,24 @@ mod tabs_style_tests {
         assert_eq!(TabBarPosition::Top.next(), TabBarPosition::Bottom);
         assert_eq!(TabBarPosition::Bottom.next(), TabBarPosition::Hidden);
         assert_eq!(TabBarPosition::Hidden.next(), TabBarPosition::Top);
+    }
+}
+
+#[cfg(test)]
+mod font_feature_tests {
+    use super::*;
+
+    #[test]
+    fn font_feature_parser_and_normalization() {
+        assert_eq!(parse_font_feature("+ss01"), Some(("ss01".into(), 1)));
+        assert_eq!(parse_font_feature("-calt"), Some(("calt".into(), 0)));
+        assert_eq!(parse_font_feature("smpl=2"), Some(("smpl".into(), 2)));
+        assert_eq!(parse_font_feature("liga"), Some(("liga".into(), 1)));
+        assert!(parse_font_feature("bad").is_none());
+        assert!(parse_font_feature("abc!").is_none());
+        assert!(parse_font_feature("smpl=x").is_none());
+        let mut config = parse("[font]\nfeatures = [\"+ss01\", \"bad\", \"-calt\"]\n").unwrap();
+        config.normalize();
+        assert_eq!(config.font.features, vec!["+ss01", "-calt"]);
     }
 }

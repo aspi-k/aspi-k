@@ -34,6 +34,7 @@ sequence, not schedule.
 | **U. Taskbar progress** | Linux Unity `LauncherEntry` D-Bus progress reporting from OSC 9;4 (best effort; no-op on platforms without an API) |
 | **V. Copy mode & OSC 133 UX** | Keyboard vi-style copy mode, palette prompt jump + select last command output, anchored command output selection API |
 | **W. Desktop integration** | `--install-desktop` / palette action writing per-user `.desktop` entry + hicolor icons 16–1024px and cache refresh |
+| **X. Font features** | `[font] features` OpenType overrides (`+ss01`, `-calt`, `tag=N`), font form validation/editing, shaping cache invalidation |
 
 ## Now — post-v0.1.0 priorities
 
@@ -68,7 +69,7 @@ Ordered by day-to-day developer value.
 
 - Native `russh`/SFTP stack (file browser, transfers, key vault) if system-ssh ergonomics become the bottleneck.
 - Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
-- Font controls (font features, symbol maps, per-style font families), minimum contrast, automatic light/dark theme switching.
+- Font controls (symbol maps, per-style font families), minimum contrast, automatic light/dark theme switching.
 - Bidi/RTL support (large; evaluate demand first).
 - OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering, OSC 1337 iTerm2 user vars/badges.
 - Triggers/events on output and smart selection/semantic history (open file:line in editor); keep separate from any plugin runtime.
