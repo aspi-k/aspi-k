@@ -1435,6 +1435,108 @@ fn send_desktop_notification(title: &str, body: &str) {
     }
 }
 
+const DESKTOP_TEMPLATE: &str = include_str!("../../../packaging/aspi-k.desktop");
+const DESKTOP_ICONS: [(u32, &[u8]); 8] = [
+    (16, include_bytes!("../../../packaging/aspi-k-16.png")),
+    (32, include_bytes!("../../../packaging/aspi-k-32.png")),
+    (48, include_bytes!("../../../packaging/aspi-k-48.png")),
+    (64, include_bytes!("../../../packaging/aspi-k-64.png")),
+    (128, include_bytes!("../../../packaging/aspi-k-128.png")),
+    (256, include_bytes!("../../../packaging/aspi-k-256.png")),
+    (512, include_bytes!("../../../packaging/aspi-k.png")),
+    (1024, include_bytes!("../../../packaging/aspi-k-1024.png")),
+];
+
+fn desktop_exec_value(path: &str) -> String {
+    if path
+        .chars()
+        .any(|ch| ch.is_whitespace() || matches!(ch, '"' | '\\' | '$' | '`' | '\'' | ';'))
+    {
+        format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        path.to_string()
+    }
+}
+
+fn desktop_entry_content(exec_path: &str) -> String {
+    let exec = format!("Exec={}", desktop_exec_value(exec_path));
+    DESKTOP_TEMPLATE
+        .lines()
+        .map(|line| {
+            if line.starts_with("Exec=") {
+                exec.as_str()
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// Install a per-user Linux `.desktop` entry and hicolor icons (for the
+/// cargo-dist shell installer, which only installs the binary).
+fn install_desktop_integration() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(home).join(".local/share"));
+        let executable =
+            std::env::current_exe().map_err(|err| format!("could not locate executable: {err}"))?;
+        let executable = executable.to_string_lossy();
+        let applications = data.join("applications");
+        std::fs::create_dir_all(&applications)
+            .map_err(|err| format!("could not create {}: {err}", applications.display()))?;
+        let desktop_path = applications.join("aspi-k.desktop");
+        std::fs::write(&desktop_path, desktop_entry_content(&executable))
+            .map_err(|err| format!("could not write {}: {err}", desktop_path.display()))?;
+        let _ = std::fs::set_permissions(&desktop_path, std::fs::Permissions::from_mode(0o644));
+        let icon_root = data.join("icons/hicolor");
+        for (size, bytes) in DESKTOP_ICONS {
+            let dir = icon_root.join(format!("{size}x{size}/apps"));
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+            std::fs::write(dir.join("aspi-k.png"), bytes)
+                .map_err(|err| format!("could not write icon {size}: {err}"))?;
+        }
+        for (program, args) in [
+            (
+                "update-desktop-database",
+                vec![applications.to_string_lossy().into_owned()],
+            ),
+            (
+                "gtk-update-icon-cache",
+                vec![
+                    "-q".to_string(),
+                    "-t".to_string(),
+                    "-f".to_string(),
+                    icon_root.to_string_lossy().into_owned(),
+                ],
+            ),
+        ] {
+            let _ = std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        Ok(format!(
+            "Installed desktop entry {} and icons under {}",
+            desktop_path.display(),
+            icon_root.display()
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("per-user desktop entry installation is Linux-only".to_string())
+    }
+}
+
 /// Embedded application icon for X11 windows and tray pixmaps.
 fn app_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
     static ICON: std::sync::OnceLock<Option<std::sync::Arc<image::RgbaImage>>> =
@@ -2495,6 +2597,7 @@ enum Command {
     CopySessionPath,
     CopyCurrentLine,
     InstallShellIntegration,
+    InstallDesktopEntry,
     StartTunnels(String),
     StopTunnels,
     TestSsh(String),
@@ -4252,6 +4355,10 @@ impl TerminalApp {
             "Install shell integration scripts".to_string(),
             Command::InstallShellIntegration,
         ));
+        items.push((
+            "Install desktop entry and icons".to_string(),
+            Command::InstallDesktopEntry,
+        ));
         for name in aspi_k_config::profile_names(&self.config) {
             if let Some(profile) = self.config.profiles.get(&name)
                 && ssh_tunnel_args(profile).is_some()
@@ -4512,6 +4619,7 @@ impl TerminalApp {
             }
             Command::CopyCurrentLine => self.copy_current_line(cx),
             Command::InstallShellIntegration => self.install_shell_integration(cx),
+            Command::InstallDesktopEntry => self.install_desktop_entry(cx),
             Command::StartTunnels(name) => self.start_tunnels(&name, cx),
             Command::StopTunnels => self.stop_tunnels(cx),
             Command::TestSsh(name) => self.test_ssh_profile(&name, cx),
@@ -5247,6 +5355,19 @@ impl TerminalApp {
                 cx.notify();
             }
         }
+    }
+
+    fn install_desktop_entry(&mut self, cx: &mut Context<Self>) {
+        match install_desktop_integration() {
+            Ok(message) => {
+                self.config_error = None;
+                self.notice = Some(message);
+            }
+            Err(err) => {
+                self.config_error = Some(format!("Desktop entry: {err}"));
+            }
+        }
+        cx.notify();
     }
 
     fn start_tunnels(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -10831,6 +10952,7 @@ fn print_help() {
          \x20 --focus-tab <N>      Focus tab N (1-based) in the running instance\n\
          \x20 --close-tab [N]      Close tab N (1-based, default active) in the running instance\n\
          \x20 --close-window       Close the running window\n\
+         \x20 --install-desktop    Install per-user Linux .desktop entry + hicolor icons and exit\n\
          \x20 buff <command>       Helper CLI (ssh remote setup, transfer); see `aspi-k buff --help`\n\
          \n\
          Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
@@ -10859,6 +10981,7 @@ fn main() {
     let mut args = raw.into_iter().peekable();
     let mut ipc_command: Option<String> = None;
     let mut print_ipc_response = false;
+    let mut install_desktop = false;
     let mut launch = LaunchOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -10900,6 +11023,7 @@ fn main() {
                 println!("aspi-k {}", env!("CARGO_PKG_VERSION"));
                 return;
             }
+            "--install-desktop" => install_desktop = true,
             "--toggle" => ipc_command = Some("toggle".to_string()),
             "--new-window" => ipc_command = Some("new-window".to_string()),
             "--new-tab" => {
@@ -10978,6 +11102,16 @@ fn main() {
     }
     if launch.is_active() {
         let _ = LAUNCH_OPTIONS.set(launch);
+    }
+    if install_desktop {
+        match install_desktop_integration() {
+            Ok(message) => println!("{message}"),
+            Err(err) => {
+                eprintln!("aspi-k: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if let Some(command) = ipc_command {
         match send_instance_command(&command) {
@@ -11532,6 +11666,15 @@ mod keymap_tests {
         );
         assert!(latest_release_tag(r#"{"name":"x"}"#).is_err());
         assert!(latest_release_tag("not json").is_err());
+    }
+
+    #[test]
+    fn desktop_entry_replaces_exec_and_quotes_paths_with_spaces() {
+        let content = desktop_entry_content("/usr/bin/aspi-k");
+        assert!(content.contains("Exec=/usr/bin/aspi-k\n"));
+        assert!(content.contains("Icon=aspi-k"));
+        let spaced = desktop_entry_content("/home/a b/aspi-k");
+        assert!(spaced.contains("Exec=\"/home/a b/aspi-k\"\n"));
     }
 
     #[test]

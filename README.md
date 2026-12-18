@@ -448,7 +448,8 @@ alternate `config.toml`; session, layouts and per-window files live beside it),
 `aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
 useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 `--send-text <TEXT>`, `--list-tabs`, `--focus-tab <N>`, `--close-tab [N]`,
-`--close-window` (instance IPC), **launch flags** `-e/--command <CMD> [ARGS...]`,
+`--close-window` (instance IPC), `--install-desktop` (per-user Linux `.desktop`
++ hicolor icons, useful with the shell installer), **launch flags** `-e/--command <CMD> [ARGS...]`,
 `-d/--working-directory <DIR>`, `--profile <NAME>`, `--title <TITLE>`, plus
 `aspi-k buff --help` / `buff ...` for the SSH setup and recursive transfer helper.
 Version and source link are also shown in the settings panel (General → About).
