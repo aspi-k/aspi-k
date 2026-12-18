@@ -259,6 +259,21 @@ impl Pty {
         Ok(spawn_reader(reader))
     }
 
+    /// Like [`Pty::spawn_reader`], but calls `wake` whenever bytes are queued or
+    /// the reader reaches EOF. The UI can use this to sleep until output arrives
+    /// instead of polling a timer at full idle cadence.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Pty::take_reader`].
+    pub fn spawn_reader_with_wake(
+        &mut self,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Receiver<Vec<u8>>> {
+        let reader = self.take_reader()?;
+        Ok(spawn_reader_with_wake(reader, wake))
+    }
+
     /// Write bytes to the child, unbuffered. Used for keystrokes and paste.
     ///
     /// # Errors
@@ -342,11 +357,20 @@ impl Pty {
 /// closes the channel. Errors are converted to `None` on the receiving side: the
 /// caller learns "the session ended" from the channel closing, which is all a
 /// terminal needs.
-pub fn spawn_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+pub fn spawn_reader(reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+    spawn_reader_with_wake(reader, || {})
+}
+
+/// Pump a blocking reader into a channel and invoke `wake` on each queued chunk
+/// (and once at EOF). See [`Pty::spawn_reader_with_wake`].
+pub fn spawn_reader_with_wake(
+    mut reader: Box<dyn Read + Send>,
+    wake: impl Fn() + Send + 'static,
+) -> Receiver<Vec<u8>> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("aspi-pty-reader".into())
-        .spawn(move || pump(&mut reader, &tx))
+        .spawn(move || pump(&mut reader, &tx, &wake))
         // A failed thread spawn is unrecoverable for a terminal, but it must not
         // panic in a library. Dropping `tx` closes the channel and the UI shows a
         // dead session instead of crashing.
@@ -354,7 +378,7 @@ pub fn spawn_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
     rx
 }
 
-fn pump(reader: &mut Box<dyn Read + Send>, tx: &Sender<Vec<u8>>) {
+fn pump(reader: &mut Box<dyn Read + Send>, tx: &Sender<Vec<u8>>, wake: &(dyn Fn() + Send)) {
     let mut buf = vec![0_u8; READ_CHUNK];
     loop {
         match reader.read(&mut buf) {
@@ -363,11 +387,14 @@ fn pump(reader: &mut Box<dyn Read + Send>, tx: &Sender<Vec<u8>>) {
                 if tx.send(buf[..n].to_vec()).is_err() {
                     break; // receiver dropped: nobody cares any more
                 }
+                wake();
             }
             Err(kind) if kind.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
     }
+    // Ensure a waiter learns that the channel closed (process exited).
+    wake();
 }
 
 /// Shells installed on this machine, most specific first, deduplicated.
@@ -538,6 +565,25 @@ mod tests {
         assert_eq!(exit.code, 0);
         assert!(exit.success());
         assert!(exit.signal.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wake_callback_fires_for_output() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cfg = PtyConfig::new("/bin/sh")
+            .with_arg("-c")
+            .with_arg("printf 'wake-me'");
+        let mut pty = Pty::spawn(&cfg).expect("spawn");
+        let fired = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&fired);
+        let rx = pty
+            .spawn_reader_with_wake(move || flag.store(true, Ordering::SeqCst))
+            .expect("reader");
+        let (_, _) = drain_until(rx, Duration::from_secs(5), "wake-me", 4096);
+        assert!(fired.load(Ordering::SeqCst));
+        pty.wait().expect("wait");
     }
 
     #[cfg(unix)]
