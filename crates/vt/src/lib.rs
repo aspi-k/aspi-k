@@ -30,7 +30,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -39,7 +39,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Osc52, Term, TermDamage};
 use alacritty_terminal::vte::ansi::CursorShape as AnsiCursorShape;
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor, Rgb as AnsiRgb};
 
 /// Default scrollback, in lines. 10k is the usual "you will never miss it, and it
 /// costs `10k * cols * sizeof(Cell)`" tradeoff — roughly 16 MB at 200 columns.
@@ -65,11 +65,22 @@ const MAX_COMMAND_BLOCKS: usize = 1024;
 /// - `PtyWrite` replies were lost, so a program asking the terminal a question
 ///   (`CSI 6 n` for the cursor position, `CSI c` for device attributes) waited
 ///   forever for an answer that was never sent.
-#[derive(Clone, Debug, Default)]
+type ColorFormatter = Arc<dyn Fn(AnsiRgb) -> String + Send + Sync + 'static>;
+type SizeFormatter = Arc<dyn Fn(WindowSize) -> String + Send + Sync + 'static>;
+
+#[derive(Clone, Default)]
 struct Listener {
     title: Arc<Mutex<Option<String>>>,
     replies: Arc<Mutex<Vec<String>>>,
     bells: Arc<Mutex<u32>>,
+    color_requests: Arc<Mutex<Vec<(usize, ColorFormatter)>>>,
+    size_requests: Arc<Mutex<Vec<SizeFormatter>>>,
+}
+
+impl std::fmt::Debug for Listener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listener").finish_non_exhaustive()
+    }
 }
 
 impl EventListener for Listener {
@@ -94,6 +105,22 @@ impl EventListener for Listener {
             Event::Bell => {
                 if let Ok(mut guard) = self.bells.lock() {
                     *guard = guard.saturating_add(1);
+                }
+            }
+            Event::ColorRequest(index, formatter) => {
+                if let Ok(mut guard) = self.color_requests.lock() {
+                    guard.push((index, formatter));
+                    if guard.len() > 64 {
+                        guard.remove(0);
+                    }
+                }
+            }
+            Event::TextAreaSizeRequest(formatter) => {
+                if let Ok(mut guard) = self.size_requests.lock() {
+                    guard.push(formatter);
+                    if guard.len() > 16 {
+                        guard.remove(0);
+                    }
                 }
             }
             _ => {}
@@ -429,6 +456,8 @@ pub struct Terminal {
     dec_buf: Vec<u8>,
     urxvt_mouse: bool,
     sgr_pixels: bool,
+    synchronized_output: bool,
+    palette: Palette,
     notifications: Vec<Notification>,
     notification_parts: std::collections::BTreeMap<i64, NotificationBuilder>,
     open_link: Option<(String, (i32, usize))>,
@@ -532,6 +561,8 @@ impl Terminal {
             dec_buf: Vec::new(),
             urxvt_mouse: false,
             sgr_pixels: false,
+            synchronized_output: false,
+            palette: Palette::one_dark(),
             notifications: Vec::new(),
             notification_parts: std::collections::BTreeMap::new(),
             open_link: None,
@@ -640,8 +671,15 @@ impl Terminal {
                 if b == b'[' {
                     self.dec_state = DecState::Csi;
                     self.dec_buf.clear();
-                } else if b != 0x1b {
-                    self.dec_state = DecState::Ground;
+                } else {
+                    if b == b'c' {
+                        self.urxvt_mouse = false;
+                        self.sgr_pixels = false;
+                        self.synchronized_output = false;
+                    }
+                    if b != 0x1b {
+                        self.dec_state = DecState::Ground;
+                    }
                 }
             }
             DecState::Csi => match b {
@@ -681,6 +719,7 @@ impl Terminal {
             match text.trim().parse::<u16>() {
                 Ok(1015) => self.urxvt_mouse = enable,
                 Ok(1016) => self.sgr_pixels = enable,
+                Ok(2026) => self.synchronized_output = enable,
                 _ => {}
             }
         }
@@ -1094,6 +1133,7 @@ impl Terminal {
         self.dec_buf.clear();
         self.urxvt_mouse = false;
         self.sgr_pixels = false;
+        self.synchronized_output = false;
         self.notifications.clear();
         self.notification_parts.clear();
         self.open_link = None;
@@ -1603,11 +1643,90 @@ impl Terminal {
     /// event; we hand it back here and the app writes it to the pty. Draining this
     /// is what makes `CSI 6 n` terminate instead of hanging.
     pub fn take_replies(&mut self) -> Vec<String> {
-        self.listener
+        let mut replies = self
+            .listener
             .replies
             .lock()
             .map(|mut guard| std::mem::take(&mut *guard))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let requests = self
+            .listener
+            .color_requests
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        for (index, formatter) in requests {
+            if let Some(color) = self.query_color(index) {
+                replies.push(formatter(AnsiRgb {
+                    r: color.r,
+                    g: color.g,
+                    b: color.b,
+                }));
+            }
+        }
+        replies
+    }
+
+    /// Update the palette used to answer OSC 4/10/11/12 colour queries when the
+    /// application has not overridden a slot itself.
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+    }
+
+    /// True while the application enabled synchronized output (DECSET 2026).
+    #[must_use]
+    pub fn synchronized_output(&self) -> bool {
+        self.synchronized_output
+    }
+
+    /// Format replies for pending XTWINOPS text-area size queries (`CSI 14/18 t`).
+    /// Returns nothing (and keeps requests pending) until cell metrics are known.
+    pub fn take_size_request_replies(&mut self, cell_width: u16, cell_height: u16) -> Vec<String> {
+        if cell_width == 0 || cell_height == 0 {
+            return Vec::new();
+        }
+        let requests = self
+            .listener
+            .size_requests
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        let window_size = WindowSize {
+            num_lines: self.rows as u16,
+            num_cols: self.cols as u16,
+            cell_width,
+            cell_height,
+        };
+        requests
+            .into_iter()
+            .map(|formatter| formatter(window_size))
+            .collect()
+    }
+
+    fn query_color(&self, index: usize) -> Option<Rgb> {
+        if index < 256 {
+            if let Some(over) = self.term.colors()[index] {
+                return Some(Rgb::new(over.r, over.g, over.b));
+            }
+            return Some(indexed_color(index as u8, &self.palette));
+        }
+        let named = match index {
+            256 => NamedColor::Foreground,
+            257 => NamedColor::Background,
+            258 => NamedColor::Cursor,
+            259 => NamedColor::DimBlack,
+            260 => NamedColor::DimRed,
+            261 => NamedColor::DimGreen,
+            262 => NamedColor::DimYellow,
+            263 => NamedColor::DimBlue,
+            264 => NamedColor::DimMagenta,
+            265 => NamedColor::DimCyan,
+            266 => NamedColor::DimWhite,
+            267 => NamedColor::BrightForeground,
+            268 => NamedColor::DimForeground,
+            _ => return None,
+        };
+        Some(self.named_color(named, &self.palette))
     }
 
     /// Find every occurrence of `query` in the buffer, scrollback included.
@@ -3047,5 +3166,72 @@ mod protocol_completeness_tests {
                 body: "hello".into()
             }]
         );
+    }
+}
+
+#[cfg(test)]
+mod color_and_size_query_tests {
+    use super::*;
+
+    #[test]
+    fn osc_color_queries_use_palette_and_overrides() {
+        let mut t = Terminal::new(20, 5, 100);
+        t.set_palette(Palette::one_dark());
+        t.feed(b"\x1b]11;?\x07");
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 1);
+        let bg = Palette::one_dark().background;
+        assert_eq!(
+            replies[0],
+            format!(
+                "\x1b]11;rgb:{:02x}{:02x}/{:02x}{:02x}/{:02x}{:02x}\x07",
+                bg.r, bg.r, bg.g, bg.g, bg.b, bg.b
+            )
+        );
+        // OSC 4 set then query reflects the override.
+        t.feed(b"\x1b]4;1;#ff0000\x07");
+        t.feed(b"\x1b]4;1;?\x07");
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0], "\x1b]4;1;rgb:ffff/0000/0000\x07");
+        // Reset returns to palette.
+        t.feed(b"\x1b]104;1\x07\x1b]4;1;?\x07");
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 1);
+        let red = Palette::one_dark().ansi[1];
+        assert_eq!(
+            replies[0],
+            format!(
+                "\x1b]4;1;rgb:{:02x}{:02x}/{:02x}{:02x}/{:02x}{:02x}\x07",
+                red.r, red.r, red.g, red.g, red.b, red.b
+            )
+        );
+        // 10/11/12 combined query.
+        t.feed(b"\x1b]10;?;?;?\x07");
+        assert_eq!(t.take_replies().len(), 3);
+    }
+
+    #[test]
+    fn xtwinops_size_queries_reply_with_cell_metrics() {
+        let mut t = Terminal::new(80, 24, 100);
+        t.feed(b"\x1b[14t");
+        assert!(t.take_size_request_replies(0, 0).is_empty());
+        let replies = t.take_size_request_replies(8, 16);
+        assert_eq!(replies, vec!["\x1b[4;384;640t"]);
+        t.feed(b"\x1b[18t");
+        assert_eq!(t.take_replies(), vec!["\x1b[8;24;80t"]);
+    }
+
+    #[test]
+    fn synchronized_output_mode_tracks_2026_and_resets() {
+        let mut t = Terminal::new(20, 3, 0);
+        assert!(!t.synchronized_output());
+        t.feed(b"\x1b[?2026h");
+        assert!(t.synchronized_output());
+        t.feed(b"\x1b[?2026l");
+        assert!(!t.synchronized_output());
+        t.feed(b"\x1b[?2026h");
+        t.feed(b"\x1bc");
+        assert!(!t.synchronized_output());
     }
 }

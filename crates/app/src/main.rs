@@ -1232,7 +1232,8 @@ impl Pane {
                     (None, rx)
                 }
             };
-            let term = Terminal::new(COLS, ROWS, config.scrollback);
+            let mut term = Terminal::new(COLS, ROWS, config.scrollback);
+            term.set_palette(*palette);
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&device);
             return Self {
@@ -1342,7 +1343,8 @@ impl Pane {
             }
         };
 
-        let term = Terminal::new(COLS, ROWS, config.scrollback);
+        let mut term = Terminal::new(COLS, ROWS, config.scrollback);
+        term.set_palette(*palette);
         let snapshot = Arc::new(term.snapshot(palette));
 
         let display_title = display_title(&initial_title);
@@ -1484,6 +1486,14 @@ impl Pane {
         for reply in replies {
             self.write(reply.as_bytes());
         }
+        if let Some(geometry) = self.layout.geometry() {
+            let cell_width = geometry.cell_w.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+            let cell_height = geometry.cell_h.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+            let replies = self.term.take_size_request_replies(cell_width, cell_height);
+            for reply in replies {
+                self.write(reply.as_bytes());
+            }
+        }
 
         let title_changed = self.sync_title();
         (true, got_data || title_changed)
@@ -1544,6 +1554,7 @@ impl Pane {
 
     /// Force a complete snapshot + row-cache rebuild (palette/theme change).
     fn refresh_full(&mut self, palette: &Palette) {
+        self.term.set_palette(*palette);
         let _ = self.term.take_damage();
         self.snapshot = Arc::new(self.term.snapshot(palette));
         self.rows.clear();
@@ -2229,6 +2240,8 @@ struct TerminalApp {
     divider_drag: Option<DividerDrag>,
     /// Keyboard link/path hints overlay.
     hints: Option<HintsState>,
+    /// When synchronized output started being held back from painting.
+    sync_hold_since: Option<Instant>,
     /// Window focus in/out subscriptions for DEC mode 1004 reporting.
     focus_subs: Vec<Subscription>,
 }
@@ -2482,6 +2495,7 @@ impl TerminalApp {
             font_picker: None,
             divider_drag: None,
             hints: None,
+            sync_hold_since: None,
             focus_subs: Vec::new(),
         };
 
@@ -2632,8 +2646,24 @@ impl TerminalApp {
                     if save_session {
                         app.save_session();
                     }
-                    if changed {
-                        cx.notify();
+                    let sync_active = app
+                        .tabs
+                        .get(app.active)
+                        .is_some_and(|tab| tab.focused().term.synchronized_output());
+                    if sync_active {
+                        if let Some(since) = app.sync_hold_since {
+                            if since.elapsed() >= Duration::from_millis(120) {
+                                cx.notify();
+                                app.sync_hold_since = Some(Instant::now());
+                            }
+                        } else if changed {
+                            app.sync_hold_since = Some(Instant::now());
+                        }
+                    } else {
+                        app.sync_hold_since = None;
+                        if changed {
+                            cx.notify();
+                        }
                     }
                     let recent_input = app.last_input.elapsed() < Duration::from_millis(300);
                     (any_alive, pty_activity || recent_input)
