@@ -10,6 +10,11 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Session logging**: palette Start/Stop session logging writes raw pane output
+  to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log`; tab strip shows `REC`.
+- **Scrollback export**: `Terminal::scrollback_text()` + palette Export scrollback
+  to file… (path prompt, parent dirs created).
+
 - **Remote shell-integration polish**: `buff status-remote` (inspect remote
   scripts + rc hooks) and `buff uninstall-remote` (remove scripts/hooks + local
   setup markers); `ASPI_CONFIG` env override now honoured by config lookup and
