@@ -249,7 +249,8 @@ The current tree implements the following and covers it with the test suite
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down`, non-zero exit badge on the tab), **OSC 9;4** progress
-  badge.
+  badge plus Linux taskbar/dock progress via Unity `LauncherEntry` D-Bus signals
+  (best effort on docks that support it).
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
   per-pane cwd), **named layouts** saved and loaded from the palette, a selectable
   default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each

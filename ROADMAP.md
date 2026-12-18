@@ -31,6 +31,7 @@ sequence, not schedule.
 | **R. SSH workflow depth** | Profile `jump`/`-J` support across panes/tunnels/tests/transfers, tunnel auto-retry (3×5 s) with status notices, palette SSH connection test diagnostic, recursive/multi-path transfer UI over ssh tar streams |
 | **S. Query/capability replies** | DCS tap for XTGETTCAP + DECRQSS, XTWINOPS `CSI 16 t` cell size and `CSI 20/21 t` title/icon reports |
 | **T. Tab bar options** | `[tabs]` position top/bottom/hidden, compact mode, active/inactive color overrides, Appearance controls + palette commands |
+| **U. Taskbar progress** | Linux Unity `LauncherEntry` D-Bus progress reporting from OSC 9;4 (best effort; no-op on platforms without an API) |
 
 ## Now — post-v0.1.0 priorities
 
@@ -49,7 +50,6 @@ Ordered by day-to-day developer value.
 - OSC 133 command-block UX: clearer select/copy output, prompt navigation, command output actions.
 - Keyboard copy/vi-style selection mode; search/copy ergonomics.
 - Audit bash/zsh/fish shell-integration edge cases as users report them.
-- Taskbar/dock progress integration for OSC 9;4 (audible bell + window attention are done).
 
 ### P1. Small automation surface
 - Keep no embedded Python/JS runtime; document `buff` + CLI IPC as the scripting story.
