@@ -10,6 +10,14 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Close confirmation**: closing tabs/panes/windows with running jobs now asks
+  for confirmation (OSC 133 command state + Linux child-process fallback).
+- **Bell/attention**: chime via system sound tools when `audible_bell` is on
+  (Settings toggle); bells request OS window attention while unfocused.
+- **IPC extension**: request/reply Unix-socket protocol; new `--list-tabs`,
+  `--focus-tab <N>`, `--close-tab [N]`, `--close-window`; existing commands now
+  wait for completion replies and report errors.
+
 - **Local shell integration auto-injection**: bash (`--rcfile` wrapper sourcing
   `~/.bashrc` then integration), zsh (`ZDOTDIR` wrapper dotfiles preserving real
   dotfiles), and fish (`-C source`); scripts/wrappers written under

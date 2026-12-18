@@ -97,20 +97,34 @@ impl LaunchOptions {
 
 static LAUNCH_OPTIONS: std::sync::OnceLock<LaunchOptions> = std::sync::OnceLock::new();
 
+/// Set when a bell should request OS window attention.
+static ATTENTION_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Set when the active window should close (after optional confirmation).
+static CLOSE_WINDOW_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// One command received over the instance Unix socket plus an optional reply
+/// channel written back to the requesting CLI.
+struct IpcRequest {
+    command: String,
+    reply: Option<std::sync::mpsc::SyncSender<String>>,
+}
+
 /// Commands received over the instance Unix socket, drained by the poll task.
-static IPC_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
+static IPC_QUEUE: std::sync::Mutex<std::collections::VecDeque<IpcRequest>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-fn ipc_push(command: String) {
+fn ipc_push(command: String, reply: Option<std::sync::mpsc::SyncSender<String>>) {
     if let Ok(mut queue) = IPC_QUEUE.lock() {
-        queue.push_back(command);
+        queue.push_back(IpcRequest { command, reply });
         if queue.len() > 64 {
             queue.pop_front();
         }
     }
 }
 
-fn ipc_take() -> Vec<String> {
+fn ipc_take() -> Vec<IpcRequest> {
     IPC_QUEUE
         .lock()
         .map(|mut queue| queue.drain(..).collect())
@@ -744,9 +758,10 @@ fn start_instance_listener() {
     match UnixListener::bind(&path) {
         Ok(listener) => {
             std::thread::spawn(move || {
+                use std::io::Write;
                 for stream in listener.incoming().flatten() {
                     let mut stream = stream;
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                     let mut buf = [0_u8; 2048];
                     let mut text = String::new();
                     loop {
@@ -765,11 +780,13 @@ fn start_instance_listener() {
                     if command.is_empty() {
                         continue;
                     }
-                    if command == "toggle" {
-                        TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
-                    } else {
-                        ipc_push(command.to_string());
-                    }
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    ipc_push(command.to_string(), Some(tx));
+                    let response = rx
+                        .recv_timeout(Duration::from_secs(2))
+                        .unwrap_or_else(|_| "error\tno response\n".to_string());
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
                 }
             });
         }
@@ -781,34 +798,63 @@ fn start_instance_listener() {
 fn start_instance_listener() {}
 
 #[cfg(unix)]
-fn send_instance_command(command: &str) -> bool {
-    use std::io::Write;
+fn send_instance_command(command: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     let path = instance_socket_path();
-    match UnixStream::connect(&path) {
-        Ok(mut stream) => {
-            let result = stream
-                .write_all(command.as_bytes())
-                .and_then(|()| stream.write_all(b"\n"));
-            match result {
-                Ok(()) => true,
-                Err(err) => {
-                    eprintln!("aspi-k: could not send command to running instance: {err}");
-                    false
-                }
-            }
-        }
-        Err(err) => {
-            eprintln!("aspi-k: no running instance at {}: {err}", path.display());
-            false
-        }
-    }
+    let mut stream = UnixStream::connect(&path)
+        .map_err(|err| format!("no running instance at {}: {err}", path.display()))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|err| err.to_string())?;
+    stream
+        .write_all(command.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .map_err(|err| format!("could not send command: {err}"))?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|err| format!("could not read reply: {err}"))?;
+    Ok(response)
 }
 
 #[cfg(not(unix))]
-fn send_instance_command(_command: &str) -> bool {
-    eprintln!("aspi-k: instance commands are only supported on Unix");
-    false
+fn send_instance_command(_command: &str) -> Result<String, String> {
+    Err("instance commands are only supported on Unix".to_string())
+}
+
+/// Best-effort audible bell via desktop sound tools.
+fn play_audible_bell() {
+    #[cfg(target_os = "linux")]
+    {
+        for (program, args) in [
+            ("canberra-gtk-play", vec!["-i", "bell"]),
+            (
+                "paplay",
+                vec!["/usr/share/sounds/freedesktop/stereo/bell.oga"],
+            ),
+        ] {
+            if std::process::Command::new(program)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", "beep"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
 }
 
 /// Arguments for plain `ssh` invocations (args/options + port + destination).
@@ -1554,6 +1600,28 @@ impl Pane {
         }
     }
 
+    /// Best-effort check for a running foreground/background job in this pane.
+    fn has_running_job(&self) -> bool {
+        if self.exit.is_some() {
+            return false;
+        }
+        if let Some(command) = self.term.last_command()
+            && command.output_end.is_none()
+        {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = self.pty.as_ref().and_then(Pty::pid) {
+            let path = format!("/proc/{pid}/task/{pid}/children");
+            if let Ok(children) = std::fs::read_to_string(path)
+                && !children.trim().is_empty()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Where the shell is now: OSC 7 report, then `/proc/<pid>/cwd` on Linux,
     /// then the spawn cwd.
     fn current_cwd(&self) -> Option<String> {
@@ -1837,6 +1905,9 @@ enum ConfirmAction {
     ResetConfig,
     OverwriteLayout(String),
     Paste(String),
+    CloseTab(usize),
+    ClosePane { tab: usize, pane: usize },
+    CloseWindow,
 }
 
 #[derive(Debug, Clone)]
@@ -2221,6 +2292,10 @@ impl Tab {
                 )),
             },
         }
+    }
+
+    fn has_running_job(&self) -> bool {
+        self.panes.values().any(Pane::has_running_job)
     }
 
     /// This tab as a session node, with each pane's live cwd and optional title.
@@ -2780,6 +2855,43 @@ impl TerminalApp {
                     });
                 }
 
+                if ATTENTION_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    cx.update(|cx| {
+                        let handles: Vec<_> = cx
+                            .windows()
+                            .into_iter()
+                            .filter_map(|handle| handle.downcast::<TerminalApp>())
+                            .collect();
+                        if let Some(handle) = handles.first().copied() {
+                            let _ = handle.update(cx, |_app, window, _cx| {
+                                if !window.is_window_active() {
+                                    window.request_attention();
+                                }
+                            });
+                        }
+                    });
+                }
+                if CLOSE_WINDOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    cx.update(|cx| {
+                        let handles: Vec<_> = cx
+                            .windows()
+                            .into_iter()
+                            .filter_map(|handle| handle.downcast::<TerminalApp>())
+                            .collect();
+                        if let Some(handle) = handles.first().copied() {
+                            let _ = handle.update(cx, |view, window, cx| {
+                                view.save_session();
+                                if view.persist_session {
+                                    cx.quit();
+                                } else {
+                                    let _ = std::fs::remove_file(&view.session_path);
+                                    window.remove_window();
+                                }
+                            });
+                        }
+                    });
+                }
+
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
                     let mut changed = app.poll_updates() || app.poll_transfer();
@@ -2797,6 +2909,11 @@ impl TerminalApp {
                             if pane.term.take_bells() > 0 {
                                 pane.bell = true;
                                 changed = true;
+                                if app.config.audible_bell {
+                                    play_audible_bell();
+                                }
+                                ATTENTION_REQUESTED
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
                             }
                         }
                     }
@@ -2951,6 +3068,21 @@ impl TerminalApp {
             }
             ConfirmAction::Paste(text) => {
                 self.paste_text_now(&text, cx);
+            }
+            ConfirmAction::CloseTab(index) => {
+                self.close_tab_force(index, cx);
+            }
+            ConfirmAction::ClosePane { tab, pane } => {
+                if let Some(tab_ref) = self.tabs.get_mut(tab)
+                    && tab_ref.panes.contains_key(&pane)
+                {
+                    tab_ref.focus(pane);
+                    self.active = tab;
+                    self.close_active_pane_force(cx);
+                }
+            }
+            ConfirmAction::CloseWindow => {
+                CLOSE_WINDOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
         cx.notify();
@@ -3980,14 +4112,7 @@ impl TerminalApp {
                 self.active_tab_mut().split(&palette, &config, direction);
                 cx.notify();
             }
-            Command::ClosePane => {
-                if self.active_tab_mut().close_focused() {
-                    cx.notify();
-                } else {
-                    let active = self.active;
-                    self.close_tab(active, cx);
-                }
-            }
+            Command::ClosePane => self.close_active_pane(cx),
             Command::Theme(name) => {
                 self.config.theme.name = name;
                 self.persist_config();
@@ -4547,6 +4672,12 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn toggle_audible_bell(&mut self, cx: &mut Context<Self>) {
+        self.config.audible_bell = !self.config.audible_bell;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn swap_focused_pane(&mut self, forward: bool, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         let focused = tab.focused;
@@ -4890,42 +5021,92 @@ impl TerminalApp {
     }
 
     fn handle_ipc_commands(&mut self, cx: &mut Context<Self>) -> bool {
-        let commands = ipc_take();
-        if commands.is_empty() {
+        let requests = ipc_take();
+        if requests.is_empty() {
             return false;
         }
-        for command in commands {
+        for request in requests {
+            let command = request.command;
             let (name, arg) = command
                 .split_once('\t')
                 .map_or((command.as_str(), None), |(name, arg)| (name, Some(arg)));
-            match name {
+            let response = match name {
                 "new-tab" => {
                     let profile = arg.map(str::trim).filter(|name| !name.is_empty());
                     if let Some(profile) = profile
                         && profile != "default"
                         && !self.config.profiles.contains_key(profile)
                     {
-                        self.notice = Some(format!("Unknown profile {profile:?}"));
+                        format!("error\tunknown profile {profile:?}\n")
                     } else {
                         self.open_tab_with_profile(profile, cx);
+                        "ok\n".to_string()
                     }
                 }
-                "new-window" => self.open_new_window(cx),
-                "send-text" => {
-                    if let Some(bytes) = arg.and_then(ipc_b64_decode) {
+                "new-window" => {
+                    self.open_new_window(cx);
+                    "ok\n".to_string()
+                }
+                "list-tabs" => {
+                    let mut out = format!("active\t{}\n", self.active);
+                    for (index, tab) in self.tabs.iter().enumerate() {
+                        let title = tab.title().replace(['\t', '\n', '\r'], " ");
+                        out.push_str(&format!("tab\t{index}\t{title}\n"));
+                    }
+                    out
+                }
+                "focus-tab" => match arg.and_then(|v| v.trim().parse::<usize>().ok()) {
+                    Some(number) if number >= 1 && number <= self.tabs.len() => {
+                        self.switch_tab(number - 1, cx);
+                        "ok\n".to_string()
+                    }
+                    _ => "error\tinvalid tab index (1-based)\n".to_string(),
+                },
+                "close-tab" => {
+                    let index = match arg.and_then(|v| v.trim().parse::<usize>().ok()) {
+                        Some(number) if number >= 1 => Some(number - 1),
+                        Some(_) => {
+                            if let Some(reply) = request.reply {
+                                let _ = reply.send("error\tinvalid tab index (1-based)\n".into());
+                            }
+                            continue;
+                        }
+                        None => Some(self.active),
+                    };
+                    match index {
+                        Some(index) if index < self.tabs.len() => {
+                            self.close_tab_force(index, cx);
+                            "ok\n".to_string()
+                        }
+                        _ => "error\tinvalid tab index (1-based)\n".to_string(),
+                    }
+                }
+                "close-window" => {
+                    CLOSE_WINDOW_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    "ok\n".to_string()
+                }
+                "send-text" => match arg.and_then(ipc_b64_decode) {
+                    Some(bytes) => {
                         self.active_mut().write(&bytes);
                         self.last_input = Instant::now();
                         cx.notify();
+                        "ok\n".to_string()
                     }
-                }
+                    None => "error\tinvalid base64 text\n".to_string(),
+                },
                 "toggle" => {
                     TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    "ok\n".to_string()
                 }
                 other => {
                     if stats_enabled() {
                         eprintln!("aspi-k ipc: unknown command {other:?}");
                     }
+                    format!("error\tunknown command {other:?}\n")
                 }
+            };
+            if let Some(reply) = request.reply {
+                let _ = reply.send(response);
             }
         }
         true
@@ -5786,6 +5967,37 @@ impl TerminalApp {
                                 this.toggle_copy_on_select(cx);
                             }))
                             .child(if self.config.copy_on_select {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Audible bell")
+                    .child(
+                        div()
+                            .id("audible-bell-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Audible bell")
+                            .aria_toggled(Toggled::from(self.config.audible_bell))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_audible_bell(cx);
+                            }))
+                            .child(if self.config.audible_bell {
                                 "On"
                             } else {
                                 "Off"
@@ -7553,16 +7765,7 @@ impl TerminalApp {
             "copy_current_line" => self.copy_current_line(cx),
             "clear_selection" => self.clear_selection(cx),
             "close_pane" => {
-                let closed = self.active_tab_mut().close_focused();
-                if closed {
-                    if stats_enabled() {
-                        eprintln!("aspi-k split: closed pane");
-                    }
-                    cx.notify();
-                } else {
-                    let active = self.active;
-                    self.close_tab(active, cx);
-                }
+                self.close_active_pane(cx);
             }
             "split_right" | "split_down" => {
                 let direction = if action == "split_right" {
@@ -7808,8 +8011,51 @@ impl TerminalApp {
         }
     }
 
-    /// Close the tab at `index`. Closing the last tab closes the window.
+    fn close_active_pane(&mut self, cx: &mut Context<Self>) {
+        let tab = self.active;
+        let pane = self.active_tab().focused;
+        if self.active_tab().focused().has_running_job() {
+            self.confirm = Some(ConfirmPrompt {
+                action: ConfirmAction::ClosePane { tab, pane },
+                message: "Close pane with a running job?".to_string(),
+            });
+            cx.notify();
+        } else {
+            self.close_active_pane_force(cx);
+        }
+    }
+
+    fn close_active_pane_force(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab_mut().close_focused() {
+            cx.notify();
+        } else {
+            let active = self.active;
+            self.close_tab_force(active, cx);
+        }
+    }
+
+    /// Close the tab at `index`, asking first when a pane has a running job.
     fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[index].has_running_job() {
+            self.tab_menu = None;
+            self.confirm = Some(ConfirmPrompt {
+                action: ConfirmAction::CloseTab(index),
+                message: format!(
+                    "Close tab \"{}\" with a running job?",
+                    self.tabs[index].focused().title()
+                ),
+            });
+            cx.notify();
+            return;
+        }
+        self.close_tab_force(index, cx);
+    }
+
+    /// Close the tab at `index`. Closing the last tab closes the window.
+    fn close_tab_force(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
         }
@@ -9309,11 +9555,17 @@ impl Render for TerminalApp {
                                                 s.bg(rgb(0x00c0_4040)).text_color(rgb(0x00ff_ffff))
                                             })
                                             .on_click(cx.listener(|this, _event, window, cx| {
+                                                if this.tabs.iter().any(Tab::has_running_job) {
+                                                    this.confirm = Some(ConfirmPrompt {
+                                                        action: ConfirmAction::CloseWindow,
+                                                        message: "Close window with running jobs?"
+                                                            .to_string(),
+                                                    });
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 this.save_session();
                                                 if this.persist_session {
-                                                    // Closing the primary window quits the
-                                                    // app; on_app_quit saves every window's
-                                                    // session so they reopen next launch.
                                                     cx.quit();
                                                 } else {
                                                     let _ =
@@ -9637,6 +9889,10 @@ fn print_help() {
          \x20 --new-tab [PROFILE]  Open a new tab in the running instance (optional profile)\n\
          \x20 --new-window         Open a new window in the running instance\n\
          \x20 --send-text <TEXT>   Send text to the focused pane of the running instance\n\
+         \x20 --list-tabs          Print tabs of the running instance (active + tab lines)\n\
+         \x20 --focus-tab <N>      Focus tab N (1-based) in the running instance\n\
+         \x20 --close-tab [N]      Close tab N (1-based, default active) in the running instance\n\
+         \x20 --close-window       Close the running window\n\
          \x20 buff <command>       Helper CLI (ssh remote setup, transfer); see `aspi-k buff --help`\n\
          \n\
          Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
@@ -9664,6 +9920,7 @@ fn main() {
     }
     let mut args = raw.into_iter().peekable();
     let mut ipc_command: Option<String> = None;
+    let mut print_ipc_response = false;
     let mut launch = LaunchOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -9724,6 +9981,31 @@ fn main() {
                 };
                 ipc_command = Some(format!("send-text\t{}", ipc_b64_encode(text.as_bytes())));
             }
+            "--list-tabs" => {
+                ipc_command = Some("list-tabs".to_string());
+                print_ipc_response = true;
+            }
+            "--focus-tab" => {
+                let Some(index) = args.next() else {
+                    eprintln!("aspi-k: --focus-tab requires an index");
+                    std::process::exit(2);
+                };
+                ipc_command = Some(format!("focus-tab\t{index}"));
+            }
+            "--close-tab" => {
+                let index = args
+                    .peek()
+                    .filter(|next| next.parse::<usize>().is_ok())
+                    .cloned();
+                if index.is_some() {
+                    args.next();
+                }
+                ipc_command = Some(match index {
+                    Some(index) => format!("close-tab\t{index}"),
+                    None => "close-tab".to_string(),
+                });
+            }
+            "--close-window" => ipc_command = Some("close-window".to_string()),
             "--config" => {
                 let Some(path) = args.next() else {
                     eprintln!("aspi-k: --config requires a path");
@@ -9760,8 +10042,21 @@ fn main() {
         let _ = LAUNCH_OPTIONS.set(launch);
     }
     if let Some(command) = ipc_command {
-        if !send_instance_command(&command) {
-            std::process::exit(1);
+        match send_instance_command(&command) {
+            Ok(response) => {
+                let trimmed = response.trim();
+                if let Some(error) = trimmed.strip_prefix("error\t") {
+                    eprintln!("aspi-k: {error}");
+                    std::process::exit(1);
+                }
+                if print_ipc_response {
+                    print!("{response}");
+                }
+            }
+            Err(err) => {
+                eprintln!("aspi-k: {err}");
+                std::process::exit(1);
+            }
         }
         return;
     }

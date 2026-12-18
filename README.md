@@ -189,13 +189,16 @@ The current tree implements the following and covers it with the test suite
   env/args/ANSI/hex, missing or unparsable theme import, empty font family),
   open config file/folder, export/import configuration to/from a path, reset
   configuration to defaults (confirmed), layout overwrite confirmation, config
-  error display, copy-on-select toggle; writes through to `config.toml`.
+  error display, copy-on-select / audible-bell toggles; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
 - **Clipboard & selection** — mouse selection updates the PRIMARY selection on
   Linux and can optionally copy to the regular clipboard (`copy_on_select`);
   middle-click pastes PRIMARY (falling back to clipboard). Multi-line pastes show
   a confirmation dialog before sending.
+- **Safety & alerts** — closing a tab/pane/window with a running job asks for
+  confirmation; bells set the visual tab indicator and request OS window
+  attention when unfocused, with optional audible bell (`audible_bell`).
 - **Link/path hints** — `Ctrl+Shift+H` or palette **Open link/path hints** overlays
   letter labels on visible OSC 8 links, URLs (`http(s)://`, `file://`, `www.`)
   and existing local paths; type the label to open it, Backspace edits, Esc
@@ -210,7 +213,8 @@ The current tree implements the following and covers it with the test suite
   - `buff transfer [scp-options] <source>... <destination>` wraps `scp -r` for
     recursive directories and multi-file transfers.
 - **CLI automation IPC** — `--new-tab [PROFILE]`, `--new-window`,
-  `--send-text <TEXT>` and `--toggle` talk to the running instance over the
+  `--send-text <TEXT>`, `--toggle`, `--list-tabs`, `--focus-tab <N>`,
+  `--close-tab [N]` and `--close-window` talk to the running instance over the
   Unix socket; useful for compositor shortcuts, scripts and launchers.
 - **SSH port-forward profiles** — `forwards = ["L 8080:localhost:80", "D 1080"]`
   plus `ssh = "user@host"`; palette **Start SSH tunnels: <profile>** runs
@@ -267,6 +271,7 @@ scrollback = 10000
 shell = "/bin/zsh"                  # default shell when no profile overrides it
 clipboard_read = false              # allow programs to read the clipboard via OSC 52
 copy_on_select = false              # also copy mouse selections to the regular clipboard
+audible_bell = false                # system bell in addition to the visual tab indicator
 default_profile = "dev"
 default_layout = "work"             # open this named layout at launch
                                     # (omit to restore the last session)
@@ -422,7 +427,8 @@ CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses a
 alternate `config.toml`; session, layouts and per-window files live beside it),
 `aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
 useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
-`--send-text <TEXT>` (instance IPC), **launch flags** `-e/--command <CMD> [ARGS...]`,
+`--send-text <TEXT>`, `--list-tabs`, `--focus-tab <N>`, `--close-tab [N]`,
+`--close-window` (instance IPC), **launch flags** `-e/--command <CMD> [ARGS...]`,
 `-d/--working-directory <DIR>`, `--profile <NAME>`, `--title <TITLE>`, plus
 `aspi-k buff --help` / `buff ...` for the SSH setup and recursive transfer helper.
 Version and source link are also shown in the settings panel (General → About).
