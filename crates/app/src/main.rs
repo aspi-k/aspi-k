@@ -2002,6 +2002,12 @@ impl Pane {
             for reply in replies {
                 self.write(reply.as_bytes());
             }
+            let replies = self
+                .term
+                .take_cell_size_request_replies(cell_width, cell_height);
+            for reply in replies {
+                self.write(reply.as_bytes());
+            }
         }
 
         let title_changed = self.sync_title();

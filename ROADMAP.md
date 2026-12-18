@@ -29,6 +29,7 @@ sequence, not schedule.
 | **P. Shell & clipboard workflow** | Local bash/zsh/fish shell-integration auto-injection with wrappers under `<config-dir>/shell`, PRIMARY selection updates on mouse selection, middle-click PRIMARY paste, `copy_on_select` option/settings toggle, multi-line paste confirmation |
 | **Q. Safety, alerts & IPC** | Close confirmation for tabs/panes/windows with running jobs, audible bell option + OS window attention (unfocused), request/reply instance IPC with `--list-tabs`, `--focus-tab`, `--close-tab`, `--close-window` |
 | **R. SSH workflow depth** | Profile `jump`/`-J` support across panes/tunnels/tests/transfers, tunnel auto-retry (3×5 s) with status notices, palette SSH connection test diagnostic, recursive/multi-path transfer UI over ssh tar streams |
+| **S. Query/capability replies** | DCS tap for XTGETTCAP + DECRQSS, XTWINOPS `CSI 16 t` cell size and `CSI 20/21 t` title/icon reports |
 
 ## Now — post-v0.1.0 priorities
 
@@ -61,7 +62,6 @@ Ordered by day-to-day developer value.
 - Wayland/X11 hotkey/tray behavior documentation; Wayland global-hotkey portal evaluation.
 
 ### P1. Targeted protocol & conformance work
-- Audit and complete capability/query replies: DECRQSS, XTGETTCAP, DA1/DA2, DECRQM, title/window queries; remaining CSI 16t cell-size query if needed.
 - More `esctest2`/`vttest` coverage and font/emoji/grapheme fixes driven by real applications; remaining kitty keyboard edge cases (dead keys, compose, keypad).
 
 ## Later (P2 candidates)

@@ -75,6 +75,8 @@ struct Listener {
     bells: Arc<Mutex<u32>>,
     color_requests: Arc<Mutex<Vec<(usize, ColorFormatter)>>>,
     size_requests: Arc<Mutex<Vec<SizeFormatter>>>,
+    /// Count of pending XTWINOPS CSI 16 t cell-size requests.
+    cell_size_requests: Arc<Mutex<u32>>,
 }
 
 impl std::fmt::Debug for Listener {
@@ -454,6 +456,8 @@ pub struct Terminal {
     osc_buf: Vec<u8>,
     dec_state: DecState,
     dec_buf: Vec<u8>,
+    dcs_state: DcsState,
+    dcs_buf: Vec<u8>,
     urxvt_mouse: bool,
     sgr_pixels: bool,
     synchronized_output: bool,
@@ -518,6 +522,14 @@ enum DecState {
     Csi,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DcsState {
+    Ground,
+    Esc,
+    Body,
+    EscEnd,
+}
+
 impl std::fmt::Debug for Terminal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Terminal")
@@ -559,6 +571,8 @@ impl Terminal {
             osc_buf: Vec::new(),
             dec_state: DecState::Ground,
             dec_buf: Vec::new(),
+            dcs_state: DcsState::Ground,
+            dcs_buf: Vec::new(),
             urxvt_mouse: false,
             sgr_pixels: false,
             synchronized_output: false,
@@ -598,7 +612,10 @@ impl Terminal {
     pub fn feed(&mut self, bytes: &[u8]) {
         let mut i = 0;
         while i < bytes.len() {
-            if self.osc_state == OscState::Ground && self.dec_state == DecState::Ground {
+            if self.osc_state == OscState::Ground
+                && self.dec_state == DecState::Ground
+                && self.dcs_state == DcsState::Ground
+            {
                 let start = i;
                 while i < bytes.len() && bytes[i] != 0x1b {
                     i += 1;
@@ -611,6 +628,8 @@ impl Terminal {
                     self.osc_state = OscState::Esc;
                     self.dec_state = DecState::Esc;
                     self.dec_buf.clear();
+                    self.dcs_state = DcsState::Esc;
+                    self.dcs_buf.clear();
                     i += 1;
                 }
             } else {
@@ -619,6 +638,9 @@ impl Terminal {
                 self.scan_osc_byte(b);
                 if matches!(self.osc_state, OscState::Ground | OscState::Esc) {
                     self.scan_dec_byte(b);
+                }
+                if matches!(self.osc_state, OscState::Ground | OscState::Esc) {
+                    self.scan_dcs_byte(b);
                 }
                 i += 1;
             }
@@ -634,6 +656,8 @@ impl Terminal {
                     self.osc_state = OscState::Osc;
                     self.dec_state = DecState::Ground;
                     self.dec_buf.clear();
+                    self.dcs_state = DcsState::Ground;
+                    self.dcs_buf.clear();
                 } else if b != 0x1b {
                     self.osc_state = OscState::Ground;
                 }
@@ -700,6 +724,31 @@ impl Terminal {
                     self.dec_state = DecState::Ground;
                     self.dec_buf.clear();
                 }
+                b't' => {
+                    if self.dec_buf == b"16" {
+                        if let Ok(mut count) = self.listener.cell_size_requests.lock() {
+                            *count = count.saturating_add(1).min(8);
+                        }
+                    } else if self.dec_buf == b"20" || self.dec_buf == b"21" {
+                        let title = self
+                            .listener
+                            .title
+                            .lock()
+                            .ok()
+                            .and_then(|guard| guard.clone())
+                            .unwrap_or_else(|| "aspi-k".to_string());
+                        let reply = if self.dec_buf == b"21" {
+                            format!("\x1b]l{title}\x1b\\")
+                        } else {
+                            format!("\x1b]L{title}\x1b\\")
+                        };
+                        if let Ok(mut replies) = self.listener.replies.lock() {
+                            replies.push(reply);
+                        }
+                    }
+                    self.dec_state = DecState::Ground;
+                    self.dec_buf.clear();
+                }
                 _ => {
                     self.dec_state = DecState::Ground;
                     self.dec_buf.clear();
@@ -721,6 +770,83 @@ impl Terminal {
                 Ok(1016) => self.sgr_pixels = enable,
                 Ok(2026) => self.synchronized_output = enable,
                 _ => {}
+            }
+        }
+    }
+
+    fn scan_dcs_byte(&mut self, b: u8) {
+        match self.dcs_state {
+            DcsState::Ground => {}
+            DcsState::Esc => {
+                if b == b'P' {
+                    self.dcs_state = DcsState::Body;
+                    self.dcs_buf.clear();
+                } else if b != 0x1b {
+                    self.dcs_state = DcsState::Ground;
+                }
+            }
+            DcsState::Body => {
+                if b == 0x1b {
+                    self.dcs_state = DcsState::EscEnd;
+                } else if b == 0x07 {
+                    self.finish_dcs();
+                } else if self.dcs_buf.len() < 4096 {
+                    self.dcs_buf.push(b);
+                } else {
+                    self.dcs_buf.clear();
+                    self.dcs_state = DcsState::Ground;
+                }
+            }
+            DcsState::EscEnd => {
+                if b == b'\\' {
+                    self.finish_dcs();
+                } else if b != 0x1b {
+                    if self.dcs_buf.len() + 2 < 4096 {
+                        self.dcs_buf.push(0x1b);
+                        self.dcs_buf.push(b);
+                    }
+                    self.dcs_state = DcsState::Body;
+                }
+            }
+        }
+    }
+
+    fn finish_dcs(&mut self) {
+        self.dcs_state = DcsState::Ground;
+        let payload = String::from_utf8_lossy(&self.dcs_buf).into_owned();
+        self.dcs_buf.clear();
+        if let Some(rest) = payload.strip_prefix("+q") {
+            for token in rest.split(';') {
+                let name = token.trim();
+                if name.is_empty() {
+                    continue;
+                }
+                let key = hex_decode(name).unwrap_or_default();
+                let value = xtgettcap_value(&key);
+                let response = match value {
+                    Some(value) => format!(
+                        "\x1bP1+r{}={}\x1b\\",
+                        hex_encode_for_dcs(&key),
+                        hex_encode_for_dcs(value.as_bytes())
+                    ),
+                    None => format!("\x1bP0+r{}\x1b\\", hex_encode_for_dcs(&key)),
+                };
+                if let Ok(mut replies) = self.listener.replies.lock() {
+                    replies.push(response);
+                }
+            }
+        } else if let Some(request) = payload.strip_prefix("$q") {
+            let value = match request {
+                "m" => Some("0m".to_string()),
+                " q" => Some(format!("{} q", cursor_style_param(self.cursor_shape()))),
+                _ => None,
+            };
+            let response = match value {
+                Some(value) => format!("\x1bP1$r{value}\x1b\\"),
+                None => format!("\x1bP0$r{request}\x1b\\"),
+            };
+            if let Ok(mut replies) = self.listener.replies.lock() {
+                replies.push(response);
             }
         }
     }
@@ -1131,6 +1257,8 @@ impl Terminal {
         self.osc_buf.clear();
         self.dec_state = DecState::Ground;
         self.dec_buf.clear();
+        self.dcs_state = DcsState::Ground;
+        self.dcs_buf.clear();
         self.urxvt_mouse = false;
         self.sgr_pixels = false;
         self.synchronized_output = false;
@@ -1700,6 +1828,26 @@ impl Terminal {
         requests
             .into_iter()
             .map(|formatter| formatter(window_size))
+            .collect()
+    }
+
+    /// Format replies for pending XTWINOPS CSI 16 t cell-size queries.
+    pub fn take_cell_size_request_replies(
+        &mut self,
+        cell_width: u16,
+        cell_height: u16,
+    ) -> Vec<String> {
+        if cell_width == 0 || cell_height == 0 {
+            return Vec::new();
+        }
+        let count = self
+            .listener
+            .cell_size_requests
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or(0);
+        (0..count)
+            .map(|_| format!("\x1b[6;{cell_height};{cell_width}t"))
             .collect()
     }
 
@@ -2537,6 +2685,54 @@ fn base64_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// `file://host/path` -> percent-decoded `/path`.
+fn hex_encode_for_dcs(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    };
+    for pair in bytes.chunks(2) {
+        out.push((val(pair[0])? << 4) | val(pair[1])?);
+    }
+    Some(out)
+}
+
+fn xtgettcap_value(name: &[u8]) -> Option<&'static str> {
+    match name {
+        b"TN" => Some("xterm-256color"),
+        b"Co" => Some("256"),
+        b"RGB" => Some("8/8/8"),
+        b"bold" => Some("\x1b[1m"),
+        b"dim" => Some("\x1b[2m"),
+        b"sitm" => Some("\x1b[3m"),
+        b"ritm" => Some("\x1b[23m"),
+        b"smul" => Some("\x1b[4m"),
+        b"rmul" => Some("\x1b[24m"),
+        _ => None,
+    }
+}
+
+fn cursor_style_param(shape: CursorShape) -> u8 {
+    match shape {
+        CursorShape::Block | CursorShape::HollowBlock => 2,
+        CursorShape::Underline => 4,
+        CursorShape::Bar => 6,
+        CursorShape::Hidden => 2,
+    }
+}
+
 fn decode_osc7(payload: &str) -> Option<String> {
     let rest = payload.strip_prefix("7;")?.strip_prefix("file://")?;
     let path = &rest[rest.find('/')?..];
@@ -3233,5 +3429,69 @@ mod color_and_size_query_tests {
         t.feed(b"\x1b[?2026h");
         t.feed(b"\x1bc");
         assert!(!t.synchronized_output());
+    }
+}
+
+#[cfg(test)]
+mod dcs_query_tests {
+    use super::*;
+
+    fn xtgettcap_req(name: &str) -> String {
+        format!("\x1bP+q{}\x1b\\", hex_encode_for_dcs(name.as_bytes()))
+    }
+
+    #[test]
+    fn xtgettcap_reports_supported_and_unsupported_caps() {
+        let mut t = Terminal::new(20, 5, 0);
+        t.feed(xtgettcap_req("TN").as_bytes());
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0],
+            format!(
+                "\x1bP1+r544e={}\x1b\\",
+                hex_encode_for_dcs(b"xterm-256color")
+            )
+        );
+        t.feed(xtgettcap_req("ZZ").as_bytes());
+        assert_eq!(t.take_replies(), vec!["\x1bP0+r5a5a\x1b\\"]);
+        // Multiple requested caps produce one reply each; chunked across feeds.
+        let req = format!(
+            "\x1bP+q{};{}\x1b\\",
+            hex_encode_for_dcs(b"Co"),
+            hex_encode_for_dcs(b"RGB")
+        );
+        let bytes = req.as_bytes();
+        t.feed(&bytes[..5]);
+        t.feed(&bytes[5..]);
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 2);
+        assert!(replies[0].contains("436f=323536"), "{:?}", replies[0]);
+        assert!(replies[1].contains("524742=382f382f38"), "{:?}", replies[1]);
+    }
+
+    #[test]
+    fn decrqss_reports_sgr_cursor_style_or_failure() {
+        let mut t = Terminal::new(20, 5, 0);
+        t.feed(b"\x1bP$qm\x1b\\");
+        assert_eq!(t.take_replies(), vec!["\x1bP1$r0m\x1b\\"]);
+        t.feed(b"\x1bP$q q\x1b\\");
+        assert_eq!(t.take_replies(), vec!["\x1bP1$r2 q\x1b\\"]);
+        t.feed(b"\x1bP$qzz\x1b\\");
+        assert_eq!(t.take_replies(), vec!["\x1bP0$rzz\x1b\\"]);
+    }
+
+    #[test]
+    fn xtwinops_cell_size_and_title_reports() {
+        let mut t = Terminal::new(20, 5, 0);
+        t.feed(b"\x1b[16t");
+        assert!(t.take_cell_size_request_replies(0, 0).is_empty());
+        assert_eq!(
+            t.take_cell_size_request_replies(9, 17),
+            vec!["\x1b[6;17;9t"]
+        );
+        t.feed(b"\x1b]2;My Title\x07");
+        t.feed(b"\x1b[21t");
+        assert_eq!(t.take_replies(), vec!["\x1b]lMy Title\x1b\\"]);
     }
 }

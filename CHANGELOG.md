@@ -10,6 +10,11 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Capability/query audit**: new DCS tap answers XTGETTCAP (`DCS + q`) with
+  hex-encoded `TN`/`Co`/`RGB`/basic SGR caps or failure responses, and DECRQSS
+  (`DCS $ q`) for SGR (`m`) and cursor style (` q`); XTWINOPS `CSI 16 t` cell
+  size and `CSI 20/21 t` icon/title reports.
+
 - **Recursive/multi-path transfer UI**: transfer form Local path(s) accepts
   directories and multiple quoted local paths (tar streamed over ssh into remote
   directory); downloads auto-detect remote directory vs file and extract
