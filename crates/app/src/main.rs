@@ -77,6 +77,26 @@ const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 /// Set by the single-instance Unix-socket listener when `aspi-k --toggle` runs.
 static TOGGLE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// One-shot launch overrides from the CLI (`-d`, `-e`, `--profile`, `--title`).
+#[derive(Debug, Clone, Default)]
+struct LaunchOptions {
+    profile: Option<String>,
+    cwd: Option<std::path::PathBuf>,
+    title: Option<String>,
+    command: Option<Vec<String>>,
+}
+
+impl LaunchOptions {
+    fn is_active(&self) -> bool {
+        self.profile.is_some()
+            || self.cwd.is_some()
+            || self.title.is_some()
+            || self.command.is_some()
+    }
+}
+
+static LAUNCH_OPTIONS: std::sync::OnceLock<LaunchOptions> = std::sync::OnceLock::new();
+
 /// Commands received over the instance Unix socket, drained by the poll task.
 static IPC_QUEUE: std::sync::Mutex<std::collections::VecDeque<String>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
@@ -1208,13 +1228,34 @@ impl Pane {
         profile_name: Option<&str>,
         cwd: Option<&std::path::Path>,
     ) -> Self {
+        Self::spawn_at_command(palette, config, profile_name, cwd, None)
+    }
+
+    fn spawn_launch(palette: &Palette, config: &Config, launch: &LaunchOptions) -> Self {
+        Self::spawn_at_command(
+            palette,
+            config,
+            launch.profile.as_deref(),
+            launch.cwd.as_deref(),
+            launch.command.as_deref(),
+        )
+    }
+
+    fn spawn_at_command(
+        palette: &Palette,
+        config: &Config,
+        profile_name: Option<&str>,
+        cwd: Option<&std::path::Path>,
+        command: Option<&[String]>,
+    ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
-        if let Some(device) = profile
-            .serial
-            .as_deref()
-            .map(str::trim)
-            .filter(|device| !device.is_empty())
-            .map(str::to_string)
+        if command.is_none()
+            && let Some(device) = profile
+                .serial
+                .as_deref()
+                .map(str::trim)
+                .filter(|device| !device.is_empty())
+                .map(str::to_string)
         {
             let baud = profile.baud.unwrap_or(115200);
             let (serial, rx) = match serial2::SerialPort::open(&device, baud) {
@@ -1232,7 +1273,8 @@ impl Pane {
                     (None, rx)
                 }
             };
-            let term = Terminal::new(COLS, ROWS, config.scrollback);
+            let mut term = Terminal::new(COLS, ROWS, config.scrollback);
+            term.set_palette(*palette);
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&device);
             return Self {
@@ -1263,47 +1305,56 @@ impl Pane {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(default_shell);
         let shell_name = local_shell.display().to_string();
-        let ssh_target = profile
-            .ssh
-            .as_deref()
-            .map(str::trim)
-            .filter(|target| !target.is_empty())
-            .map(str::to_string);
-
-        let (program, args, initial_title) = if let Some(target) = &ssh_target {
-            let (destination, port) = parse_ssh_target(target);
-            let mut args = profile.args.clone();
-            if let Some(port) = port {
-                args.push("-p".to_string());
-                args.push(port);
-            }
-            args.push(destination);
-            if let Some(command) = profile
-                .remote_command
+        let ssh_target = if command.is_some() {
+            None
+        } else {
+            profile
+                .ssh
                 .as_deref()
                 .map(str::trim)
-                .filter(|cmd| !cmd.is_empty())
-            {
-                args.push(command.to_string());
-            }
-            let program = std::env::current_exe().map_or_else(
-                |_| "ssh".to_string(),
-                |path| path.to_string_lossy().into_owned(),
-            );
-            let mut helper_args = vec!["buff".to_string(), "ssh".to_string()];
-            helper_args.extend(args);
-            (program, helper_args, target.clone())
-        } else {
-            (
-                shell_name.clone(),
-                profile.args.clone(),
-                shell_name
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&shell_name)
-                    .to_string(),
-            )
+                .filter(|target| !target.is_empty())
+                .map(str::to_string)
         };
+
+        let (program, args, initial_title) =
+            if let Some(command) = command.filter(|cmd| !cmd.is_empty()) {
+                let program = command[0].clone();
+                let title = program.rsplit('/').next().unwrap_or(&program).to_string();
+                (program, command[1..].to_vec(), title)
+            } else if let Some(target) = &ssh_target {
+                let (destination, port) = parse_ssh_target(target);
+                let mut args = profile.args.clone();
+                if let Some(port) = port {
+                    args.push("-p".to_string());
+                    args.push(port);
+                }
+                args.push(destination);
+                if let Some(command) = profile
+                    .remote_command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|cmd| !cmd.is_empty())
+                {
+                    args.push(command.to_string());
+                }
+                let program = std::env::current_exe().map_or_else(
+                    |_| "ssh".to_string(),
+                    |path| path.to_string_lossy().into_owned(),
+                );
+                let mut helper_args = vec!["buff".to_string(), "ssh".to_string()];
+                helper_args.extend(args);
+                (program, helper_args, target.clone())
+            } else {
+                (
+                    shell_name.clone(),
+                    profile.args.clone(),
+                    shell_name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&shell_name)
+                        .to_string(),
+                )
+            };
 
         let mut pty_config = PtyConfig::new(program.clone());
         for arg in &args {
@@ -1342,7 +1393,8 @@ impl Pane {
             }
         };
 
-        let term = Terminal::new(COLS, ROWS, config.scrollback);
+        let mut term = Terminal::new(COLS, ROWS, config.scrollback);
+        term.set_palette(*palette);
         let snapshot = Arc::new(term.snapshot(palette));
 
         let display_title = display_title(&initial_title);
@@ -1484,6 +1536,14 @@ impl Pane {
         for reply in replies {
             self.write(reply.as_bytes());
         }
+        if let Some(geometry) = self.layout.geometry() {
+            let cell_width = geometry.cell_w.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+            let cell_height = geometry.cell_h.round().clamp(1.0, f32::from(u16::MAX)) as u16;
+            let replies = self.term.take_size_request_replies(cell_width, cell_height);
+            for reply in replies {
+                self.write(reply.as_bytes());
+            }
+        }
 
         let title_changed = self.sync_title();
         (true, got_data || title_changed)
@@ -1544,6 +1604,7 @@ impl Pane {
 
     /// Force a complete snapshot + row-cache rebuild (palette/theme change).
     fn refresh_full(&mut self, palette: &Palette) {
+        self.term.set_palette(*palette);
         let _ = self.term.take_damage();
         self.snapshot = Arc::new(self.term.snapshot(palette));
         self.rows.clear();
@@ -1956,6 +2017,18 @@ impl Tab {
         }
     }
 
+    fn new_with_launch(palette: &Palette, config: &Config, launch: &LaunchOptions) -> Self {
+        let mut panes = std::collections::BTreeMap::new();
+        panes.insert(0, Pane::spawn_launch(palette, config, launch));
+        Self {
+            panes,
+            tree: split::SplitTree::new(),
+            focused: 0,
+            maximized: None,
+            custom_title: launch.title.clone(),
+        }
+    }
+
     /// Rebuild a tab from a saved session node; pane ids are assigned in order.
     fn from_session(palette: &Palette, config: &Config, node: &session::SessionNode) -> Self {
         let (custom_title, content) = match node {
@@ -2229,6 +2302,8 @@ struct TerminalApp {
     divider_drag: Option<DividerDrag>,
     /// Keyboard link/path hints overlay.
     hints: Option<HintsState>,
+    /// When synchronized output started being held back from painting.
+    sync_hold_since: Option<Instant>,
     /// Window focus in/out subscriptions for DEC mode 1004 reporting.
     focus_subs: Vec<Subscription>,
 }
@@ -2399,12 +2474,17 @@ impl TerminalApp {
             Palette::one_dark()
         });
         let config_mtime = aspi_k_config::modified(&config_path);
+        let launch = match &mode {
+            WindowMode::Primary => LAUNCH_OPTIONS.get().cloned(),
+            WindowMode::NewWindow | WindowMode::Restored { .. } => None,
+        }
+        .filter(LaunchOptions::is_active);
         let (session_path, persist_session, mut restored, mut restored_from) = match mode {
             WindowMode::Primary => (session::default_path(), true, Vec::new(), "last session"),
             WindowMode::NewWindow => (session::next_window_path(), false, Vec::new(), "new window"),
             WindowMode::Restored { path, tabs } => (path, false, tabs, "window session"),
         };
-        if persist_session {
+        if persist_session && launch.is_none() {
             if let Some(name) = config.default_layout.clone()
                 && let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
                     .into_iter()
@@ -2417,7 +2497,9 @@ impl TerminalApp {
                 restored = session::load_with_bounds(&session::default_path()).0;
             }
         }
-        let tabs: Vec<Tab> = if restored.is_empty() {
+        let tabs: Vec<Tab> = if let Some(launch) = &launch {
+            vec![Tab::new_with_launch(&palette, &config, launch)]
+        } else if restored.is_empty() {
             vec![Tab::new(&palette, &config)]
         } else {
             restored
@@ -2482,6 +2564,7 @@ impl TerminalApp {
             font_picker: None,
             divider_drag: None,
             hints: None,
+            sync_hold_since: None,
             focus_subs: Vec::new(),
         };
 
@@ -2632,8 +2715,24 @@ impl TerminalApp {
                     if save_session {
                         app.save_session();
                     }
-                    if changed {
-                        cx.notify();
+                    let sync_active = app
+                        .tabs
+                        .get(app.active)
+                        .is_some_and(|tab| tab.focused().term.synchronized_output());
+                    if sync_active {
+                        if let Some(since) = app.sync_hold_since {
+                            if since.elapsed() >= Duration::from_millis(120) {
+                                cx.notify();
+                                app.sync_hold_since = Some(Instant::now());
+                            }
+                        } else if changed {
+                            app.sync_hold_since = Some(Instant::now());
+                        }
+                    } else {
+                        app.sync_hold_since = None;
+                        if changed {
+                            cx.notify();
+                        }
                     }
                     let recent_input = app.last_input.elapsed() < Duration::from_millis(300);
                     (any_alive, pty_activity || recent_input)
@@ -9306,6 +9405,10 @@ fn print_help() {
          \x20 -h, --help           Show this help\n\
          \x20 -V, --version        Print the version\n\
          \x20 --config <PATH>      Use an alternate config.toml (session/layouts/windows live beside it)\n\
+         \x20 -d, --working-directory <DIR>  Start the initial tab in DIR\n\
+         \x20 -e, --command <CMD> [ARGS...]  Run CMD instead of the shell (consumes remaining args)\n\
+         \x20 --profile <NAME>     Start the initial tab with profile NAME\n\
+         \x20 --title <TITLE>      Set the initial tab title\n\
          \x20 --toggle             Toggle/minimize the running window via the instance socket (Unix)\n\
          \x20 --new-tab [PROFILE]  Open a new tab in the running instance (optional profile)\n\
          \x20 --new-window         Open a new window in the running instance\n\
@@ -9337,8 +9440,39 @@ fn main() {
     }
     let mut args = raw.into_iter().peekable();
     let mut ipc_command: Option<String> = None;
+    let mut launch = LaunchOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "-d" | "--working-directory" => {
+                let Some(path) = args.next() else {
+                    eprintln!("aspi-k: {arg} requires a path");
+                    std::process::exit(2);
+                };
+                launch.cwd = Some(std::path::PathBuf::from(expand_tilde(&path)));
+            }
+            "--profile" => {
+                let Some(profile) = args.next() else {
+                    eprintln!("aspi-k: --profile requires a name");
+                    std::process::exit(2);
+                };
+                launch.profile = Some(profile);
+            }
+            "--title" => {
+                let Some(title) = args.next() else {
+                    eprintln!("aspi-k: --title requires a value");
+                    std::process::exit(2);
+                };
+                launch.title = Some(title);
+            }
+            "-e" | "--command" => {
+                let command: Vec<String> = args.by_ref().collect();
+                if command.is_empty() {
+                    eprintln!("aspi-k: {arg} requires a command");
+                    std::process::exit(2);
+                }
+                launch.command = Some(command);
+                break;
+            }
             "-h" | "--help" => {
                 print_help();
                 return;
@@ -9391,6 +9525,15 @@ fn main() {
                 std::process::exit(2);
             }
         }
+    }
+    if launch.is_active() && ipc_command.is_some() {
+        eprintln!(
+            "aspi-k: launch flags (-d/-e/--profile/--title) cannot be combined with instance commands"
+        );
+        std::process::exit(2);
+    }
+    if launch.is_active() {
+        let _ = LAUNCH_OPTIONS.set(launch);
     }
     if let Some(command) = ipc_command {
         if !send_instance_command(&command) {

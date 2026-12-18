@@ -10,6 +10,15 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Protocol query replies**: OSC 4/10/11/12 colour queries (and resets
+  104/110/111/112) are answered using the active palette + terminal overrides;
+  XTWINOPS CSI 14/18 size queries reply from real cell metrics; synchronized
+  output DECSET 2026 coalesces repaints with a 120 ms safety flush.
+- **CLI launch flags**: `-e/--command <CMD> [ARGS...]` (consumes remaining args),
+  `-d/--working-directory <DIR>`, `--profile <NAME>`, `--title <TITLE>`; launch
+  options open a one-shot tab instead of restoring the session and conflict
+  cleanly with instance IPC flags.
+
 - **Protocol completeness**: mouse encodings 1005 (UTF-8), 1015 (urxvt) and
   1016 (SGR-Pixels) are tracked/encoded; extra kitty functional keys
   (caps/scroll/num lock, print screen, pause, menu); desktop notifications via

@@ -25,6 +25,7 @@ sequence, not schedule.
 | **L. UX & efficiency polish** | Adaptive idle polling, command palette/settings/layouts/profiles/keymap editing, search history + regex/whole-word/case toggles, confirmations, theme import/validation, session/window geometry, multi-window restore, visual bell/progress/exit badges, accessibility roles/labels |
 | **M. v0.1.0 release** | GitHub Release `v0.1.0` published with Linux/macOS tarballs + checksums, shell installer, `.deb`, `.AppImage`, `.dmg`; packaging workflow dispatchable |
 | **N. Post-0.1.0 hardening** | Auto-update (download + SHA-256 verify + atomic replace), global hotkey + Linux StatusNotifierItem tray, `--toggle`/`--new-tab`/`--new-window`/`--send-text` IPC, `buff` helper (`buff ssh` remote shell-integration setup + rc hooks, `buff setup-remote`, `buff transfer` recursive `scp -r`), link/path hints mode (`Ctrl+Shift+H`), mouse protocols 1005/1015/1016, extra kitty functional keys, desktop notifications (OSC 99/777/9), icon coverage across window/tray/deb/AppImage/DMG/desktop, toml 1.2 bump |
+| **O. Protocol queries & launch flags** | OSC 4/10/11/12 (+104/110/111/112) colour-query replies from active palette/overrides, XTWINOPS `CSI 14/18 t` size replies, synchronized output DECSET 2026 with 120 ms flush, CLI launch flags `-e/--command`, `-d/--working-directory`, `--profile`, `--title` |
 
 ## Now — post-v0.1.0 priorities
 
@@ -49,7 +50,6 @@ Ordered by day-to-day developer value.
 - Audible/system bell option, window urgency/dock bounce, taskbar/dock progress integration for OSC 9;4.
 
 ### P1. Small automation surface
-- CLI launch flags for scripts/editors: `-e/--command`, `--working-directory`, `--title`, `--profile`.
 - Extend Unix-socket IPC only where useful: list/focus/close tab/window, profile-aware commands.
 - Keep no embedded Python/JS runtime; document `buff` + CLI IPC as the scripting story.
 
@@ -60,10 +60,7 @@ Ordered by day-to-day developer value.
 - Wayland/X11 hotkey/tray behavior documentation; Wayland global-hotkey portal evaluation.
 
 ### P1. Targeted protocol & conformance work
-- **Dynamic colour query replies** (OSC 4/10/11/12 and resets 104/110/111/112) using the active palette + OSC overrides; currently `ColorRequest` events are ignored.
-- **Synchronized output mode 2026** (DECSET 2026) for flicker-free TUI updates.
-- **XTWINOPS size/geometry query replies** (`CSI 14/16/18t`); currently `TextAreaSizeRequest` events are ignored.
-- Audit and complete capability/query replies: DECRQSS, XTGETTCAP, DA1/DA2, DECRQM, title/window queries.
+- Audit and complete capability/query replies: DECRQSS, XTGETTCAP, DA1/DA2, DECRQM, title/window queries; remaining CSI 16t cell-size query if needed.
 - More `esctest2`/`vttest` coverage and font/emoji/grapheme fixes driven by real applications; remaining kitty keyboard edge cases (dead keys, compose, keypad).
 
 ## Later (P2 candidates)
