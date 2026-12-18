@@ -36,6 +36,7 @@ sequence, not schedule.
 | **W. Desktop integration** | `--install-desktop` / palette action writing per-user `.desktop` entry + hicolor icons 16–1024px and cache refresh |
 | **X. Font features** | `[font] features` OpenType overrides (`+ss01`, `-calt`, `tag=N`), font form validation/editing, shaping cache invalidation |
 | **Y. Remote shell polish & robustness** | `buff status-remote`/`uninstall-remote`, `ASPI_CONFIG` env propagation, oversized OSC/scrollback robustness tests |
+| **Z. Logging & scrollback export** | Per-pane raw session logging toggle + REC tab badge, full scrollback text export prompt/action |
 
 ## Now — reassessed post-v0.1.0 plan
 
@@ -58,13 +59,11 @@ then do a small number of targeted P1 batches.
   shell installer, `--install-desktop`, and auto-update check/install path.
 
 ### P1. Next targeted batches (after P0 baseline)
-1. **Session logging + scrollback export UI** (promoted from P2): export
-   scrollback/screen to file, optional per-tab logging with clear controls.
-2. **Release/platform hardening**: update-channel validation, package polish,
+1. **Release/platform hardening**: update-channel validation, package polish,
    Wayland/X11 behaviour docs, macOS Secure Keyboard Entry/native menu/tray
    evaluation. macOS signing/notarisation remains blocked on external
    credentials.
-3. **Conformance/font polish**: more `esctest2`/`vttest` coverage, emoji/grapheme/
+2. **Conformance/font polish**: more `esctest2`/`vttest` coverage, emoji/grapheme/
    font edge cases, remaining kitty keyboard edge cases (dead keys, compose,
    keypad); shell-integration edge-case audit stays ongoing.
 

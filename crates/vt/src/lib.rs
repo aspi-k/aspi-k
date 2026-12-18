@@ -1877,6 +1877,38 @@ impl Terminal {
         Some(self.named_color(named, &self.palette))
     }
 
+    /// Full terminal buffer text (scrollback + visible screen), trailing blanks
+    /// trimmed per line and trailing empty lines removed.
+    #[must_use]
+    pub fn scrollback_text(&self) -> String {
+        let history = self.term.history_size() as i32;
+        let top = self.term.grid().topmost_line().0;
+        let bottom = self.term.grid().bottommost_line().0;
+        let mut lines = Vec::new();
+        for line in top..=bottom {
+            let row = &self.term.grid()[Line(line)];
+            let mut text = String::new();
+            for col in 0..self.cols {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                text.push(cell.c);
+            }
+            lines.push(text.trim_end_matches(' ').to_string());
+        }
+        let _ = history;
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        let joined = lines.join("\n");
+        if joined.is_empty() {
+            joined
+        } else {
+            format!("{joined}\n")
+        }
+    }
+
     /// Find every occurrence of `query` in the buffer, scrollback included.
     ///
     /// Case-insensitive substring match against each line's text with trailing
@@ -3579,5 +3611,29 @@ mod robustness_tests {
         assert_eq!(snap.rows, 24);
         assert_eq!(snap.cols, 80);
         assert_eq!(snap.cells.len(), 24 * 80);
+    }
+}
+
+#[cfg(test)]
+mod scrollback_text_tests {
+    use super::*;
+
+    #[test]
+    fn scrollback_text_includes_history_and_screen_but_not_overflow() {
+        let mut t = Terminal::new(20, 3, 2);
+        for i in 0..8 {
+            t.feed(format!("line{i}\r\n").as_bytes());
+        }
+        let text = t.scrollback_text();
+        assert!(text.contains("line7"), "{text:?}");
+        assert!(
+            !text.contains("line0"),
+            "scrollback cap respected: {text:?}"
+        );
+        assert!(text.ends_with('\n'));
+        let mut empty = Terminal::new(10, 2, 0);
+        assert_eq!(empty.scrollback_text(), "");
+        empty.feed(b"   ");
+        assert_eq!(empty.scrollback_text(), "");
     }
 }

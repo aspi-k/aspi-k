@@ -1807,6 +1807,9 @@ struct Pane {
     profile: Option<String>,
     /// Working directory requested at spawn (profile cwd or restored cwd).
     spawn_cwd: Option<std::path::PathBuf>,
+    /// Optional raw output log file for this pane.
+    log_file: Option<std::fs::File>,
+    log_path: Option<std::path::PathBuf>,
 }
 
 fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
@@ -1912,6 +1915,8 @@ impl Pane {
                 last_blink: Instant::now(),
                 profile: profile_name.map(str::to_string),
                 spawn_cwd: None,
+                log_file: None,
+                log_path: None,
             };
         }
         let local_shell = profile
@@ -2062,6 +2067,8 @@ impl Pane {
             last_blink: Instant::now(),
             profile: profile_name.map(str::to_string),
             spawn_cwd,
+            log_file: None,
+            log_path: None,
         }
     }
 
@@ -2168,6 +2175,9 @@ impl Pane {
                 Ok(chunk) => {
                     bytes += chunk.len();
                     chunks += 1;
+                    if let Some(file) = self.log_file.as_mut() {
+                        let _ = std::io::Write::write_all(file, &chunk);
+                    }
                     self.term.feed(&chunk);
                     got_data = true;
                     if chunks >= MAX_CHUNKS_PER_TICK || bytes >= MAX_BYTES_PER_TICK {
@@ -2396,6 +2406,7 @@ enum ConfigIoKind {
     LayoutsImport,
     ProfilesExport,
     ProfilesImport,
+    ScrollbackExport,
 }
 
 #[derive(Debug, Clone)]
@@ -2625,6 +2636,8 @@ enum Command {
     PromptDown,
     CycleTabBarPosition,
     EditTabColors,
+    ToggleLogging,
+    ExportScrollback,
     WindowMinimize,
     WindowZoom,
     WindowFullscreen,
@@ -3737,6 +3750,25 @@ impl TerminalApp {
                     }
                 }
             }
+            ConfigIoKind::ScrollbackExport => {
+                let text = self.active().term.scrollback_text();
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        self.notice = Some(format!("Exported scrollback to {}", path.display()));
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        prompt.error = Some(format!("could not write {}: {err}", path.display()));
+                        self.config_io_prompt = Some(prompt);
+                        cx.notify();
+                    }
+                }
+            }
             ConfigIoKind::ProfilesImport => {
                 if !path.is_file() {
                     prompt.error = Some(format!("file not found: {raw}"));
@@ -4372,6 +4404,18 @@ impl TerminalApp {
         items.push(("Copy session path".to_string(), Command::CopySessionPath));
         items.push(("Copy current line".to_string(), Command::CopyCurrentLine));
         items.push((
+            "Export scrollback to file…".to_string(),
+            Command::ExportScrollback,
+        ));
+        items.push((
+            if self.active().log_file.is_some() {
+                "Stop session logging".to_string()
+            } else {
+                "Start session logging".to_string()
+            },
+            Command::ToggleLogging,
+        ));
+        items.push((
             "Install shell integration scripts".to_string(),
             Command::InstallShellIntegration,
         ));
@@ -4655,6 +4699,10 @@ impl TerminalApp {
             Command::PromptDown => self.jump_prompt(true, cx),
             Command::CycleTabBarPosition => self.cycle_tab_position(cx),
             Command::EditTabColors => self.open_tab_colors_form(cx),
+            Command::ToggleLogging => self.toggle_logging(cx),
+            Command::ExportScrollback => {
+                self.open_config_io_prompt(ConfigIoKind::ScrollbackExport, cx);
+            }
             Command::ResetConfig => {
                 self.confirm = Some(ConfirmPrompt {
                     action: ConfirmAction::ResetConfig,
@@ -5074,6 +5122,7 @@ impl TerminalApp {
             ConfigIoKind::LayoutsImport => "Import layouts from",
             ConfigIoKind::ProfilesExport => "Export profiles to",
             ConfigIoKind::ProfilesImport => "Import profiles from",
+            ConfigIoKind::ScrollbackExport => "Export scrollback to",
         };
         let mut body = div()
             .id("config-io-prompt")
@@ -6162,6 +6211,51 @@ impl TerminalApp {
         tab.term.selection_update(state.cursor.0, state.cursor.1);
         tab.refresh(&palette);
         cx.notify();
+    }
+
+    fn toggle_logging(&mut self, cx: &mut Context<Self>) {
+        let dir = self
+            .config_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("logs");
+        let pane = self.active_mut();
+        if let Some(file) = pane.log_file.take() {
+            drop(file);
+            let path = pane.log_path.take();
+            self.notice = Some(match path {
+                Some(path) => format!("Stopped session logging ({})", path.display()),
+                None => "Stopped session logging".to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        let result = (|| -> Result<std::path::PathBuf, String> {
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_secs());
+            let path = dir.join(format!("aspi-k-{stamp}-{}.log", std::process::id()));
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|err| format!("could not open {}: {err}", path.display()))?;
+            pane.log_file = Some(file);
+            pane.log_path = Some(path.clone());
+            Ok(path)
+        })();
+        match result {
+            Ok(path) => {
+                self.notice = Some(format!("Session logging to {}", path.display()));
+                cx.notify();
+            }
+            Err(err) => {
+                self.config_error = Some(format!("Session logging: {err}"));
+                cx.notify();
+            }
+        }
     }
 
     fn remember_search(&mut self) {
@@ -10216,6 +10310,7 @@ impl TerminalApp {
                 let exit = self.tabs[index].focused().term.last_exit_code();
                 let progress = self.tabs[index].focused().term.progress();
                 let bell = self.tabs[index].focused().bell;
+                let logging = self.tabs[index].focused().log_file.is_some();
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
                     .role(Role::Tab)
@@ -10320,6 +10415,17 @@ impl TerminalApp {
                                 .bg(rgb(0x004a_3a10))
                                 .text_color(rgb(0x00fbbf24))
                                 .child("●"),
+                        )
+                    })
+                    .when(logging, |tab| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(rgb(0x004a_1f24))
+                                .text_color(rgb(0x00ff_b4b4))
+                                .child("REC"),
                         )
                     })
                     .when_some(progress, |tab, progress| {

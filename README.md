@@ -198,6 +198,10 @@ The current tree implements the following and covers it with the test suite
   position/compact/colour controls; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
+- **Session logging & scrollback export** — palette **Start/Stop session logging**
+  writes raw pane output to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log` (tab
+  shows a `REC` badge); **Export scrollback to file…** writes the full
+  scrollback + visible screen text to a chosen path.
 - **Clipboard & selection** — mouse selection updates the PRIMARY selection on
   Linux and can optionally copy to the regular clipboard (`copy_on_select`);
   middle-click pastes PRIMARY (falling back to clipboard). Multi-line pastes show
