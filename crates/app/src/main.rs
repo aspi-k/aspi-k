@@ -33,7 +33,9 @@ use std::time::{Duration, Instant};
 use aspi_k_config::Config;
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, RowCache, ShapedCache, TerminalView};
-use aspi_k_vt::{MouseEncoding, MouseReporting, Palette, SearchMatch, Snapshot, Terminal};
+use aspi_k_vt::{
+    MouseEncoding, MouseReporting, Palette, Progress, SearchMatch, Snapshot, Terminal,
+};
 use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -1316,6 +1318,85 @@ fn sftp_transfer(
                 let _ = child.wait();
                 Err("unexpected ssh transfer prefix".to_string())
             }
+        }
+    }
+}
+
+/// Convert OSC 9;4 progress into a 0.0..=1.0 taskbar fraction.
+fn taskbar_progress(progress: Option<&Progress>) -> Option<f64> {
+    let progress = progress?;
+    if progress.state == 0 {
+        return None;
+    }
+    let value = progress.value.unwrap_or(0);
+    Some(f64::from(value.min(100)) / 100.0)
+}
+
+/// Best-effort taskbar/dock progress reporter. Linux emits Unity LauncherEntry
+/// `Update` signals (supported by dash-to-dock, Plank, etc.); other platforms
+/// are currently no-ops because GPUI has no dock-progress API.
+struct ProgressReporter {
+    #[cfg(target_os = "linux")]
+    tx: Option<std::sync::mpsc::Sender<Option<f64>>>,
+    last: Option<u8>,
+}
+
+impl ProgressReporter {
+    fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        let tx = {
+            let (tx, rx) = std::sync::mpsc::channel::<Option<f64>>();
+            std::thread::spawn(move || {
+                use std::collections::HashMap;
+                let Ok(connection) = zbus::blocking::Connection::session() else {
+                    return;
+                };
+                let emit = |value: Option<f64>| {
+                    let mut props: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+                    match value {
+                        Some(progress) => {
+                            props.insert("progress", zbus::zvariant::Value::F64(progress));
+                            props.insert("progress-visible", zbus::zvariant::Value::Bool(true));
+                        }
+                        None => {
+                            props.insert("progress", zbus::zvariant::Value::F64(0.0));
+                            props.insert("progress-visible", zbus::zvariant::Value::Bool(false));
+                        }
+                    }
+                    let _ = connection.emit_signal(
+                        None::<&str>,
+                        "/com/canonical/Unity/LauncherEntry",
+                        "com.canonical.Unity.LauncherEntry",
+                        "Update",
+                        &("application://aspi-k.desktop", props),
+                    );
+                };
+                while let Ok(value) = rx.recv() {
+                    emit(value);
+                }
+                emit(None);
+            });
+            Some(tx)
+        };
+        #[cfg(target_os = "linux")]
+        let reporter = Self { tx, last: None };
+        #[cfg(not(target_os = "linux"))]
+        let reporter = Self { last: None };
+        reporter
+    }
+
+    fn report(&mut self, progress: Option<&Progress>) {
+        let fraction = taskbar_progress(progress);
+        let key = fraction.map(|value| (value * 100.0).round().clamp(0.0, 100.0) as u8);
+        // Represent "visible indeterminate/none" distinctly: None => 255, Some => 0..=100.
+        let key = key.or(Some(255));
+        if self.last == key {
+            return;
+        }
+        self.last = key;
+        #[cfg(target_os = "linux")]
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(fraction);
         }
     }
 }
@@ -2747,6 +2828,8 @@ struct TerminalApp {
     transfer_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Background SSH diagnostic result channel.
     ssh_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Taskbar/dock progress reporter.
+    progress_reporter: ProgressReporter,
     /// Background SSH port-forward processes owned by this window.
     tunnels: Vec<TunnelProcess>,
     /// Modal multi-field editor (profile, font, theme) when open.
@@ -3038,6 +3121,7 @@ impl TerminalApp {
             pending_update: None,
             transfer_rx: None,
             ssh_test_rx: None,
+            progress_reporter: ProgressReporter::new(),
             tunnels: Vec::new(),
             form: None,
             key_capture: None,
@@ -3247,6 +3331,11 @@ impl TerminalApp {
                         }
                     }
                     let active = app.active;
+                    let active_progress = app
+                        .tabs
+                        .get(active)
+                        .and_then(|tab| tab.focused().term.progress());
+                    app.progress_reporter.report(active_progress.as_ref());
                     if let Some(tab) = app.tabs.get_mut(active) {
                         let focused = tab.focused;
                         if let Some(pane) = tab.panes.get_mut(&focused) {
@@ -11238,6 +11327,39 @@ mod keymap_tests {
         );
         assert!(latest_release_tag(r#"{"name":"x"}"#).is_err());
         assert!(latest_release_tag("not json").is_err());
+    }
+
+    #[test]
+    fn taskbar_progress_maps_osc94_states() {
+        assert_eq!(taskbar_progress(None), None);
+        assert_eq!(
+            taskbar_progress(Some(&Progress {
+                state: 0,
+                value: Some(50)
+            })),
+            None
+        );
+        assert_eq!(
+            taskbar_progress(Some(&Progress {
+                state: 1,
+                value: Some(40)
+            })),
+            Some(0.4)
+        );
+        assert_eq!(
+            taskbar_progress(Some(&Progress {
+                state: 2,
+                value: Some(150)
+            })),
+            Some(1.0)
+        );
+        assert_eq!(
+            taskbar_progress(Some(&Progress {
+                state: 3,
+                value: None
+            })),
+            Some(0.0)
+        );
     }
 
     #[test]

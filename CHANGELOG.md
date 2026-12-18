@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Taskbar/dock progress**: active pane OSC 9;4 progress is forwarded to Linux
+  docks via Unity `LauncherEntry` `Update` D-Bus signals (dash-to-dock/Plank/etc.);
+  clears when progress ends/app quits. Other platforms are no-ops (no GPUI API).
+
 - **Tab bar options**: `[tabs]` config (`position = top|bottom|hidden`,
   `compact`, `active_color`, `inactive_color`), Appearance settings controls
   (position cycle, compact toggle, colors form), and palette actions/commands.
