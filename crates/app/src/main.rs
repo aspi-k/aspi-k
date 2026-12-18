@@ -79,6 +79,33 @@ const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 /// Set by the single-instance Unix-socket listener when `aspi-k --toggle` runs.
 static TOGGLE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Map an OSC 22 pointer shape name to a GPUI cursor style.
+fn pointer_cursor_for_shape(shape: Option<&str>) -> gpui::CursorStyle {
+    use gpui::CursorStyle;
+    match shape.unwrap_or_default() {
+        "text" | "ibeam" => CursorStyle::IBeam,
+        "pointer" | "hand" | "hand2" => CursorStyle::PointingHand,
+        "crosshair" => CursorStyle::Crosshair,
+        "move" | "grab" => CursorStyle::OpenHand,
+        "grabbing" | "grabbing-hand" => CursorStyle::ClosedHand,
+        "not-allowed" | "no-drop" => CursorStyle::OperationNotAllowed,
+        "alias" | "link" => CursorStyle::DragLink,
+        "copy" => CursorStyle::DragCopy,
+        "ew-resize" | "col-resize" => CursorStyle::ResizeLeftRight,
+        "ns-resize" | "row-resize" => CursorStyle::ResizeUpDown,
+        "w-resize" => CursorStyle::ResizeLeft,
+        "e-resize" => CursorStyle::ResizeRight,
+        "n-resize" => CursorStyle::ResizeUp,
+        "s-resize" => CursorStyle::ResizeDown,
+        "nesw-resize" => CursorStyle::ResizeUpLeftDownRight,
+        "nwse-resize" => CursorStyle::ResizeUpRightDownLeft,
+        "vertical-text" => CursorStyle::IBeamCursorForVerticalLayout,
+        "default" | "auto" | "arrow" => CursorStyle::Arrow,
+        // Unrecognized/absent shape falls back to the terminal's text cursor.
+        _ => CursorStyle::IBeam,
+    }
+}
+
 /// One-shot launch overrides from the CLI (`-d`, `-e`, `--profile`, `--title`).
 #[derive(Debug, Clone, Default)]
 struct LaunchOptions {
@@ -4017,6 +4044,7 @@ impl TerminalApp {
             None
         };
         let copy_mode_active = focused && self.copy_mode.is_some();
+        let pointer_cursor = pointer_cursor_for_shape(pane.term.mouse_pointer());
         let cache = pane.cache.clone();
         let rows_cache = pane.rows.clone();
         let cursor_on = pane.cursor_on;
@@ -4235,6 +4263,7 @@ impl TerminalApp {
                             .collect(),
                     )
                     .transparent_background(self.config.window.opacity < 0.999)
+                    .pointer_cursor(pointer_cursor)
                     .highlights(highlights),
             )
             .when(copy_mode_active, |pane| {
@@ -11845,6 +11874,32 @@ mod keymap_tests {
         assert!(content.contains("Icon=aspi-k"));
         let spaced = desktop_entry_content("/home/a b/aspi-k");
         assert!(spaced.contains("Exec=\"/home/a b/aspi-k\"\n"));
+    }
+
+    #[test]
+    fn osc22_pointer_shapes_map_to_gpui_cursors() {
+        use gpui::CursorStyle;
+        assert_eq!(pointer_cursor_for_shape(None), CursorStyle::IBeam);
+        assert_eq!(
+            pointer_cursor_for_shape(Some("pointer")),
+            CursorStyle::PointingHand
+        );
+        assert_eq!(
+            pointer_cursor_for_shape(Some("crosshair")),
+            CursorStyle::Crosshair
+        );
+        assert_eq!(
+            pointer_cursor_for_shape(Some("not-allowed")),
+            CursorStyle::OperationNotAllowed
+        );
+        assert_eq!(
+            pointer_cursor_for_shape(Some("ew-resize")),
+            CursorStyle::ResizeLeftRight
+        );
+        assert_eq!(
+            pointer_cursor_for_shape(Some("default")),
+            CursorStyle::Arrow
+        );
     }
 
     #[test]

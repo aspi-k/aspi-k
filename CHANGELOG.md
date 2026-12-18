@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **OSC 22 pointer shape**: parses `OSC 22;<shape>` (default clears), maps common
+  CSS/xterm cursor names to GPUI cursor styles (text/pointer/crosshair/grab/
+  resize/not-allowed/etc.), resize edges still take precedence; reset clears.
+
 - **Conformance/font test expansion**: esctest2 CI subset now covers cursor
   moves, erase/insert/delete, scroll regions, origin/autowrap/IRM; added
   wide/flag/ZWJ/combining Unicode robustness test and kitty functional-key

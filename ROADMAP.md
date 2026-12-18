@@ -39,6 +39,7 @@ sequence, not schedule.
 | **Z. Logging & scrollback export** | Per-pane raw session logging toggle + REC tab badge, full scrollback text export prompt/action |
 | **AA. Update-check CLI & platform notes** | `--check-updates` live release validation, README platform/update-channel documentation |
 | **AB. Conformance/font test expansion** | Expanded esctest2 CI subset (cursor/erase/scroll-region/margins/modes), Unicode ZWJ/flag/combining robustness test, kitty functional-key assertions |
+| **AC. OSC 22 pointer shape** | Parsed OSC 22 shape state, GPUI cursor mapping, reset/RIS clearing + tests |
 
 ## Now — reassessed post-v0.1.0 plan
 
@@ -75,7 +76,7 @@ then do a small number of targeted P1 batches.
 - Font controls: symbol maps, per-style font families, minimum contrast,
   automatic light/dark theme switching, full grapheme/ZWJ emoji clustering.
 - Bidi/RTL support (large; demand-driven).
-- OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering,
+- OSC 66 text sizing, mode 2027/grapheme clustering,
   OSC 1337 iTerm2 user vars/badges.
 - Triggers/events on output and smart selection/semantic history.
 - macOS native menu bar/dock badge polish; Windows port if ever requested.
