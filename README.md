@@ -278,8 +278,9 @@ Inline graphics (Sixel/Kitty) are an explicit non-goal.
 ## Configuration
 
 Config lives at `$XDG_CONFIG_HOME/aspi-k/config.toml` (fallback
-`~/.config/aspi-k/config.toml`). Missing fields use defaults; the file is
-reloaded when it changes on disk:
+`~/.config/aspi-k/config.toml`); `ASPI_CONFIG=<path>` or `--config <path>` can
+override it. Missing fields use defaults; the file is reloaded when it changes
+on disk:
 
 ```toml
 scrollback = 10000
@@ -419,7 +420,10 @@ source ~/.config/aspi-k/shell/aspi-k.fish
 ```
 
 They emit OSC 7 cwd reports and OSC 133 prompt/command marks so command capture,
-prompt jumping, and exit badges work in each shell.
+prompt jumping, and exit badges work in each shell. Remote helpers:
+`buff setup-remote [opts] host` installs, `buff status-remote [opts] host`
+reports scripts/hooks, and `buff uninstall-remote [opts] host` removes the scripts
+and rc hook lines (and local setup markers).
 
 ## Development
 

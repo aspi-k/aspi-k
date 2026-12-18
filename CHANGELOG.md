@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Remote shell-integration polish**: `buff status-remote` (inspect remote
+  scripts + rc hooks) and `buff uninstall-remote` (remove scripts/hooks + local
+  setup markers); `ASPI_CONFIG` env override now honoured by config lookup and
+  propagated to spawned shells/helpers.
+- **P0 robustness tests**: oversized OSC payload bounded recovery and 5000-line
+  scrollback cap/snapshot sanity tests.
+
 - **Font OpenType feature overrides**: `[font] features = ["+ss01", "-calt", "smpl=2"]`
   parsed/validated/normalized; font form Features field; GPUI shaping cache key
   includes active feature tags; ligatures toggle still forces `calt=0`.

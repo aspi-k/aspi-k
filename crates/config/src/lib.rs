@@ -540,6 +540,11 @@ pub fn default_path() -> PathBuf {
     {
         return path.clone();
     }
+    if let Some(path) = std::env::var_os("ASPI_CONFIG")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
         && !dir.is_empty()
     {
