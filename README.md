@@ -150,9 +150,12 @@ The current tree implements the following and covers it with the test suite
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
   **Protocol replies**: OSC 4/10/11/12/104/110/111/112 colour queries answer
-  using the active palette/overrides; XTWINOPS `CSI 14/18 t` size queries answer
-  from layout cell metrics; **synchronized output** (DECSET 2026) coalesces
-  repaints while an application is drawing a frame (120 ms safety flush).
+  using the active palette/overrides; XTWINOPS `CSI 14/16/18/20/21 t`
+  size/cell/title queries answer from layout metrics and title state; XTGETTCAP
+  (`DCS + q`) reports terminfo caps (`TN`, `Co`, `RGB`, SGR caps) and DECRQSS
+  (`DCS $ q`) reports SGR/cursor style or failure; **synchronized output**
+  (DECSET 2026) coalesces repaints while an application is drawing a frame
+  (120 ms safety flush).
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
