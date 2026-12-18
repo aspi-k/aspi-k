@@ -50,13 +50,13 @@ const LINE_HEIGHT_RATIO: f32 = 1.32;
 const PROBE_CELLS: usize = 32;
 
 /// The cursor that advertises a resize direction.
-fn cursor_for(edge: Option<ResizeEdge>) -> CursorStyle {
+fn cursor_for(edge: Option<ResizeEdge>, pointer: CursorStyle) -> CursorStyle {
     match edge {
         Some(ResizeEdge::Top | ResizeEdge::Bottom) => CursorStyle::ResizeUpDown,
         Some(ResizeEdge::Left | ResizeEdge::Right) => CursorStyle::ResizeLeftRight,
         Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
         Some(ResizeEdge::TopRight | ResizeEdge::BottomLeft) => CursorStyle::ResizeUpRightDownLeft,
-        None => CursorStyle::IBeam,
+        None => pointer,
     }
 }
 
@@ -517,6 +517,8 @@ pub struct TerminalView {
     show_cursor: bool,
     /// Search hits to highlight, in viewport coordinates.
     highlights: Vec<((usize, usize), (usize, usize))>,
+    /// Base pointer cursor when not over a resize edge (IBeam unless OSC 22 set one).
+    pointer_cursor: CursorStyle,
 }
 
 impl std::fmt::Debug for TerminalView {
@@ -549,6 +551,7 @@ impl TerminalView {
             stats: Arc::new(std::sync::Mutex::new(PaintStats::default())),
             show_cursor: true,
             highlights: Vec::new(),
+            pointer_cursor: CursorStyle::IBeam,
         }
     }
 
@@ -556,6 +559,13 @@ impl TerminalView {
     #[must_use]
     pub fn highlights(mut self, spans: Vec<((usize, usize), (usize, usize))>) -> Self {
         self.highlights = spans;
+        self
+    }
+
+    /// Base cursor style (OSC 22 pointer shape); resize edges override it.
+    #[must_use]
+    pub fn pointer_cursor(mut self, cursor: CursorStyle) -> Self {
+        self.pointer_cursor = cursor;
         self
     }
 
@@ -945,7 +955,10 @@ impl Element for TerminalView {
         // dispatch), so it is driven from the pointer's current position each frame.
         let pointer = window.mouse_position();
         let window_size = window.window_bounds().get_bounds().size;
-        let cursor = cursor_for(edge_at(pointer, window_size, RESIZE_MARGIN));
+        let cursor = cursor_for(
+            edge_at(pointer, window_size, RESIZE_MARGIN),
+            self.pointer_cursor,
+        );
         window.set_cursor_style(cursor, prepaint);
 
         // Search hits: a muted yellow band, under the selection and the glyphs.

@@ -260,7 +260,8 @@ The current tree implements the following and covers it with the test suite
   with `Alt+Shift+Up/Down` or palette prompt actions, select/copy last command
   output, non-zero exit badge on the tab), **OSC 9;4** progress
   badge plus Linux taskbar/dock progress via Unity `LauncherEntry` D-Bus signals
-  (best effort on docks that support it).
+  (best effort on docks that support it); **OSC 22** mouse pointer shape maps to
+  GPUI cursors.
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
   per-pane cwd), **named layouts** saved and loaded from the palette, a selectable
   default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each

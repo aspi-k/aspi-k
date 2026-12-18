@@ -461,6 +461,7 @@ pub struct Terminal {
     urxvt_mouse: bool,
     sgr_pixels: bool,
     synchronized_output: bool,
+    pointer_shape: Option<String>,
     palette: Palette,
     notifications: Vec<Notification>,
     notification_parts: std::collections::BTreeMap<i64, NotificationBuilder>,
@@ -576,6 +577,7 @@ impl Terminal {
             urxvt_mouse: false,
             sgr_pixels: false,
             synchronized_output: false,
+            pointer_shape: None,
             palette: Palette::one_dark(),
             notifications: Vec::new(),
             notification_parts: std::collections::BTreeMap::new(),
@@ -700,6 +702,7 @@ impl Terminal {
                         self.urxvt_mouse = false;
                         self.sgr_pixels = false;
                         self.synchronized_output = false;
+                        self.pointer_shape = None;
                     }
                     if b != 0x1b {
                         self.dec_state = DecState::Ground;
@@ -890,6 +893,17 @@ impl Terminal {
                     value: value.map(|v| v.min(100)),
                 }),
             };
+        } else if let Some(rest) = payload.strip_prefix("22;") {
+            let shape = rest.trim().to_ascii_lowercase();
+            if shape.is_empty() || shape == "default" {
+                self.pointer_shape = None;
+            } else if shape.len() <= 32
+                && shape
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                self.pointer_shape = Some(shape);
+            }
         } else if let Some(rest) = payload.strip_prefix("99;") {
             let (meta, data) = rest.split_once(';').unwrap_or((rest, ""));
             let mut id = 0_i64;
@@ -1262,6 +1276,7 @@ impl Terminal {
         self.urxvt_mouse = false;
         self.sgr_pixels = false;
         self.synchronized_output = false;
+        self.pointer_shape = None;
         self.notifications.clear();
         self.notification_parts.clear();
         self.open_link = None;
@@ -1799,6 +1814,12 @@ impl Terminal {
     /// application has not overridden a slot itself.
     pub fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
+    }
+
+    /// OSC 22 mouse pointer shape requested by the application (if any).
+    #[must_use]
+    pub fn mouse_pointer(&self) -> Option<&str> {
+        self.pointer_shape.as_deref()
     }
 
     /// True while the application enabled synchronized output (DECSET 2026).
@@ -3660,5 +3681,28 @@ mod unicode_edge_tests {
             "{:?}",
             t.lines()
         );
+    }
+}
+
+#[cfg(test)]
+mod osc22_tests {
+    use super::*;
+
+    #[test]
+    fn osc22_pointer_shape_sets_clears_and_resets() {
+        let mut t = Terminal::new(10, 2, 0);
+        assert_eq!(t.mouse_pointer(), None);
+        t.feed(b"\x1b]22;pointer\x07");
+        assert_eq!(t.mouse_pointer(), Some("pointer"));
+        t.feed(b"\x1b]22;Crosshair\x1b\\");
+        assert_eq!(t.mouse_pointer(), Some("crosshair"));
+        t.feed(b"\x1b]22;default\x07");
+        assert_eq!(t.mouse_pointer(), None);
+        t.feed(b"\x1b]22;not-allowed\x07");
+        assert_eq!(t.mouse_pointer(), Some("not-allowed"));
+        t.feed(b"\x1bc");
+        assert_eq!(t.mouse_pointer(), None);
+        t.feed(b"\x1b]22;bad shape!\x07");
+        assert_eq!(t.mouse_pointer(), None);
     }
 }
