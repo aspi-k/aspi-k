@@ -11095,6 +11095,7 @@ fn print_help() {
          \x20 --close-tab [N]      Close tab N (1-based, default active) in the running instance\n\
          \x20 --close-window       Close the running window\n\
          \x20 --install-desktop    Install per-user Linux .desktop entry + hicolor icons and exit\n\
+         \x20 --check-updates      Check GitHub Releases for a newer version and exit\n\
          \x20 buff <command>       Helper CLI (ssh remote setup, transfer); see `aspi-k buff --help`\n\
          \n\
          Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
@@ -11124,6 +11125,7 @@ fn main() {
     let mut ipc_command: Option<String> = None;
     let mut print_ipc_response = false;
     let mut install_desktop = false;
+    let mut check_updates_cli = false;
     let mut launch = LaunchOptions::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -11166,6 +11168,7 @@ fn main() {
                 return;
             }
             "--install-desktop" => install_desktop = true,
+            "--check-updates" => check_updates_cli = true,
             "--toggle" => ipc_command = Some("toggle".to_string()),
             "--new-window" => ipc_command = Some("new-window".to_string()),
             "--new-tab" => {
@@ -11244,6 +11247,31 @@ fn main() {
     }
     if launch.is_active() {
         let _ = LAUNCH_OPTIONS.set(launch);
+    }
+    if check_updates_cli {
+        let Some(asset_name) = update_asset_name() else {
+            eprintln!("aspi-k: auto-update is not supported on this platform");
+            std::process::exit(1);
+        };
+        let url = "https://api.github.com/repos/aspi-k/aspi-k/releases/latest";
+        let result = run_capture("curl", &["-fsSL", "--max-time", "15", url])
+            .and_then(|body| parse_release_for_asset(&String::from_utf8_lossy(&body), &asset_name));
+        match result {
+            Ok(info) => {
+                let latest = info.tag.trim_start_matches(['v', 'V']);
+                let current = env!("CARGO_PKG_VERSION");
+                if latest == current {
+                    println!("aspi-k {current} is up to date");
+                } else {
+                    println!("update available: {} (current v{current})", info.tag);
+                }
+            }
+            Err(err) => {
+                eprintln!("aspi-k: update check failed: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
     }
     if install_desktop {
         match install_desktop_integration() {

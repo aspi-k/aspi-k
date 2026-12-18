@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Update-check CLI + platform notes**: `aspi-k --check-updates` validates the
+  live release/asset path non-interactively; README documents Linux/Wayland,
+  macOS, Windows and update-channel behavior.
+
 - **Session logging**: palette Start/Stop session logging writes raw pane output
   to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log`; tab strip shows `REC`.
 - **Scrollback export**: `Terminal::scrollback_text()` + palette Export scrollback
