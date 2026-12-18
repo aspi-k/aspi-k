@@ -42,35 +42,43 @@ Ordered by day-to-day developer value.
 
 ### P1. Developer text workflow
 - OSC 133 command-block UX: clearer select/copy output, prompt navigation, command output actions.
-- Keyboard copy mode/selection improvements; search/copy ergonomics.
-- Local shell-integration injection/install UX (remote setup already exists via `buff ssh`).
-- Shell integration scripts kept in sync; audit common bash/zsh/fish setups.
+- Keyboard copy/vi-style selection mode; search/copy ergonomics.
+- Clipboard/selection polish: middle-click paste + PRIMARY selection on Linux, copy-on-select option, multi-line paste confirmation.
+- Close confirmation for tabs/windows with running jobs; tab bar position/style/colour options.
+- Local shell-integration auto-injection/install UX (remote setup already exists via `buff ssh`); audit bash/zsh/fish edge cases.
+- Audible/system bell option, window urgency/dock bounce, taskbar/dock progress integration for OSC 9;4.
 
 ### P1. Small automation surface
+- CLI launch flags for scripts/editors: `-e/--command`, `--working-directory`, `--title`, `--profile`.
 - Extend Unix-socket IPC only where useful: list/focus/close tab/window, profile-aware commands.
 - Keep no embedded Python/JS runtime; document `buff` + CLI IPC as the scripting story.
 
 ### P1. Release & platform hardening
 - macOS signing/notarisation once credentials exist (external blocker).
 - Package/installer polish, update-channel validation, shell-installer desktop/icon integration.
-- Wayland/X11 hotkey/tray behavior documentation; macOS menu/tray evaluation.
+- macOS Secure Keyboard Entry and native menu/tray evaluation.
+- Wayland/X11 hotkey/tray behavior documentation; Wayland global-hotkey portal evaluation.
 
 ### P1. Targeted protocol & conformance work
-- Reply to dynamic colour queries (OSC 4/10/11/12/104/110/111/112) using palette + overrides where applicable.
-- Synchronized output mode 2026 (flicker-free TUI updates).
-- XTWINOPS size/geometry query replies (`CSI 14/16/18t`), plus audit DECRQSS/XTGETTCAP/DA replies.
-- More `esctest2`/`vttest` coverage and font/emoji/grapheme fixes driven by real applications.
+- **Dynamic colour query replies** (OSC 4/10/11/12 and resets 104/110/111/112) using the active palette + OSC overrides; currently `ColorRequest` events are ignored.
+- **Synchronized output mode 2026** (DECSET 2026) for flicker-free TUI updates.
+- **XTWINOPS size/geometry query replies** (`CSI 14/16/18t`); currently `TextAreaSizeRequest` events are ignored.
+- Audit and complete capability/query replies: DECRQSS, XTGETTCAP, DA1/DA2, DECRQM, title/window queries.
+- More `esctest2`/`vttest` coverage and font/emoji/grapheme fixes driven by real applications; remaining kitty keyboard edge cases (dead keys, compose, keypad).
 
 ## Later (P2 candidates)
 
 - Native `russh`/SFTP stack (file browser, transfers, key vault) if system-ssh ergonomics become the bottleneck.
 - Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
-- Font controls (font features, symbol maps, per-style families), minimum contrast, automatic light/dark theme switching.
+- Font controls (font features, symbol maps, per-style font families), minimum contrast, automatic light/dark theme switching.
 - Bidi/RTL support (large; evaluate demand first).
-- OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering, remaining kitty keyboard edge cases.
-- Copy mode/vi-style keyboard selection, middle-click/PRIMARY selection paste, multi-line paste confirmation, close confirmation for running jobs.
-- Session logging/scrollback export, triggers/smart selection.
-- macOS native menu bar, Secure Keyboard Entry, dock progress/badge; Windows port if ever requested (currently skipped).
+- OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering, OSC 1337 iTerm2 user vars/badges.
+- Triggers/events on output and smart selection/semantic history (open file:line in editor); keep separate from any plugin runtime.
+- Session logging and scrollback/export-to-file UI.
+- macOS native menu bar, dock progress/badge; Windows port if ever requested (currently skipped).
+- Telnet/raw TCP profiles and ZMODEM (Tabby/Hyper niche; low priority).
+- Native multiplexer/remote domains (WezTerm-style) — prefer tmux/zellij unless there is strong demand.
+- Background images/cursor trails and other purely cosmetic renderer extras (only on demand).
 
 ## Explicit non-goals / probably never
 
@@ -79,4 +87,4 @@ Ordered by day-to-day developer value.
 - Cloud sync, accounts, AI assistant / cloud-first workflows.
 - An Electron/Tauri/browser shell.
 - Full Windows parity (currently skipped; no release targets/tests).
-- Screen-reader navigation of terminal output beyond AccessKit value text.
+- Screen-reader browse/navigation of terminal output beyond AccessKit value text (revisit only with concrete demand).
