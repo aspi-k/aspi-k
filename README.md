@@ -149,6 +149,10 @@ The current tree implements the following and covers it with the test suite
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
+  **Protocol replies**: OSC 4/10/11/12/104/110/111/112 colour queries answer
+  using the active palette/overrides; XTWINOPS `CSI 14/18 t` size queries answer
+  from layout cell metrics; **synchronized output** (DECSET 2026) coalesces
+  repaints while an application is drawing a frame (120 ms safety flush).
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
@@ -407,8 +411,9 @@ CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses a
 alternate `config.toml`; session, layouts and per-window files live beside it),
 `aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
 useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
-`--send-text <TEXT>` (instance IPC), plus `aspi-k buff --help` / `buff ...` for
-the SSH setup and recursive transfer helper.
+`--send-text <TEXT>` (instance IPC), **launch flags** `-e/--command <CMD> [ARGS...]`,
+`-d/--working-directory <DIR>`, `--profile <NAME>`, `--title <TITLE>`, plus
+`aspi-k buff --help` / `buff ...` for the SSH setup and recursive transfer helper.
 Version and source link are also shown in the settings panel (General → About).
 
 ```bash
