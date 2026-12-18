@@ -41,55 +41,56 @@ sequence, not schedule.
 | **AB. Conformance/font test expansion** | Expanded esctest2 CI subset (cursor/erase/scroll-region/margins/modes), Unicode ZWJ/flag/combining robustness test, kitty functional-key assertions |
 | **AC. OSC 22 pointer shape** | Parsed OSC 22 shape state, GPUI cursor mapping, reset/RIS clearing + tests |
 
-## Now — reassessed post-v0.1.0 plan
+## Now — reassessed plan after rows O–AC
 
-Rows O–X above shipped the post-release protocol, SSH, shell, clipboard, tab,
-copy-mode, font and packaging batches. The plan is now consolidated: **stop
-adding broad feature batches until the quality baseline is measured and green**,
-then do a small number of targeted P1 batches.
+Rows O–AC shipped the post-release protocol, SSH, shell, clipboard, tabs,
+copy-mode, font, desktop install, logging/export, update-check, conformance and
+OSC 22 batches. Remaining work is consolidation: finish the measured quality
+baseline, then only two targeted P1 tracks.
 
-### P0. Quality baseline (current priority)
+### P0. Quality baseline (active priority)
 - **Performance**: measure and reduce idle CPU/redraw cost, large-output
   throughput, input latency, startup memory and large-scrollback cost; keep
-  `ASPI_STATS`/perf smoke numbers honest.
-- **Robustness matrix**: stress large output/paste/scrollback/selection/hints/
-  copy mode; resize/compositor edge cases on Wayland/X11 and multi-monitor;
+  `ASPI_STATS`/perf-smoke numbers recorded and honest.
+- **Robustness/smoke matrix**: stress large output/paste/scrollback/selection/
+  hints/copy mode; resize/compositor edge cases on Wayland/X11 and multi-monitor;
   session/layout restore across multi-window; exercise real apps (`vim`, `tmux`,
-  `htop`, `less`, `fzf`, Neovim).
+  `htop`, `less`, `fzf`, Neovim); fresh smoke of packages, `--install-desktop`
+  and `--check-updates`.
 - **Regression coverage**: add a test for every fixed bug; keep
   `fmt`/`clippy`/tests/conformance green.
-- **Install/update smoke**: fresh smoke of `.deb`/`.AppImage`/`.dmg`/tarball/
-  shell installer, `--install-desktop`, and auto-update check/install path.
 
-### P1. Next targeted batches (after P0 baseline)
-1. **Release/platform hardening**: package polish, macOS Secure Keyboard
-   Entry/native menu/tray evaluation, Wayland global-hotkey portal evaluation.
-   macOS signing/notarisation remains blocked on external credentials.
-2. **Conformance/font polish**: more `esctest2`/`vttest` coverage, emoji/grapheme/
-   font edge cases, remaining kitty keyboard edge cases (dead keys, compose,
+### P1. Remaining targeted tracks (after P0 baseline)
+1. **Release/platform hardening**: package polish (e.g. AppStream metadata),
+   macOS Secure Keyboard Entry/native menu/tray evaluation, Wayland
+   global-hotkey portal evaluation. macOS signing/notarisation remains blocked on
+   external credentials.
+2. **Conformance/font polish**: more `esctest2`/`vttest` coverage, font/emoji/
+   grapheme edge cases, remaining kitty keyboard edge cases (dead keys, compose,
    keypad); shell-integration edge-case audit stays ongoing.
 
 ### Deferred — P2 (do not start until P0/P1 are clear)
 - Native `russh`/SFTP browser/key vault (system `ssh` + `buff` cover the core
-  workflow today; revisit only if that becomes the bottleneck).
+  workflow; revisit only if that becomes the bottleneck).
 - Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
 - Font controls: symbol maps, per-style font families, minimum contrast,
   automatic light/dark theme switching, full grapheme/ZWJ emoji clustering.
 - Bidi/RTL support (large; demand-driven).
-- OSC 66 text sizing, mode 2027/grapheme clustering,
-  OSC 1337 iTerm2 user vars/badges.
+- OSC 66 text sizing, mode 2027/grapheme clustering, OSC 1337 iTerm2 user vars/badges.
 - Triggers/events on output and smart selection/semantic history.
 - macOS native menu bar/dock badge polish; Windows port if ever requested.
 - Telnet/raw TCP profiles, ZMODEM, native multiplexer/remote domains, and
   cosmetic renderer extras (background images/cursor trails).
 
 ### Reassessment decisions
-- **Quality before more features**: ten post-release feature rows are in; the
-  next measurable win is reliability/performance, not another protocol.
-- **Promote** session logging/scrollback export to P1; **defer** native SFTP/key
-  vault and niche protocol extensions further.
-- **External blockers**: macOS signing/notarisation needs Apple credentials;
-  Windows remains skipped.
+- Rows **Y–AC** closed remote shell polish, session logging/export, update-check
+  CLI/platform notes, conformance expansion and OSC 22 pointer shapes; the P1
+  list is now only release/platform hardening + conformance/font polish.
+- **Keep P0 quality baseline first**: no new P2 features until measured perf,
+  robustness matrix and install/update smoke are completed.
+- **Defer** native SFTP/key vault and niche protocol extensions further; system
+  SSH + `buff` remain the supported remote workflow.
+- **External blockers**: Apple signing/notarisation credentials; Windows skipped.
 - Keep no plugin/JS/Python runtime; CLI IPC + `buff` stay the scripting story.
 
 ## Explicit non-goals / probably never
