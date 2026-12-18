@@ -36,48 +36,62 @@ sequence, not schedule.
 | **W. Desktop integration** | `--install-desktop` / palette action writing per-user `.desktop` entry + hicolor icons 16–1024px and cache refresh |
 | **X. Font features** | `[font] features` OpenType overrides (`+ss01`, `-calt`, `tag=N`), font form validation/editing, shaping cache invalidation |
 
-## Now — post-v0.1.0 priorities
+## Now — reassessed post-v0.1.0 plan
 
-Ordered by day-to-day developer value.
+Rows O–X above shipped the post-release protocol, SSH, shell, clipboard, tab,
+copy-mode, font and packaging batches. The plan is now consolidated: **stop
+adding broad feature batches until the quality baseline is measured and green**,
+then do a small number of targeted P1 batches.
 
-### P0. Stability, performance & polish
-- Idle CPU/redraw tuning, large-output throughput, input latency and memory bounds.
-- Resize/compositor edge cases, multi-monitor geometry, session/restore reliability.
-- Regression coverage from real bugs; keep `fmt`/`clippy`/tests/conformance green.
+### P0. Quality baseline (current priority)
+- **Performance**: measure and reduce idle CPU/redraw cost, large-output
+  throughput, input latency, startup memory and large-scrollback cost; keep
+  `ASPI_STATS`/perf smoke numbers honest.
+- **Robustness matrix**: stress large output/paste/scrollback/selection/hints/
+  copy mode; resize/compositor edge cases on Wayland/X11 and multi-monitor;
+  session/layout restore across multi-window; exercise real apps (`vim`, `tmux`,
+  `htop`, `less`, `fzf`, Neovim).
+- **Regression coverage**: add a test for every fixed bug; keep
+  `fmt`/`clippy`/tests/conformance green.
+- **Install/update smoke**: fresh smoke of `.deb`/`.AppImage`/`.dmg`/tarball/
+  shell installer, `--install-desktop`, and auto-update check/install path.
 
-### P1. SSH / remote workflow depth
-- Later optional native SFTP browser/key vault.
-- Remote shell integration polish and profile/session restore behavior.
+### P1. Next targeted batches (after P0 baseline)
+1. **Remote shell-integration polish**: verify/inspect/uninstall helpers for
+   `buff` remote setup, local bash/zsh/fish wrappers against real dotfiles,
+   SSH/profile/session restore behavior.
+2. **Session logging + scrollback export UI** (promoted from P2): export
+   scrollback/screen to file, optional per-tab logging with clear controls.
+3. **Release/platform hardening**: update-channel validation, package polish,
+   Wayland/X11 behaviour docs, macOS Secure Keyboard Entry/native menu/tray
+   evaluation. macOS signing/notarisation remains blocked on external
+   credentials.
+4. **Conformance/font polish**: more `esctest2`/`vttest` coverage, emoji/grapheme/
+   font edge cases, remaining kitty keyboard edge cases (dead keys, compose,
+   keypad); shell-integration edge-case audit stays ongoing.
 
-### P1. Developer text workflow
-- Audit bash/zsh/fish shell-integration edge cases as users report them.
-
-### P1. Small automation surface
-- Keep no embedded Python/JS runtime; document `buff` + CLI IPC as the scripting story.
-- Extend IPC only when a concrete workflow needs another command.
-
-### P1. Release & platform hardening
-- macOS signing/notarisation once credentials exist (external blocker).
-- Package/installer polish and update-channel validation.
-- macOS Secure Keyboard Entry and native menu/tray evaluation.
-- Wayland/X11 hotkey/tray behavior documentation; Wayland global-hotkey portal evaluation.
-
-### P1. Targeted protocol & conformance work
-- More `esctest2`/`vttest` coverage and font/emoji/grapheme fixes driven by real applications; remaining kitty keyboard edge cases (dead keys, compose, keypad).
-
-## Later (P2 candidates)
-
-- Native `russh`/SFTP stack (file browser, transfers, key vault) if system-ssh ergonomics become the bottleneck.
+### Deferred — P2 (do not start until P0/P1 are clear)
+- Native `russh`/SFTP browser/key vault (system `ssh` + `buff` cover the core
+  workflow today; revisit only if that becomes the bottleneck).
 - Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
-- Font controls (symbol maps, per-style font families), minimum contrast, automatic light/dark theme switching.
-- Bidi/RTL support (large; evaluate demand first).
-- OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering, OSC 1337 iTerm2 user vars/badges.
-- Triggers/events on output and smart selection/semantic history (open file:line in editor); keep separate from any plugin runtime.
-- Session logging and scrollback/export-to-file UI.
-- macOS native menu bar, dock progress/badge; Windows port if ever requested (currently skipped).
-- Telnet/raw TCP profiles and ZMODEM (Tabby/Hyper niche; low priority).
-- Native multiplexer/remote domains (WezTerm-style) — prefer tmux/zellij unless there is strong demand.
-- Background images/cursor trails and other purely cosmetic renderer extras (only on demand).
+- Font controls: symbol maps, per-style font families, minimum contrast,
+  automatic light/dark theme switching.
+- Bidi/RTL support (large; demand-driven).
+- OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering,
+  OSC 1337 iTerm2 user vars/badges.
+- Triggers/events on output and smart selection/semantic history.
+- macOS native menu bar/dock badge polish; Windows port if ever requested.
+- Telnet/raw TCP profiles, ZMODEM, native multiplexer/remote domains, and
+  cosmetic renderer extras (background images/cursor trails).
+
+### Reassessment decisions
+- **Quality before more features**: ten post-release feature rows are in; the
+  next measurable win is reliability/performance, not another protocol.
+- **Promote** session logging/scrollback export to P1; **defer** native SFTP/key
+  vault and niche protocol extensions further.
+- **External blockers**: macOS signing/notarisation needs Apple credentials;
+  Windows remains skipped.
+- Keep no plugin/JS/Python runtime; CLI IPC + `buff` stay the scripting story.
 
 ## Explicit non-goals / probably never
 
