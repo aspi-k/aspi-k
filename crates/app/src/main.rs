@@ -3385,11 +3385,11 @@ impl TerminalApp {
                     if this.active().term.mouse_reporting() != MouseReporting::Off {
                         return;
                     }
-                    if let Some(text) = cx
-                        .read_from_primary()
-                        .or_else(|| cx.read_from_clipboard())
-                        .and_then(|item| item.text())
-                    {
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    let item = cx.read_from_primary().or_else(|| cx.read_from_clipboard());
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                    let item = cx.read_from_clipboard();
+                    if let Some(text) = item.and_then(|item| item.text()) {
                         this.request_paste(text, cx);
                     }
                     cx.stop_propagation();
@@ -3485,6 +3485,7 @@ impl TerminalApp {
                         tab.term.selection_text()
                     };
                     if let Some(text) = selection {
+                        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                         cx.write_to_primary(gpui::ClipboardItem::new_string(text.clone()));
                         if copy_on_select {
                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
