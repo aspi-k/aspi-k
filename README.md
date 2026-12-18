@@ -189,9 +189,13 @@ The current tree implements the following and covers it with the test suite
   env/args/ANSI/hex, missing or unparsable theme import, empty font family),
   open config file/folder, export/import configuration to/from a path, reset
   configuration to defaults (confirmed), layout overwrite confirmation, config
-  error display; writes through to `config.toml`.
+  error display, copy-on-select toggle; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
+- **Clipboard & selection** — mouse selection updates the PRIMARY selection on
+  Linux and can optionally copy to the regular clipboard (`copy_on_select`);
+  middle-click pastes PRIMARY (falling back to clipboard). Multi-line pastes show
+  a confirmation dialog before sending.
 - **Link/path hints** — `Ctrl+Shift+H` or palette **Open link/path hints** overlays
   letter labels on visible OSC 8 links, URLs (`http(s)://`, `file://`, `www.`)
   and existing local paths; type the label to open it, Backspace edits, Esc
@@ -262,6 +266,7 @@ reloaded when it changes on disk:
 scrollback = 10000
 shell = "/bin/zsh"                  # default shell when no profile overrides it
 clipboard_read = false              # allow programs to read the clipboard via OSC 52
+copy_on_select = false              # also copy mouse selections to the regular clipboard
 default_profile = "dev"
 default_layout = "work"             # open this named layout at launch
                                     # (omit to restore the last session)
@@ -364,9 +369,15 @@ icns when `sips`/`iconutil` are available, plus a `buff` symlink) inside the DMG
 
 ## Shell integration
 
+Local **bash, zsh and fish** shells are auto-injected by default: aspi-k writes
+the scripts plus launch wrappers under `$XDG_CONFIG_HOME/aspi-k/shell/` (bash
+via `--rcfile`, zsh via a `ZDOTDIR` wrapper that sources your real dotfiles,
+fish via `-C source …`). Custom `-c`/`--rcfile`/login bash invocations are left
+alone. Remote hosts get the same scripts through `buff ssh`/`buff setup-remote`.
+
 Run palette **Install shell integration scripts** or Settings → General →
-**Install shell integration** to write scripts under
-`$XDG_CONFIG_HOME/aspi-k/shell/` (embedded copies also live in `shell/`):
+**Install shell integration** to write the scripts manually (embedded copies
+also live in `shell/`), or source them yourself:
 
 ```bash
 # ~/.bashrc

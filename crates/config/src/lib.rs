@@ -46,6 +46,9 @@ pub struct Config {
     /// Allow programs to read the system clipboard via OSC 52 (`52;c;?`).
     /// Writes (OSC 52 store) are always allowed; reads are opt-in.
     pub clipboard_read: bool,
+    /// Copy mouse selections to the system clipboard automatically (in addition
+    /// to the X11/Wayland PRIMARY selection).
+    pub copy_on_select: bool,
 }
 
 impl Default for Config {
@@ -62,6 +65,7 @@ impl Default for Config {
             keys: BTreeMap::new(),
             default_layout: None,
             clipboard_read: false,
+            copy_on_select: false,
         }
     }
 }

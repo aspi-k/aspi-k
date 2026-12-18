@@ -26,6 +26,7 @@ sequence, not schedule.
 | **M. v0.1.0 release** | GitHub Release `v0.1.0` published with Linux/macOS tarballs + checksums, shell installer, `.deb`, `.AppImage`, `.dmg`; packaging workflow dispatchable |
 | **N. Post-0.1.0 hardening** | Auto-update (download + SHA-256 verify + atomic replace), global hotkey + Linux StatusNotifierItem tray, `--toggle`/`--new-tab`/`--new-window`/`--send-text` IPC, `buff` helper (`buff ssh` remote shell-integration setup + rc hooks, `buff setup-remote`, `buff transfer` recursive `scp -r`), link/path hints mode (`Ctrl+Shift+H`), mouse protocols 1005/1015/1016, extra kitty functional keys, desktop notifications (OSC 99/777/9), icon coverage across window/tray/deb/AppImage/DMG/desktop, toml 1.2 bump |
 | **O. Protocol queries & launch flags** | OSC 4/10/11/12 (+104/110/111/112) colour-query replies from active palette/overrides, XTWINOPS `CSI 14/18 t` size replies, synchronized output DECSET 2026 with 120 ms flush, CLI launch flags `-e/--command`, `-d/--working-directory`, `--profile`, `--title` |
+| **P. Shell & clipboard workflow** | Local bash/zsh/fish shell-integration auto-injection with wrappers under `<config-dir>/shell`, PRIMARY selection updates on mouse selection, middle-click PRIMARY paste, `copy_on_select` option/settings toggle, multi-line paste confirmation |
 
 ## Now — post-v0.1.0 priorities
 
@@ -44,9 +45,8 @@ Ordered by day-to-day developer value.
 ### P1. Developer text workflow
 - OSC 133 command-block UX: clearer select/copy output, prompt navigation, command output actions.
 - Keyboard copy/vi-style selection mode; search/copy ergonomics.
-- Clipboard/selection polish: middle-click paste + PRIMARY selection on Linux, copy-on-select option, multi-line paste confirmation.
 - Close confirmation for tabs/windows with running jobs; tab bar position/style/colour options.
-- Local shell-integration auto-injection/install UX (remote setup already exists via `buff ssh`); audit bash/zsh/fish edge cases.
+- Audit bash/zsh/fish shell-integration edge cases as users report them.
 - Audible/system bell option, window urgency/dock bounce, taskbar/dock progress integration for OSC 9;4.
 
 ### P1. Small automation surface
