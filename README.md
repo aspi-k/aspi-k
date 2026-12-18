@@ -126,9 +126,9 @@ than the installed binary + assets).
   That is the niche **aspi-k** targets.
 
 No terminal wins everywhere; aspi-k deliberately does **not** implement a
-plugin/JS runtime, cloud sync, AI assistant, or sixel/kitty graphics yet, and the
-macOS builds are not notarised yet. See [Roadmap](#roadmap) for the current
-priorities.
+plugin/JS runtime, cloud sync, AI assistant, or sixel/kitty inline graphics
+(explicitly excluded as a non-goal), and the macOS builds are not notarised yet.
+See [Roadmap](#roadmap) for the current priorities.
 
 ## What works today
 
@@ -243,10 +243,10 @@ The current tree implements the following and covers it with the test suite
 known_hosts work) and can run an optional `remote_command` (e.g. `tmux attach`);
 port forwarding uses background `ssh -N` and remote file copy streams over `ssh`.
 Serial profiles open `/dev/tty*`/COM-style devices directly. **Not yet:** a native
-`russh`/SFTP protocol stack with an embedded file browser and key vault,
-sixel/kitty inline graphics, full `esctest` suite coverage (a curated `esctest2`
-subset plus the `vttest` smoke runner are in CI), signed/notarised macOS builds,
-and Windows support/testing.
+`russh`/SFTP protocol stack with an embedded file browser and key vault, full
+`esctest` suite coverage (a curated `esctest2` subset plus the `vttest` smoke
+runner are in CI), signed/notarised macOS builds, and Windows support/testing.
+Inline graphics (Sixel/Kitty) are an explicit non-goal.
 
 ## Configuration
 
@@ -437,7 +437,9 @@ cargo build --release -p aspi-k
 | **M3** — profiles, themes, config, IME, OSC 133 | ✅ |
 | **M4** — splits, palette, settings, session restore | ✅ |
 | **M4b** — packaging + **v0.1.0** | ✅ released (tarballs, deb, AppImage, dmg) |
-| **M5** — SSH, SFTP, serial, quake mode | 🚧 system-ssh profiles/tunnels + file copy, serial via `serial2`, toggle/hotkey/tray; native `russh`/SFTP stack still pending |
+| **M5** — SSH, serial, hotkey/tray | ✅ system-ssh profiles/tunnels + `buff` remote setup/transfers, serial via `serial2`, toggle/hotkey/tray |
+| **Post-v0.1.0 focus** | 🚧 stability/perf/polish, SSH remote workflow depth, developer text workflow, small automation IPC, release hardening, targeted protocol conformance |
+| **Explicit non-goals** | ❌ Sixel/Kitty inline graphics/animations, plugin/JS/Python runtime, cloud sync, AI, Windows parity |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 and [`ROADMAP.md`](ROADMAP.md).
