@@ -10,10 +10,18 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --release -p aspi-k-vt --example bench
+cargo build --release -p aspi-k
+packaging/smoke.sh target/release/aspi-k
+packaging/smoke-apps.sh
+# requires X11/Wayland display:
+packaging/smoke-gui.sh target/release/aspi-k
 ```
 
 CI additionally runs `vttest` and an `esctest2` subset headlessly through
-`aspi-k-vt`'s conformance example.
+`aspi-k-vt`'s conformance example. `packaging/smoke-gui.sh` launches the real
+app with isolated config/session dirs and exercises IPC (`--list-tabs`,
+`--new-tab`, `--focus-tab`, `--send-text`, `--close-tab`, `--toggle`,
+`--close-window`), invalid-tab errors, and session save/restore across restarts.
 
 Automated robustness coverage includes:
 
@@ -26,9 +34,11 @@ Automated robustness coverage includes:
 - unicode ZWJ/flag/combining edge cases, kitty key encoding, OSC 22 pointer
   shape, synchronized output, protocol queries
 
-## Real-application smoke matrix (manual)
+## Real-application smoke matrix
 
-Run the app on a real display and verify in each program:
+Run `packaging/smoke-apps.sh` for the headless PTY subset (installed `htop`,
+`less`, `vim`, `nvim`, `tmux`, `fzf`; missing tools are skipped). Then run the
+app on a real display and verify interactively in each program:
 
 - `vim` / `nvim`: colors, cursor shapes, alt-screen, resize, mouse, copy/paste
 - `tmux`: panes, status line, resize, scrollback, truecolor

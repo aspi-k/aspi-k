@@ -21,6 +21,11 @@ via `git-cliff` and hand-curated before release.
   (`spawn_reader_with_wake`), idle housekeeping timer relaxed from 40 ms to
   100 ms; local steady-state idle measured ~1.3% → ~0.7% CPU and 28 → 13
   context switches/s with immediate output wake.
+- **Smoke coverage**: added `packaging/smoke-gui.sh` (real app over IPC with
+  isolated config/session: tab lifecycle, send-text, toggle, session
+  save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
+  htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
+  name instead of reverting the tab title to the default shell.
 
 - **OSC 22 pointer shape**: parses `OSC 22;<shape>` (default clears), maps common
   CSS/xterm cursor names to GPUI cursor styles (text/pointer/crosshair/grab/
