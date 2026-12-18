@@ -52,15 +52,26 @@ Run the app on a real display and verify in each program:
 
 ## Install/update smoke
 
+Automated subset:
+
 ```bash
-# Debian package contents/structure (dummy check uses a built binary)
+cargo build --release -p aspi-k
+packaging/smoke.sh target/release/aspi-k
+ASPI_SMOKE_NETWORK=1 packaging/smoke.sh target/release/aspi-k
+```
+
+`packaging/smoke.sh` verifies `--version`, isolated per-user `--install-desktop`
+(desktop file + hicolor icons), the `.deb` layout (binary, `buff` symlink,
+desktop file, icons, shell scripts), and optionally the live
+`--check-updates` call.
+
+Manual package/release checks:
+
+```bash
+# Debian package inspection
 packaging/build-deb.sh target/release/aspi-k 0.1.0 /tmp/aspi-k-pkg
 dpkg-deb -I /tmp/aspi-k-pkg/aspi-k_0.1.0_amd64.deb
 dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.1.0_amd64.deb
-
-# Desktop entry installer into a throwaway data dir
-HOME=$(mktemp -d) XDG_DATA_HOME=$(mktemp -d) \
-  target/release/aspi-k --install-desktop
 
 # Live update check against GitHub Releases
 target/release/aspi-k --check-updates

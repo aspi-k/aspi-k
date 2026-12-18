@@ -1484,8 +1484,9 @@ fn send_desktop_notification(title: &str, body: &str) {
 }
 
 const DESKTOP_TEMPLATE: &str = include_str!("../../../packaging/aspi-k.desktop");
-const DESKTOP_ICONS: [(u32, &[u8]); 8] = [
+const DESKTOP_ICONS: [(u32, &[u8]); 9] = [
     (16, include_bytes!("../../../packaging/aspi-k-16.png")),
+    (24, include_bytes!("../../../packaging/aspi-k-24.png")),
     (32, include_bytes!("../../../packaging/aspi-k-32.png")),
     (48, include_bytes!("../../../packaging/aspi-k-48.png")),
     (64, include_bytes!("../../../packaging/aspi-k-64.png")),
