@@ -1053,62 +1053,259 @@ fn inject_shell_integration(
     }
 }
 
-/// Copy a single file to/from an SSH host over the system `ssh` binary.
+/// Resolve the transfer form's local path field into one or more paths. A raw
+/// existing path wins (spaces allowed); otherwise shell-style quoting splits a
+/// list of paths.
+fn resolve_transfer_local_paths(raw: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("Local path cannot be empty".to_string());
+    }
+    let direct = std::path::PathBuf::from(expand_tilde(raw));
+    if direct.exists() {
+        return Ok(vec![direct]);
+    }
+    let tokens = parse_arg_list(raw)?;
+    let paths: Vec<std::path::PathBuf> = tokens
+        .into_iter()
+        .map(|token| std::path::PathBuf::from(expand_tilde(token.trim())))
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect();
+    if paths.is_empty() {
+        Err("Local path cannot be empty".to_string())
+    } else {
+        Ok(paths)
+    }
+}
+
+/// Copy one or more local paths (or a remote directory/file) over system `ssh`.
+/// Single files use `cat` streaming; directories/multiple paths use tar streams.
 fn sftp_transfer(
     profile: &aspi_k_config::Profile,
     upload: bool,
-    local: &std::path::Path,
+    locals: &[std::path::PathBuf],
     remote: &str,
 ) -> Result<String, String> {
     let args = ssh_base_args(profile).ok_or_else(|| "profile has no SSH target".to_string())?;
     let remote_expr = remote_path_expr(remote);
     if upload {
-        let remote_cmd = format!("cat > {remote_expr}");
-        let file = std::fs::File::open(local)
-            .map_err(|err| format!("could not open {}: {err}", local.display()))?;
-        let output = std::process::Command::new("ssh")
+        if locals.len() == 1 && locals[0].is_file() {
+            let local = &locals[0];
+            let remote_cmd = format!("cat > {remote_expr}");
+            let file = std::fs::File::open(local)
+                .map_err(|err| format!("could not open {}: {err}", local.display()))?;
+            let output = std::process::Command::new("ssh")
+                .args(&args)
+                .arg(remote_cmd)
+                .stdin(std::process::Stdio::from(file))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .output()
+                .map_err(|err| format!("could not run ssh: {err}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "ssh upload failed ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            return Ok(format!("Uploaded {} to {remote}", local.display()));
+        }
+        // Recursive/multi upload: tar each basename from its parent and extract
+        // into the remote destination directory.
+        let mut tar = std::process::Command::new("tar");
+        tar.arg("-cf").arg("-");
+        for path in locals {
+            if !path.exists() {
+                return Err(format!("{} does not exist", path.display()));
+            }
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let name = path
+                .file_name()
+                .ok_or_else(|| format!("invalid local path {}", path.display()))?;
+            tar.arg("-C").arg(parent).arg(name);
+        }
+        tar.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut tar_child = tar
+            .spawn()
+            .map_err(|err| format!("could not run tar: {err}"))?;
+        let tar_stdout = tar_child
+            .stdout
+            .take()
+            .ok_or_else(|| "could not capture tar output".to_string())?;
+        let remote_cmd = format!("mkdir -p -- {remote_expr} && tar -xf - -C {remote_expr}");
+        let ssh_child = std::process::Command::new("ssh")
             .args(&args)
             .arg(remote_cmd)
-            .stdin(std::process::Stdio::from(file))
+            .stdin(std::process::Stdio::from(tar_stdout))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|err| format!("could not run ssh: {err}"))?;
-        if !output.status.success() {
+        let ssh_output = ssh_child
+            .wait_with_output()
+            .map_err(|err| format!("could not wait for ssh: {err}"))?;
+        let tar_output = tar_child
+            .wait_with_output()
+            .map_err(|err| format!("could not wait for tar: {err}"))?;
+        if !tar_output.status.success() {
             return Err(format!(
-                "ssh upload failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
+                "tar failed: {}",
+                String::from_utf8_lossy(&tar_output.stderr).trim()
             ));
         }
-        Ok(format!("Uploaded {} to {remote}", local.display()))
-    } else {
-        let remote_cmd = format!("cat -- {remote_expr}");
-        if let Some(parent) = local.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+        if !ssh_output.status.success() {
+            return Err(format!(
+                "ssh upload failed ({}): {}",
+                ssh_output.status,
+                String::from_utf8_lossy(&ssh_output.stderr).trim()
+            ));
         }
-        let file = std::fs::File::create(local)
-            .map_err(|err| format!("could not create {}: {err}", local.display()))?;
-        let output = std::process::Command::new("ssh")
+        Ok(format!("Uploaded {} path(s) to {remote}", locals.len()))
+    } else {
+        let local = &locals[0];
+        let remote_cmd = format!(
+            "if [ -d {remote_expr} ]; then printf D; tar -C {remote_expr} -cf - .; else printf F; tar -C \"$(dirname -- {remote_expr})\" -cf - \"$(basename -- {remote_expr})\"; fi"
+        );
+        let mut child = std::process::Command::new("ssh")
             .args(&args)
             .arg(remote_cmd)
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::from(file))
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .output()
+            .spawn()
             .map_err(|err| format!("could not run ssh: {err}"))?;
-        if !output.status.success() {
-            let _ = std::fs::remove_file(local);
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "could not capture ssh output".to_string())?;
+        let mut prefix = [0_u8; 1];
+        if std::io::Read::read_exact(&mut stdout, &mut prefix).is_err() {
+            let output = child
+                .wait_with_output()
+                .map_err(|err| format!("could not wait for ssh: {err}"))?;
             return Err(format!(
                 "ssh download failed ({}): {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
-        Ok(format!("Downloaded {remote} to {}", local.display()))
+        match prefix[0] {
+            b'D' => {
+                std::fs::create_dir_all(local)
+                    .map_err(|err| format!("could not create {}: {err}", local.display()))?;
+                let tar_output = std::process::Command::new("tar")
+                    .arg("-xf")
+                    .arg("-")
+                    .arg("-C")
+                    .arg(local)
+                    .stdin(std::process::Stdio::from(stdout))
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    .map_err(|err| format!("could not run tar: {err}"))?;
+                let ssh_output = child
+                    .wait_with_output()
+                    .map_err(|err| format!("could not wait for ssh: {err}"))?;
+                if !ssh_output.status.success() {
+                    return Err(format!(
+                        "ssh download failed ({}): {}",
+                        ssh_output.status,
+                        String::from_utf8_lossy(&ssh_output.stderr).trim()
+                    ));
+                }
+                if !tar_output.status.success() {
+                    return Err(format!(
+                        "tar failed: {}",
+                        String::from_utf8_lossy(&tar_output.stderr).trim()
+                    ));
+                }
+                Ok(format!(
+                    "Downloaded directory {remote} to {}",
+                    local.display()
+                ))
+            }
+            b'F' => {
+                let tmp = std::env::temp_dir().join(format!(
+                    "aspi-k-transfer-{}-{}",
+                    std::process::id(),
+                    Instant::now().elapsed().as_nanos()
+                ));
+                std::fs::create_dir_all(&tmp)
+                    .map_err(|err| format!("could not create {}: {err}", tmp.display()))?;
+                let tar_output = std::process::Command::new("tar")
+                    .arg("-xf")
+                    .arg("-")
+                    .arg("-C")
+                    .arg(&tmp)
+                    .stdin(std::process::Stdio::from(stdout))
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
+                    .output()
+                    .map_err(|err| format!("could not run tar: {err}"))?;
+                let ssh_output = child
+                    .wait_with_output()
+                    .map_err(|err| format!("could not wait for ssh: {err}"))?;
+                if !ssh_output.status.success() {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(format!(
+                        "ssh download failed ({}): {}",
+                        ssh_output.status,
+                        String::from_utf8_lossy(&ssh_output.stderr).trim()
+                    ));
+                }
+                if !tar_output.status.success() {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    return Err(format!(
+                        "tar failed: {}",
+                        String::from_utf8_lossy(&tar_output.stderr).trim()
+                    ));
+                }
+                let entry = std::fs::read_dir(&tmp)
+                    .ok()
+                    .and_then(|mut entries| entries.next())
+                    .and_then(|entry| entry.ok())
+                    .map(|entry| entry.path())
+                    .ok_or_else(|| "downloaded archive was empty".to_string())?;
+                let target = if local.is_dir() {
+                    let name = entry
+                        .file_name()
+                        .ok_or_else(|| "invalid downloaded file name".to_string())?;
+                    local.join(name)
+                } else {
+                    local.clone()
+                };
+                if let Some(parent) = target.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::remove_file(&target);
+                if std::fs::rename(&entry, &target).is_err() {
+                    let copy_result = if entry.is_dir() {
+                        Err("cannot overwrite directory target".to_string())
+                    } else {
+                        std::fs::copy(&entry, &target)
+                            .map(|_| ())
+                            .map_err(|err| format!("could not save {}: {err}", target.display()))
+                    };
+                    let _ = std::fs::remove_dir_all(&tmp);
+                    copy_result?;
+                } else {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                }
+                Ok(format!("Downloaded {remote} to {}", target.display()))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err("unexpected ssh transfer prefix".to_string())
+            }
+        }
     }
 }
 
@@ -5206,7 +5403,7 @@ impl TerminalApp {
                 title,
                 fields: vec![
                     FormField {
-                        label: "Local path",
+                        label: "Local path(s)",
                         value: String::new(),
                     },
                     FormField {
@@ -5992,18 +6189,16 @@ impl TerminalApp {
                     if !profile_cfg.is_ssh() {
                         return Err(format!("Profile {profile:?} has no SSH target"));
                     }
-                    let local = std::path::PathBuf::from(expand_tilde(&local_raw));
+                    let locals = resolve_transfer_local_paths(&local_raw)?;
+                    if !upload && locals.len() != 1 {
+                        return Err("Download accepts one local destination path".to_string());
+                    }
                     let remote_for_thread = remote.clone();
-                    let local_for_thread = local.clone();
                     let direction = if upload { "Uploading" } else { "Downloading" };
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
-                        let result = sftp_transfer(
-                            &profile_cfg,
-                            upload,
-                            &local_for_thread,
-                            &remote_for_thread,
-                        );
+                        let result =
+                            sftp_transfer(&profile_cfg, upload, &locals, &remote_for_thread);
                         let _ = tx.send(result);
                     });
                     self.transfer_rx = Some(rx);
@@ -7671,7 +7866,7 @@ impl TerminalApp {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target/remote command override shell"
             }
             FormKind::Transfer { .. } => {
-                "Tab/↑↓ switch field · Enter runs transfer in the background · Esc cancels · ~ expands locally/remotely"
+                "Tab/↑↓ switch field · Enter runs transfer in background · Esc cancels · Local supports quoted multiple paths/dirs (uploaded into remote dir) · Remote dir downloads into local dir · ~ expands"
             }
             FormKind::Hotkey => {
                 "Global hotkey syntax (global-hotkey): e.g. ctrl+Backquote, Super+Space; empty disables · Enter saves · Esc cancels"
@@ -10851,6 +11046,27 @@ mod keymap_tests {
             assert_eq!(ipc_b64_decode(&encoded).unwrap(), text.as_bytes());
         }
         assert!(ipc_b64_decode("not base64!").is_none());
+    }
+
+    #[test]
+    fn transfer_local_paths_support_spaces_dirs_and_quoted_lists() {
+        let dir = std::env::temp_dir().join(format!("aspi-k-paths-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let with_space = dir.join("my file.txt");
+        std::fs::write(&with_space, b"x").unwrap();
+        let direct = resolve_transfer_local_paths(&with_space.to_string_lossy()).unwrap();
+        assert_eq!(direct, vec![with_space.clone()]);
+        let other = dir.join("b.txt");
+        std::fs::write(&other, b"y").unwrap();
+        let raw = format!(
+            "'{}' '{}'",
+            with_space.to_string_lossy(),
+            other.to_string_lossy()
+        );
+        let parsed = resolve_transfer_local_paths(&raw).unwrap();
+        assert_eq!(parsed, vec![with_space, other]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

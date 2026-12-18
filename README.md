@@ -234,9 +234,11 @@ The current tree implements the following and covers it with the test suite
   window; Linux also registers a StatusNotifierItem tray icon whose activation
   toggles the window. Palette **Set global hotkey…** edits the chord.
 - **Remote transfers (SFTP-style)** — with an SSH profile focused, palette
-  **Remote transfer: download file… / upload file…** copies a single file over
-  `ssh` (`cat` streaming) in the background, preserving profile args/port and
-  expanding `~` locally and remotely.
+  **Remote transfer: download file… / upload file…** runs in the background over
+  `ssh`: single files stream via `cat`; directories and multiple local paths
+  (quote paths with spaces) stream as tar archives — uploads extract into the
+  remote directory, remote directories download/extract into the local directory.
+  Preserves profile args/port/jump and expands `~` locally and remotely.
 - **Shell integration** — installable bash/zsh/fish scripts embedded in the
   binary (Settings → General or palette "Install shell integration scripts")
   emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes.
