@@ -276,7 +276,9 @@ port forwarding uses background `ssh -N` and remote file copy streams over `ssh`
 Serial profiles open `/dev/tty*`/COM-style devices directly. **Not yet:** a native
 `russh`/SFTP protocol stack with an embedded file browser and key vault, full
 `esctest` suite coverage (a curated `esctest2` subset plus the `vttest` smoke
-runner are in CI), signed/notarised macOS builds, and Windows support/testing.
+runner are in CI), full ZWJ/grapheme emoji clustering (ZWJ sequences currently
+render as separate emoji cells), signed/notarised macOS builds, and Windows
+support/testing.
 Inline graphics (Sixel/Kitty) are an explicit non-goal.
 
 ## Configuration
