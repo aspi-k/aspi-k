@@ -2039,6 +2039,36 @@ impl Terminal {
 
     /// Scroll to the previous (or next) shell prompt marked with OSC 133;A,
     /// relative to the top of the viewport. Returns true if it moved.
+    /// Select the output region of an OSC 133 command block, if it has a valid
+    /// range (uses the current cursor when the command has not emitted D yet).
+    pub fn select_command_output(&mut self, command: &CommandBlock) -> bool {
+        let history = self.term.history_size() as i32;
+        let start_line = command.output_start;
+        let start_col = command.output_start_col.min(self.cols.saturating_sub(1));
+        let (end_line, end_col) = match command
+            .output_end
+            .map(|line| (line, command.output_end_col.unwrap_or(self.cols)))
+        {
+            Some(range) => range,
+            None => {
+                let point = self.term.grid().cursor.point;
+                (point.line.0 + history, point.column.0)
+            }
+        };
+        if end_line < start_line || (end_line == start_line && end_col <= start_col) {
+            return false;
+        }
+        let start = Point::new(Line(start_line - history), Column(start_col));
+        let end = Point::new(
+            Line(end_line - history),
+            Column(end_col.min(self.cols.saturating_sub(1))),
+        );
+        let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
+        selection.update(end, Side::Right);
+        self.term.selection = Some(selection);
+        true
+    }
+
     pub fn jump_to_prompt(&mut self, forward: bool) -> bool {
         let history = self.term.history_size() as i32;
         let rows = self.rows as i32;
@@ -3493,5 +3523,31 @@ mod dcs_query_tests {
         t.feed(b"\x1b]2;My Title\x07");
         t.feed(b"\x1b[21t");
         assert_eq!(t.take_replies(), vec!["\x1b]lMy Title\x1b\\"]);
+    }
+}
+
+#[cfg(test)]
+mod osc133_selection_tests {
+    use super::*;
+
+    #[test]
+    fn select_command_output_uses_anchored_range() {
+        let mut t = Terminal::new(20, 5, 100);
+        t.feed(b"\x1b]133;B\x07echo hi\r\n\x1b]133;C\x07hello\r\nworld\r\n\x1b]133;D;0\x07");
+        let command = t.last_command().cloned().expect("command block");
+        assert!(t.select_command_output(&command));
+        let text = t.selection_text().unwrap_or_default();
+        assert!(text.contains("hello"), "{text:?}");
+        assert!(text.contains("world"), "{text:?}");
+        let empty = CommandBlock {
+            command: String::new(),
+            prompt_line: None,
+            output_start: 0,
+            output_start_col: 0,
+            output_end: Some(0),
+            output_end_col: Some(0),
+            exit_code: Some(0),
+        };
+        assert!(!t.select_command_output(&empty));
     }
 }

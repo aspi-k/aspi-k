@@ -32,6 +32,7 @@ sequence, not schedule.
 | **S. Query/capability replies** | DCS tap for XTGETTCAP + DECRQSS, XTWINOPS `CSI 16 t` cell size and `CSI 20/21 t` title/icon reports |
 | **T. Tab bar options** | `[tabs]` position top/bottom/hidden, compact mode, active/inactive color overrides, Appearance controls + palette commands |
 | **U. Taskbar progress** | Linux Unity `LauncherEntry` D-Bus progress reporting from OSC 9;4 (best effort; no-op on platforms without an API) |
+| **V. Copy mode & OSC 133 UX** | Keyboard vi-style copy mode, palette prompt jump + select last command output, anchored command output selection API |
 
 ## Now — post-v0.1.0 priorities
 
@@ -47,8 +48,6 @@ Ordered by day-to-day developer value.
 - Remote shell integration polish and profile/session restore behavior.
 
 ### P1. Developer text workflow
-- OSC 133 command-block UX: clearer select/copy output, prompt navigation, command output actions.
-- Keyboard copy/vi-style selection mode; search/copy ergonomics.
 - Audit bash/zsh/fish shell-integration edge cases as users report them.
 
 ### P1. Small automation surface
