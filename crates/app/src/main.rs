@@ -2015,6 +2015,10 @@ impl Pane {
         for (key, value) in &injection_env {
             pty_config = pty_config.with_env(key.clone(), value.clone());
         }
+        pty_config = pty_config.with_env(
+            "ASPI_CONFIG",
+            aspi_k_config::default_path().to_string_lossy().into_owned(),
+        );
 
         let (pty, rx) = match Pty::spawn(&pty_config) {
             Ok(mut pty) => match pty.spawn_reader() {

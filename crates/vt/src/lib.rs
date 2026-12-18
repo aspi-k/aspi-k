@@ -3551,3 +3551,33 @@ mod osc133_selection_tests {
         assert!(!t.select_command_output(&empty));
     }
 }
+
+#[cfg(test)]
+mod robustness_tests {
+    use super::*;
+
+    #[test]
+    fn oversized_osc_payload_is_bounded_and_terminal_recovers() {
+        let mut t = Terminal::new(20, 3, 10);
+        let mut payload = Vec::with_capacity(2_000_000);
+        payload.extend_from_slice(b"\x1b]52;c;");
+        payload.extend(std::iter::repeat_n(b'A', 1_900_000));
+        payload.extend_from_slice(b"\x07hello");
+        t.feed(&payload);
+        assert_eq!(t.lines()[0], "hello");
+        assert!(t.take_replies().is_empty());
+    }
+
+    #[test]
+    fn large_scrollback_is_capped_and_snapshot_stays_sane() {
+        let mut t = Terminal::new(80, 24, 1000);
+        for i in 0..5000 {
+            t.feed(format!("line {i}\r\n").as_bytes());
+        }
+        assert!(t.history_size() <= 1000);
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!(snap.rows, 24);
+        assert_eq!(snap.cols, 80);
+        assert_eq!(snap.cells.len(), 24 * 80);
+    }
+}

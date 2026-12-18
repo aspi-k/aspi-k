@@ -24,6 +24,8 @@ pub fn run(args: &[String]) -> i32 {
         Some("ssh") => run_ssh(&args[1..]),
         Some("setup-remote") => run_setup_remote(&args[1..]),
         Some("transfer") => run_transfer(&args[1..]),
+        Some("status-remote") => run_status_remote(&args[1..]),
+        Some("uninstall-remote") => run_uninstall_remote(&args[1..]),
         Some(other) => {
             eprintln!("buff: unknown command {other:?}\n");
             print_help();
@@ -39,6 +41,8 @@ fn print_help() {
          Usage:\n\
          \x20 buff ssh [--no-remote-setup] [ssh-options] [user@]host [command]\n\
          \x20 buff setup-remote [ssh-options] [user@]host\n\
+         \x20 buff status-remote [ssh-options] [user@]host\n\
+         \x20 buff uninstall-remote [ssh-options] [user@]host\n\
          \x20 buff transfer [scp-options] <source>... <destination>\n\
          \n\
          `buff ssh` installs shell-integration scripts on the remote host once\n\
@@ -120,6 +124,11 @@ const SHELL_BASH: &str = include_str!("../../../shell/aspi-k.bash");
 const SHELL_ZSH: &str = include_str!("../../../shell/aspi-k.zsh");
 const SHELL_FISH: &str = include_str!("../../../shell/aspi-k.fish");
 
+const RC_BASH: &str = "[ -f \"$HOME/.config/aspi-k/shell/aspi-k.bash\" ] && . \"$HOME/.config/aspi-k/shell/aspi-k.bash\"";
+const RC_ZSH: &str = "[ -f \"$HOME/.config/aspi-k/shell/aspi-k.zsh\" ] && . \"$HOME/.config/aspi-k/shell/aspi-k.zsh\"";
+const RC_FISH: &str =
+    "test -f ~/.config/aspi-k/shell/aspi-k.fish; and source ~/.config/aspi-k/shell/aspi-k.fish";
+
 fn ensure_trailing_newline(text: &str) -> String {
     if text.ends_with('\n') {
         text.to_string()
@@ -152,10 +161,13 @@ add_line() {{
   mkdir -p "$(dirname "$file")" 2>/dev/null || true
   printf '\n%s\n' "$line" >> "$file" 2>/dev/null || true
 }}
-add_line "$HOME/.bashrc" '[ -f "$HOME/.config/aspi-k/shell/aspi-k.bash" ] && . "$HOME/.config/aspi-k/shell/aspi-k.bash"'
-add_line "$HOME/.zshrc" '[ -f "$HOME/.config/aspi-k/shell/aspi-k.zsh" ] && . "$HOME/.config/aspi-k/shell/aspi-k.zsh"'
-add_line "$HOME/.config/fish/config.fish" 'test -f ~/.config/aspi-k/shell/aspi-k.fish; and source ~/.config/aspi-k/shell/aspi-k.fish'
-"#
+add_line "$HOME/.bashrc" '{rc_bash}'
+add_line "$HOME/.zshrc" '{rc_zsh}'
+add_line "$HOME/.config/fish/config.fish" '{rc_fish}'
+"#,
+        rc_bash = RC_BASH,
+        rc_zsh = RC_ZSH,
+        rc_fish = RC_FISH,
     )
 }
 
@@ -186,7 +198,7 @@ fn setup_marker_path(spec: &SshSpec, script: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn setup_remote_with_script(spec: &SshSpec, script: &str) -> Result<(), String> {
+fn run_remote_script(spec: &SshSpec, script: &str) -> Result<String, String> {
     let mut command = Command::new("ssh");
     for arg in &spec.prefix_args {
         command.arg(arg);
@@ -201,7 +213,7 @@ fn setup_remote_with_script(spec: &SshSpec, script: &str) -> Result<(), String> 
     ]);
     command
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command
         .spawn()
@@ -209,19 +221,122 @@ fn setup_remote_with_script(spec: &SshSpec, script: &str) -> Result<(), String> 
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(script.as_bytes())
-            .map_err(|err| format!("could not write remote setup script: {err}"))?;
+            .map_err(|err| format!("could not write remote script: {err}"))?;
     }
     let output = child
         .wait_with_output()
         .map_err(|err| format!("could not wait for ssh: {err}"))?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(format!(
-            "remote setup failed ({}): {}",
+            "remote command failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         ))
+    }
+}
+
+fn setup_remote_with_script(spec: &SshSpec, script: &str) -> Result<(), String> {
+    run_remote_script(spec, script).map(|_| ())
+}
+
+fn status_script() -> String {
+    format!(
+        r#"dir="$HOME/.config/aspi-k/shell"
+for f in aspi-k.bash aspi-k.zsh aspi-k.fish; do
+  if [ -f "$dir/$f" ]; then echo "present $f"; else echo "missing $f"; fi
+done
+check_hook() {{
+  file="$1"; line="$2"; label="$3"
+  if [ -f "$file" ] && grep -qF "$line" "$file" 2>/dev/null; then
+    echo "hook $label present"
+  else
+    echo "hook $label missing"
+  fi
+}}
+check_hook "$HOME/.bashrc" '{rc_bash}' bash
+check_hook "$HOME/.zshrc" '{rc_zsh}' zsh
+check_hook "$HOME/.config/fish/config.fish" '{rc_fish}' fish
+"#,
+        rc_bash = RC_BASH,
+        rc_zsh = RC_ZSH,
+        rc_fish = RC_FISH,
+    )
+}
+
+fn uninstall_script() -> String {
+    format!(
+        r#"remove_line() {{
+  file="$1"; line="$2"
+  if [ -f "$file" ] && grep -qF "$line" "$file" 2>/dev/null; then
+    tmp="$file.aspi-k.tmp"
+    grep -vF "$line" "$file" > "$tmp" && mv "$tmp" "$file" || rm -f "$tmp"
+  fi
+}}
+remove_line "$HOME/.bashrc" '{rc_bash}'
+remove_line "$HOME/.zshrc" '{rc_zsh}'
+remove_line "$HOME/.config/fish/config.fish" '{rc_fish}'
+rm -rf "$HOME/.config/aspi-k/shell"
+echo "aspi-k remote shell integration removed"
+"#,
+        rc_bash = RC_BASH,
+        rc_zsh = RC_ZSH,
+        rc_fish = RC_FISH,
+    )
+}
+
+fn remove_local_markers(destination: &str) {
+    let config = aspi_k_config::default_path();
+    let dir = config
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("remote-setup");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if std::fs::read_to_string(entry.path())
+            .map(|text| text.trim() == destination)
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn run_status_remote(args: &[String]) -> i32 {
+    let Some(spec) = parse_ssh_spec(args) else {
+        eprintln!("buff status-remote: missing destination");
+        return 2;
+    };
+    match run_remote_script(&spec, &status_script()) {
+        Ok(output) => {
+            print!("{output}");
+            0
+        }
+        Err(err) => {
+            eprintln!("buff: {err}");
+            1
+        }
+    }
+}
+
+fn run_uninstall_remote(args: &[String]) -> i32 {
+    let Some(spec) = parse_ssh_spec(args) else {
+        eprintln!("buff uninstall-remote: missing destination");
+        return 2;
+    };
+    match run_remote_script(&spec, &uninstall_script()) {
+        Ok(output) => {
+            remove_local_markers(&spec.destination);
+            print!("{output}");
+            0
+        }
+        Err(err) => {
+            eprintln!("buff: {err}");
+            1
+        }
     }
 }
 
@@ -353,6 +468,18 @@ mod tests {
                     .unwrap()
             )
         );
+    }
+
+    #[test]
+    fn status_and_uninstall_scripts_reference_all_shell_hooks() {
+        let status = status_script();
+        assert!(status.contains("aspi-k.bash"));
+        assert!(status.contains(RC_BASH));
+        assert!(status.contains(RC_FISH));
+        let uninstall = uninstall_script();
+        assert!(uninstall.contains("remove_line"));
+        assert!(uninstall.contains(RC_ZSH));
+        assert!(uninstall.contains("rm -rf"));
     }
 
     #[test]
