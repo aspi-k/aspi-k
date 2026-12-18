@@ -41,6 +41,7 @@ sequence, not schedule.
 | **AB. Conformance/font test expansion** | Expanded esctest2 CI subset (cursor/erase/scroll-region/margins/modes), Unicode ZWJ/flag/combining robustness test, kitty functional-key assertions |
 | **AC. OSC 22 pointer shape** | Parsed OSC 22 shape state, GPUI cursor mapping, reset/RIS clearing + tests |
 | **AD. P0 baseline (perf/robustness)** | Expanded headless bench (search/export/select/paste), idle poll trim (300 ms backoff, replies only on data), hostile OSC/DCS/APC bounds, scrollback/paste stress tests, `docs/PERFORMANCE.md` + `docs/QUALITY.md` |
+| **AE. Event-driven idle wake** | PTY/serial/IPC wake signal (`spawn_reader_with_wake`), 100 ms idle housekeeping timer, wake/generation tests, measured idle CPU/context-switch reduction |
 
 ## Now — reassessed plan after rows O–AC
 

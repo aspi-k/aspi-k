@@ -17,6 +17,10 @@ via `git-cliff` and hand-curated before release.
   300 ms active backoff) and documented performance/quality smoke checklists in
   `docs/PERFORMANCE.md` and `docs/QUALITY.md`; added `packaging/smoke.sh` for
   CLI/desktop/.deb smoke checks.
+- **Event-driven idle wake**: PTY/serial readers and IPC now wake the poll task
+  (`spawn_reader_with_wake`), idle housekeeping timer relaxed from 40 ms to
+  100 ms; local steady-state idle measured ~1.3% → ~0.7% CPU and 28 → 13
+  context switches/s with immediate output wake.
 
 - **OSC 22 pointer shape**: parses `OSC 22;<shape>` (default clears), maps common
   CSS/xterm cursor names to GPUI cursor styles (text/pointer/crosshair/grab/

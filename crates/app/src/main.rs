@@ -58,8 +58,10 @@ const FONT: &str = "DejaVu Sans Mono";
 
 /// Active drain cadence: one frame at 120 Hz is 8.3 ms.
 const POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(8);
-/// Idle cadence after a short quiet period (cuts wakeups/CPU while still fast).
-const POLL_IDLE_INTERVAL: Duration = Duration::from_millis(40);
+/// Idle timeout when no PTY/output wake arrives. Output, key input and IPC wake
+/// the poll task immediately, so this timer only drives cursor blink, config
+/// reload checks, session persistence and tunnel retries (10 wakeups/s).
+const POLL_IDLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Stay on the active cadence for this long after pty output or user input.
 /// Kept short: after a prompt/keystroke burst the poll task drops back to the
 /// idle cadence quickly, cutting idle wakeups without adding output latency.
@@ -68,6 +70,91 @@ const POLL_BACKOFF_AFTER: Duration = Duration::from_millis(300);
 const POLL_INPUT_WINDOW: Duration = Duration::from_millis(300);
 /// Session persistence cadence (time-based, not per tick).
 const SESSION_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Event-driven wakeup shared by PTY reader threads, serial readers, key input
+/// and IPC. The async poll task awaits this signal instead of waking on a fast
+/// timer while the terminal is idle.
+struct WakeState {
+    generation: u64,
+    wakers: Vec<(u64, std::task::Waker)>,
+}
+
+static NEXT_WAITER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct WakeSignal {
+    state: std::sync::Mutex<WakeState>,
+}
+
+impl WakeSignal {
+    const fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(WakeState {
+                generation: 0,
+                wakers: Vec::new(),
+            }),
+        }
+    }
+
+    fn notify(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        state.generation = state.generation.wrapping_add(1);
+        for (_, waker) in state.wakers.drain(..) {
+            waker.wake();
+        }
+    }
+
+    fn wait(&self) -> WaitWake<'_> {
+        let generation = self.state.lock().map(|state| state.generation).unwrap_or(0);
+        WaitWake {
+            signal: self,
+            id: NEXT_WAITER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            seen: generation,
+        }
+    }
+}
+
+struct WaitWake<'a> {
+    signal: &'a WakeSignal,
+    id: u64,
+    seen: u64,
+}
+
+impl std::future::Future for WaitWake<'_> {
+    type Output = ();
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        let Ok(mut state) = self.signal.state.lock() else {
+            return std::task::Poll::Ready(());
+        };
+        if state.generation != self.seen {
+            self.seen = state.generation;
+            std::task::Poll::Ready(())
+        } else {
+            if let Some((_, waker)) = state.wakers.iter_mut().find(|(id, _)| *id == self.id) {
+                *waker = cx.waker().clone();
+            } else {
+                state.wakers.push((self.id, cx.waker().clone()));
+            }
+            std::task::Poll::Pending
+        }
+    }
+}
+
+impl Drop for WaitWake<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.signal.state.lock() {
+            state.wakers.retain(|(id, _)| *id != self.id);
+        }
+    }
+}
+
+/// Shared wake handle for all panes/windows in this process.
+static POLL_WAKE: WakeSignal = WakeSignal::new();
 
 /// Width of the client-side decoration shadow inset, in pixels.
 const SHADOW_INSET: f32 = 8.0;
@@ -155,6 +242,7 @@ fn ipc_push(command: String, reply: Option<std::sync::mpsc::SyncSender<String>>)
             queue.pop_front();
         }
     }
+    POLL_WAKE.notify();
 }
 
 fn ipc_take() -> Vec<IpcRequest> {
@@ -1864,6 +1952,7 @@ fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
                     if tx.send(buf[..n].to_vec()).is_err() {
                         break;
                     }
+                    POLL_WAKE.notify();
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => {
@@ -1872,6 +1961,7 @@ fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
                 }
             }
         }
+        POLL_WAKE.notify();
     });
     rx
 }
@@ -2067,7 +2157,7 @@ impl Pane {
         );
 
         let (pty, rx) = match Pty::spawn(&pty_config) {
-            Ok(mut pty) => match pty.spawn_reader() {
+            Ok(mut pty) => match pty.spawn_reader_with_wake(|| POLL_WAKE.notify()) {
                 Ok(rx) => (Some(pty), rx),
                 Err(err) => {
                     eprintln!("aspi-k: could not start pty reader: {err:#}");
@@ -3387,11 +3477,29 @@ impl TerminalApp {
     fn spawn_poll_task(cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
-            let mut interval = POLL_ACTIVE_INTERVAL;
             let mut last_activity = Instant::now();
             let mut last_session_save = Instant::now();
             loop {
-                cx.background_executor().timer(interval).await;
+                let interval = poll_interval(last_activity.elapsed());
+                if interval == POLL_ACTIVE_INTERVAL {
+                    cx.background_executor().timer(interval).await;
+                } else {
+                    // Idle: sleep until output/input/IPC wakes us, or the slow
+                    // housekeeping timer fires (blink/config/session).
+                    let timer = cx.background_executor().timer(interval);
+                    let mut timer = std::pin::pin!(timer);
+                    let mut wake = std::pin::pin!(POLL_WAKE.wait());
+                    std::future::poll_fn(|task_cx| {
+                        if wake.as_mut().poll(task_cx).is_ready() {
+                            return std::task::Poll::Ready(());
+                        }
+                        match timer.as_mut().poll(task_cx) {
+                            std::task::Poll::Ready(()) => std::task::Poll::Ready(()),
+                            std::task::Poll::Pending => std::task::Poll::Pending,
+                        }
+                    })
+                    .await;
+                }
                 ticks += 1;
                 let save_session = last_session_save.elapsed() >= SESSION_INTERVAL;
                 if save_session {
@@ -3560,7 +3668,6 @@ impl TerminalApp {
                         if activity {
                             last_activity = Instant::now();
                         }
-                        interval = poll_interval(last_activity.elapsed());
                     }
                     Ok((false, _)) => {
                         if stats_enabled() {
@@ -11571,6 +11678,25 @@ mod tests {
 
     fn bytes(spec: &'static str) -> Option<Vec<u8>> {
         TerminalApp::encode_key(&Keystroke::parse(spec).expect("valid keystroke"))
+    }
+
+    #[test]
+    fn wake_signal_notifies_waiters_and_drops_pending_ones() {
+        let signal = WakeSignal::new();
+        let waker = std::task::Waker::noop();
+        let cx = &mut std::task::Context::from_waker(waker);
+        {
+            let mut fut = std::pin::pin!(signal.wait());
+            assert_eq!(fut.as_mut().poll(cx), std::task::Poll::Pending);
+            signal.notify();
+            assert_eq!(fut.as_mut().poll(cx), std::task::Poll::Ready(()));
+        }
+        {
+            let mut fut = std::pin::pin!(signal.wait());
+            assert_eq!(fut.as_mut().poll(cx), std::task::Poll::Pending);
+        }
+        // Dropping the pending waiter removes it from the shared list.
+        assert!(signal.state.lock().unwrap().wakers.is_empty());
     }
 
     #[test]

@@ -59,12 +59,15 @@ ps -o pid,%cpu,%mem,rss,etime -p "$pid"
 perf stat -p "$pid" -e context-switches -- sleep 30
 ```
 
-Current cadence design (in `crates/app/src/main.rs`):
+Current cadence design (in `crates/app/src/main.rs` and `crates/pty/src/lib.rs`):
 
-- Active drain/blink cadence: `8 ms` (~120 Hz).
-- Idle cadence: `40 ms` (25 wakeups/s), kept for fresh-output responsiveness.
-- Fast cadence is held for `300 ms` after PTY output or keyboard input, then the
-  poll task returns to idle cadence (previously `800 ms`).
+- Active drain/blink cadence: `8 ms` (~120 Hz), held for `300 ms` after PTY
+  output or keyboard input (previously `800 ms`).
+- Idle wait is **event-driven**: PTY readers (`spawn_reader_with_wake`), serial
+  readers and IPC wake the poll task immediately; otherwise a `100 ms`
+  housekeeping timer (10 wakeups/s) runs cursor blink, config mtime checks,
+  session persistence and tunnel retries. Previously the poll task woke every
+  `40 ms` (25 wakeups/s) even when nothing changed.
 - Emulator replies (cursor/device/size queries) are flushed only when bytes were
   drained or a pane closes, avoiding listener lock traffic on idle ticks.
 - Session persistence only writes when the encoded session or window geometry
@@ -73,6 +76,21 @@ Current cadence design (in `crates/app/src/main.rs`):
 Measurements to capture for a baseline: idle CPU %, RSS, wakeups/s, output
 latency after idle, input-to-echo latency while idle, and frame time under
 large output (`cat`/`yes`/`cargo build`).
+
+### Sample idle measurement
+
+Linux development host, release build, one shell pane, 5 s warm-up then 10 s
+steady-state window (`/proc/<pid>/stat` ticks at 100 Hz and
+`voluntary_ctxt_switches`):
+
+| Build | CPU ticks / 10 s | Steady CPU | Voluntary context switches / 10 s | RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 300 ms backoff, 40 ms fixed idle poll | 13 | ~1.3% | 281 (28/s) | ~112 MB |
+| + event-driven wake, 100 ms idle timeout | 7 | ~0.7% | 132 (13/s) | ~112 MB |
+
+A delayed OSC 2 title update from an otherwise idle shell (`sleep 1; printf
+'\033]2;WAKE_OK\007'`) was observed immediately in `ASPI_STATS=1` stderr,
+confirming output wakes the idle task.
 
 ## Memory expectations
 
