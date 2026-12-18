@@ -508,13 +508,19 @@ fn key_conflicts(
 
 /// Process-wide background tunnel manager entry. Killed when the window closes.
 struct TunnelProcess {
-    child: std::process::Child,
+    profile: String,
+    args: Vec<String>,
+    child: Option<std::process::Child>,
+    restarts: u8,
+    next_retry: Option<Instant>,
 }
 
 impl Drop for TunnelProcess {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -865,6 +871,15 @@ fn ssh_base_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
     }
     let (destination, port) = parse_ssh_target(target);
     let mut args = profile.args.clone();
+    if let Some(jump) = profile
+        .jump
+        .as_deref()
+        .map(str::trim)
+        .filter(|jump| !jump.is_empty())
+    {
+        args.push("-J".to_string());
+        args.push(jump.to_string());
+    }
     if let Some(port) = port {
         args.push("-p".to_string());
         args.push(port);
@@ -887,6 +902,38 @@ fn remote_path_expr(path: &str) -> String {
         return format!("~/{}", shell_quote(rest));
     }
     shell_quote(path)
+}
+
+/// Arguments for a non-interactive connectivity test (`ssh -o BatchMode=yes`).
+fn ssh_test_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
+    let target = profile.ssh.as_deref()?.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let (destination, port) = parse_ssh_target(target);
+    let mut args = profile.args.clone();
+    if let Some(jump) = profile
+        .jump
+        .as_deref()
+        .map(str::trim)
+        .filter(|jump| !jump.is_empty())
+    {
+        args.push("-J".to_string());
+        args.push(jump.to_string());
+    }
+    if let Some(port) = port {
+        args.push("-p".to_string());
+        args.push(port);
+    }
+    args.extend([
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=5".to_string(),
+        destination,
+        "true".to_string(),
+    ]);
+    Some(args)
 }
 
 /// Quote a value for fish shell single-quoted strings.
@@ -1308,6 +1355,12 @@ fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
         summary.push(' ');
         summary.push_str(&profile.args.join(" "));
     }
+    if let Some(jump) = &profile.jump
+        && !jump.trim().is_empty()
+    {
+        summary.push_str(" · via ");
+        summary.push_str(jump.trim());
+    }
     if let Some(command) = &profile.remote_command
         && !command.trim().is_empty()
     {
@@ -1487,6 +1540,15 @@ impl Pane {
             } else if let Some(target) = &ssh_target {
                 let (destination, port) = parse_ssh_target(target);
                 let mut args = profile.args.clone();
+                if let Some(jump) = profile
+                    .jump
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|jump| !jump.is_empty())
+                {
+                    args.push("-J".to_string());
+                    args.push(jump.to_string());
+                }
                 if let Some(port) = port {
                     args.push("-p".to_string());
                     args.push(port);
@@ -2012,6 +2074,15 @@ fn ssh_tunnel_args(profile: &aspi_k_config::Profile) -> Option<Vec<String>> {
     }
     let (destination, port) = parse_ssh_target(target);
     let mut args = profile.args.clone();
+    if let Some(jump) = profile
+        .jump
+        .as_deref()
+        .map(str::trim)
+        .filter(|jump| !jump.is_empty())
+    {
+        args.push("-J".to_string());
+        args.push(jump.to_string());
+    }
     args.push("-N".to_string());
     if let Some(port) = port {
         args.push("-p".to_string());
@@ -2130,6 +2201,7 @@ enum Command {
     InstallShellIntegration,
     StartTunnels(String),
     StopTunnels,
+    TestSsh(String),
     CheckUpdates,
     InstallUpdate,
     SftpDownload,
@@ -2456,6 +2528,8 @@ struct TerminalApp {
     pending_update: Option<UpdateInfo>,
     /// Background remote transfer result channel.
     transfer_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Background SSH diagnostic result channel.
+    ssh_test_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Background SSH port-forward processes owned by this window.
     tunnels: Vec<TunnelProcess>,
     /// Modal multi-field editor (profile, font, theme) when open.
@@ -2746,6 +2820,7 @@ impl TerminalApp {
             update_rx: None,
             pending_update: None,
             transfer_rx: None,
+            ssh_test_rx: None,
             tunnels: Vec::new(),
             form: None,
             key_capture: None,
@@ -2894,10 +2969,10 @@ impl TerminalApp {
 
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
-                    let mut changed = app.poll_updates() || app.poll_transfer();
+                    let mut changed =
+                        app.poll_updates() || app.poll_transfer() || app.poll_ssh_test();
                     changed |= app.handle_ipc_commands(cx);
-                    app.tunnels
-                        .retain_mut(|tunnel| !matches!(tunnel.child.try_wait(), Ok(Some(_))));
+                    changed |= app.poll_tunnels();
                     let mut any_alive = false;
                     let mut pty_activity = false;
                     for tab in &mut app.tabs {
@@ -3849,6 +3924,16 @@ impl TerminalApp {
                 ));
             }
         }
+        for name in aspi_k_config::profile_names(&self.config) {
+            if let Some(profile) = self.config.profiles.get(&name)
+                && profile.is_ssh()
+            {
+                items.push((
+                    format!("Test SSH connection: {name}"),
+                    Command::TestSsh(name),
+                ));
+            }
+        }
         if !self.tunnels.is_empty() {
             items.push((
                 format!("Stop SSH tunnels ({})", self.tunnels.len()),
@@ -4079,6 +4164,7 @@ impl TerminalApp {
             Command::InstallShellIntegration => self.install_shell_integration(cx),
             Command::StartTunnels(name) => self.start_tunnels(&name, cx),
             Command::StopTunnels => self.stop_tunnels(cx),
+            Command::TestSsh(name) => self.test_ssh_profile(&name, cx),
             Command::CheckUpdates => self.check_updates(cx),
             Command::InstallUpdate => self.install_update(cx),
             Command::SftpDownload => self.open_transfer_form(false, cx),
@@ -4331,6 +4417,7 @@ impl TerminalApp {
             baud: pane.serial_baud,
             forwards: Vec::new(),
             group: None,
+            jump: None,
             args: Vec::new(),
             cwd: if is_remote { None } else { pane.current_cwd() },
             env: std::collections::BTreeMap::new(),
@@ -4810,6 +4897,11 @@ impl TerminalApp {
         let Some(profile) = self.config.profiles.get(name).cloned() else {
             return;
         };
+        if self.tunnels.iter().any(|tunnel| tunnel.profile == name) {
+            self.notice = Some(format!("SSH tunnels for {name:?} already active/retrying"));
+            cx.notify();
+            return;
+        }
         let Some(args) = ssh_tunnel_args(&profile) else {
             self.notice = Some(format!("Profile {name:?} has no SSH target/forwards"));
             cx.notify();
@@ -4823,10 +4915,16 @@ impl TerminalApp {
             .spawn()
         {
             Ok(child) => {
-                self.tunnels.push(TunnelProcess { child });
+                self.tunnels.push(TunnelProcess {
+                    profile: name.to_string(),
+                    args,
+                    child: Some(child),
+                    restarts: 0,
+                    next_retry: None,
+                });
                 self.notice = Some(format!("Started SSH tunnels for {name}"));
                 if stats_enabled() {
-                    eprintln!("aspi-k: tunnel start {name}: ssh {}", args.join(" "));
+                    eprintln!("aspi-k: tunnel start {name}");
                 }
             }
             Err(err) => {
@@ -4844,6 +4942,132 @@ impl TerminalApp {
             eprintln!("aspi-k: stopped {count} tunnel process(es)");
         }
         cx.notify();
+    }
+
+    fn poll_tunnels(&mut self) -> bool {
+        let profiles = self.config.profiles.clone();
+        let mut changed = false;
+        let mut notices = Vec::new();
+        for tunnel in &mut self.tunnels {
+            if let Some(child) = tunnel.child.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    tunnel.child = None;
+                    let still_configured = profiles
+                        .get(&tunnel.profile)
+                        .and_then(ssh_tunnel_args)
+                        .is_some();
+                    if still_configured && tunnel.restarts < 3 {
+                        tunnel.restarts += 1;
+                        tunnel.next_retry = Some(Instant::now() + Duration::from_secs(5));
+                        notices.push(format!(
+                            "SSH tunnels for {} exited ({status}); retrying in 5s ({}/3)",
+                            tunnel.profile, tunnel.restarts
+                        ));
+                    } else {
+                        notices.push(format!(
+                            "SSH tunnels for {} exited ({status})",
+                            tunnel.profile
+                        ));
+                    }
+                    changed = true;
+                }
+            } else if tunnel.next_retry.is_some_and(|at| Instant::now() >= at) {
+                match std::process::Command::new("ssh")
+                    .args(&tunnel.args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                {
+                    Ok(child) => {
+                        tunnel.child = Some(child);
+                        tunnel.next_retry = None;
+                        notices.push(format!("Restarted SSH tunnels for {}", tunnel.profile));
+                    }
+                    Err(err) => {
+                        tunnel.next_retry = None;
+                        notices.push(format!(
+                            "Could not restart SSH tunnels for {}: {err}",
+                            tunnel.profile
+                        ));
+                    }
+                }
+                changed = true;
+            }
+        }
+        self.tunnels
+            .retain(|tunnel| tunnel.child.is_some() || tunnel.next_retry.is_some());
+        if let Some(last) = notices.last() {
+            self.notice = Some(last.clone());
+            changed = true;
+        }
+        changed
+    }
+
+    fn test_ssh_profile(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.ssh_test_rx.is_some() {
+            self.notice = Some("SSH test already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(profile) = self.config.profiles.get(name).cloned() else {
+            return;
+        };
+        let Some(args) = ssh_test_args(&profile) else {
+            self.notice = Some(format!("Profile {name:?} has no SSH target"));
+            cx.notify();
+            return;
+        };
+        let thread_name = name.to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = match std::process::Command::new("ssh")
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .output()
+            {
+                Ok(output) if output.status.success() => {
+                    Ok(format!("SSH {thread_name}: connection OK"))
+                }
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let detail = stderr
+                        .lines()
+                        .rev()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or("ssh exited with an error");
+                    Err(format!("SSH {thread_name}: {detail}"))
+                }
+                Err(err) => Err(format!("SSH {thread_name}: could not run ssh: {err}")),
+            };
+            let _ = tx.send(result);
+        });
+        self.ssh_test_rx = Some(rx);
+        self.notice = Some(format!("Testing SSH connection {name}…"));
+        cx.notify();
+    }
+
+    fn poll_ssh_test(&mut self) -> bool {
+        let Some(rx) = self.ssh_test_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                self.notice = Some(message);
+                self.ssh_test_rx = None;
+                true
+            }
+            Ok(Err(err)) => {
+                self.notice = Some(err);
+                self.ssh_test_rx = None;
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.ssh_test_rx = None;
+                true
+            }
+        }
     }
 
     fn check_updates(&mut self, cx: &mut Context<Self>) {
@@ -5478,6 +5702,10 @@ impl TerminalApp {
                         label: "Group",
                         value: profile.group.clone().unwrap_or_default(),
                     },
+                    FormField {
+                        label: "Jump host",
+                        value: profile.jump.clone().unwrap_or_default(),
+                    },
                 ],
             )
         } else {
@@ -5540,6 +5768,10 @@ impl TerminalApp {
                     },
                     FormField {
                         label: "Group",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Jump host",
                         value: String::new(),
                     },
                 ],
@@ -5679,6 +5911,7 @@ impl TerminalApp {
                 let remote_command = value(3);
                 let serial = value(7);
                 let group = value(10);
+                let jump = value(11);
                 let baud = if value(8).is_empty() {
                     None
                 } else {
@@ -5731,6 +5964,7 @@ impl TerminalApp {
                             baud,
                             forwards,
                             group: if group.is_empty() { None } else { Some(group) },
+                            jump: if jump.is_empty() { None } else { Some(jump) },
                             args,
                             cwd: if cwd.is_empty() { None } else { Some(cwd) },
                             env,
@@ -10534,6 +10768,37 @@ mod keymap_tests {
         assert!(find_file_named(&dir, "aspi-k").is_some());
         assert!(find_file_named(&dir, "missing").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_test_args_include_jump_port_and_batch_options() {
+        let profile = aspi_k_config::Profile {
+            ssh: Some("user@host:2222".to_string()),
+            jump: Some("bastion".to_string()),
+            args: vec![
+                "-o".to_string(),
+                "StrictHostKeyChecking=accept-new".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            ssh_test_args(&profile).unwrap(),
+            vec![
+                "-o",
+                "StrictHostKeyChecking=accept-new",
+                "-J",
+                "bastion",
+                "-p",
+                "2222",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "user@host",
+                "true"
+            ]
+        );
+        assert!(ssh_test_args(&aspi_k_config::Profile::default()).is_none());
     }
 
     #[test]

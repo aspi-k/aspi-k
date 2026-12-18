@@ -217,9 +217,11 @@ The current tree implements the following and covers it with the test suite
   `--close-tab [N]` and `--close-window` talk to the running instance over the
   Unix socket; useful for compositor shortcuts, scripts and launchers.
 - **SSH port-forward profiles** — `forwards = ["L 8080:localhost:80", "D 1080"]`
-  plus `ssh = "user@host"`; palette **Start SSH tunnels: <profile>** runs
-  `ssh -N ...` in the background, **Stop SSH tunnels** kills them; tunnel specs
-  are validated in the profile editor.
+  plus `ssh = "user@host"`, optional `jump = "bastion"`; palette **Start SSH
+  tunnels: <profile>** runs `ssh -N ...` in the background, **Stop SSH tunnels**
+  kills them, exited tunnels retry up to 3 times with a 5 s delay; **Test SSH
+  connection: <profile>** runs a `BatchMode=yes` `ssh ... true` probe and reports
+  the result in the notice banner.
 - **Connection groups** — optional `group = "work"` on profiles shown as
   `[work] name` in the profile picker and settings list.
 - **Auto-update** — palette **Check for updates (GitHub)** queries the latest
@@ -309,6 +311,7 @@ group = "lab"                       # optional picker/settings group label
 
 [profiles.prod]
 ssh = "deploy@example.com:2222"     # [user@]host[:port] via system ssh
+jump = "bastion"                     # optional -J jump host
 remote_command = "tmux attach"       # optional command run after connecting
 args = ["-o", "ServerAliveInterval=30"]  # extra ssh options
 forwards = ["L 8080:localhost:80", "D 1080"]  # ssh -N tunnel profiles
