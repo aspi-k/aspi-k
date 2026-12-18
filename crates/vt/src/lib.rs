@@ -3637,3 +3637,28 @@ mod scrollback_text_tests {
         assert_eq!(empty.scrollback_text(), "");
     }
 }
+
+#[cfg(test)]
+mod unicode_edge_tests {
+    use super::*;
+
+    #[test]
+    fn emoji_zwj_flags_and_combining_do_not_corrupt_grid() {
+        let mut t = Terminal::new(16, 3, 0);
+        // Family ZWJ sequence, flag pair, combining acute, wide CJK.
+        t.feed("👨‍👩‍👧‍👦 🇺🇸 e\u{301} 世界".as_bytes());
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!(snap.rows, 3);
+        assert_eq!(snap.cols, 16);
+        assert_eq!(snap.cells.len(), 48);
+        let (row, col) = t.cursor();
+        assert!(row < 3 && col <= 16, "cursor in bounds: {row},{col}");
+        // Terminal must keep accepting input after complex graphemes.
+        t.feed(b"\r\nnext");
+        assert!(
+            t.lines().iter().any(|line| line.contains("next")),
+            "{:?}",
+            t.lines()
+        );
+    }
+}

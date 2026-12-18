@@ -38,6 +38,7 @@ sequence, not schedule.
 | **Y. Remote shell polish & robustness** | `buff status-remote`/`uninstall-remote`, `ASPI_CONFIG` env propagation, oversized OSC/scrollback robustness tests |
 | **Z. Logging & scrollback export** | Per-pane raw session logging toggle + REC tab badge, full scrollback text export prompt/action |
 | **AA. Update-check CLI & platform notes** | `--check-updates` live release validation, README platform/update-channel documentation |
+| **AB. Conformance/font test expansion** | Expanded esctest2 CI subset (cursor/erase/scroll-region/margins/modes), Unicode ZWJ/flag/combining robustness test, kitty functional-key assertions |
 
 ## Now — reassessed post-v0.1.0 plan
 
@@ -72,7 +73,7 @@ then do a small number of targeted P1 batches.
   workflow today; revisit only if that becomes the bottleneck).
 - Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
 - Font controls: symbol maps, per-style font families, minimum contrast,
-  automatic light/dark theme switching.
+  automatic light/dark theme switching, full grapheme/ZWJ emoji clustering.
 - Bidi/RTL support (large; demand-driven).
 - OSC 66 text sizing, OSC 22 pointer shape, mode 2027/grapheme clustering,
   OSC 1337 iTerm2 user vars/badges.

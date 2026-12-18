@@ -11881,6 +11881,26 @@ mod keymap_tests {
     }
 
     #[test]
+    fn kitty_functional_keys_cover_locks_menu_and_f_keys() {
+        assert_eq!(
+            kitty("capslock", 1, 1).as_deref(),
+            Some(b"\x1b[57358u".as_slice())
+        );
+        assert_eq!(
+            kitty("menu", 1, 1).as_deref(),
+            Some(b"\x1b[57363u".as_slice())
+        );
+        assert_eq!(
+            kitty("f1", 1, 1).as_deref(),
+            Some(b"\x1b[57364u".as_slice())
+        );
+        assert_eq!(
+            kitty("f35", 1, 1).as_deref(),
+            Some(b"\x1b[57398u".as_slice())
+        );
+    }
+
+    #[test]
     fn hint_labels_and_row_scanning_work() {
         assert_eq!(hint_label(0), "a");
         assert_eq!(hint_label(25), "z");

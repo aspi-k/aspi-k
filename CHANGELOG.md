@@ -10,6 +10,11 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Conformance/font test expansion**: esctest2 CI subset now covers cursor
+  moves, erase/insert/delete, scroll regions, origin/autowrap/IRM; added
+  wide/flag/ZWJ/combining Unicode robustness test and kitty functional-key
+  (caps lock/menu/F1/F35) assertions. Documented ZWJ clustering limitation.
+
 - **Update-check CLI + platform notes**: `aspi-k --check-updates` validates the
   live release/asset path non-interactively; README documents Linux/Wayland,
   macOS, Windows and update-channel behavior.
