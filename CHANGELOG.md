@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **SSH jump hosts**: profile `jump = "[user@]host[:port]"` adds `-J` for SSH
+  panes, tunnel profiles, tests and transfers; profile editor field + preview.
+- **SSH tunnel reliability**: duplicate starts prevented; exited tunnels retry
+  up to 3 times with 5 s backoff; notices report exits/restarts.
+- **SSH diagnostics**: palette **Test SSH connection: <profile>** probes with
+  `BatchMode=yes` + 5 s timeout and reports OK or the last stderr line.
+
 - **Close confirmation**: closing tabs/panes/windows with running jobs now asks
   for confirmation (OSC 133 command state + Linux child-process fallback).
 - **Bell/attention**: chime via system sound tools when `audible_bell` is on

@@ -28,6 +28,7 @@ sequence, not schedule.
 | **O. Protocol queries & launch flags** | OSC 4/10/11/12 (+104/110/111/112) colour-query replies from active palette/overrides, XTWINOPS `CSI 14/18 t` size replies, synchronized output DECSET 2026 with 120 ms flush, CLI launch flags `-e/--command`, `-d/--working-directory`, `--profile`, `--title` |
 | **P. Shell & clipboard workflow** | Local bash/zsh/fish shell-integration auto-injection with wrappers under `<config-dir>/shell`, PRIMARY selection updates on mouse selection, middle-click PRIMARY paste, `copy_on_select` option/settings toggle, multi-line paste confirmation |
 | **Q. Safety, alerts & IPC** | Close confirmation for tabs/panes/windows with running jobs, audible bell option + OS window attention (unfocused), request/reply instance IPC with `--list-tabs`, `--focus-tab`, `--close-tab`, `--close-window` |
+| **R. SSH workflow depth** | Profile `jump`/`-J` support across panes/tunnels/tests/transfers, tunnel auto-retry (3×5 s) with status notices, palette SSH connection test diagnostic |
 
 ## Now — post-v0.1.0 priorities
 
@@ -39,7 +40,6 @@ Ordered by day-to-day developer value.
 - Regression coverage from real bugs; keep `fmt`/`clippy`/tests/conformance green.
 
 ### P1. SSH / remote workflow depth
-- Make SSH/`buff` first-class: jump-host fields, tunnel status/reconnect, clearer profile diagnostics.
 - Directory/multi-file transfer UI (the CLI already has `buff transfer`), later optional native SFTP browser/key vault.
 - Remote shell integration polish and profile/session restore behavior.
 

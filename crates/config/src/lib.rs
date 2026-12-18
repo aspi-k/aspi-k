@@ -139,6 +139,7 @@ impl Config {
                 &mut profile.remote_command,
                 &mut profile.serial,
                 &mut profile.group,
+                &mut profile.jump,
             ] {
                 if let Some(value) = slot.take() {
                     let value = value.trim();
@@ -206,6 +207,8 @@ pub struct Profile {
     pub serial: Option<String>,
     /// Baud rate for a serial profile (defaults to 115200).
     pub baud: Option<u32>,
+    /// Optional SSH jump host (`-J [user@]host[:port]`) for this profile.
+    pub jump: Option<String>,
     /// SSH port-forwarding specs used by the background tunnel manager.
     /// Each entry is `L <spec>`, `R <spec>` or `D <port>` (e.g. `L 8080:localhost:80`).
     pub forwards: Vec<String>,
