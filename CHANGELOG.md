@@ -10,6 +10,11 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Per-user desktop integration**: `aspi-k --install-desktop` / palette **Install
+  desktop entry and icons** writes `~/.local/share/applications/aspi-k.desktop`
+  (Exec points at the current binary) + hicolor icons 16–1024px and refreshes
+  desktop/icon caches when tools exist.
+
 - **Keyboard copy mode** (`Ctrl+Shift+B`, palette): vi-style navigation
   (`h/j/k/l`, arrows, `0`/`$`, `g`/`G`, `w`/`b`), `v` re-anchor, `y`/Enter
   copy, `q` keep selection, `Esc` clear, overlay status hint.

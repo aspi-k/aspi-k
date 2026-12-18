@@ -33,6 +33,7 @@ sequence, not schedule.
 | **T. Tab bar options** | `[tabs]` position top/bottom/hidden, compact mode, active/inactive color overrides, Appearance controls + palette commands |
 | **U. Taskbar progress** | Linux Unity `LauncherEntry` D-Bus progress reporting from OSC 9;4 (best effort; no-op on platforms without an API) |
 | **V. Copy mode & OSC 133 UX** | Keyboard vi-style copy mode, palette prompt jump + select last command output, anchored command output selection API |
+| **W. Desktop integration** | `--install-desktop` / palette action writing per-user `.desktop` entry + hicolor icons 16–1024px and cache refresh |
 
 ## Now — post-v0.1.0 priorities
 
@@ -56,7 +57,7 @@ Ordered by day-to-day developer value.
 
 ### P1. Release & platform hardening
 - macOS signing/notarisation once credentials exist (external blocker).
-- Package/installer polish, update-channel validation, shell-installer desktop/icon integration.
+- Package/installer polish and update-channel validation.
 - macOS Secure Keyboard Entry and native menu/tray evaluation.
 - Wayland/X11 hotkey/tray behavior documentation; Wayland global-hotkey portal evaluation.
 
