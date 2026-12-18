@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Packaging metadata**: added AppStream metainfo
+  (`com.aspik.terminal.metainfo.xml`), installed it in `.deb`/AppImage layouts,
+  validated desktop/AppStream metadata in a new CI `packaging metadata` job and
+  `packaging/smoke.sh`.
 
 - **OSC 22 pointer shape**: parses `OSC 22;<shape>` (default clears), maps common
   CSS/xterm cursor names to GPUI cursor styles (text/pointer/crosshair/grab/

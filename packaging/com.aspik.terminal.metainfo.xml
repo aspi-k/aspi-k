@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.aspik.terminal</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>aspi-k</name>
+  <summary>A GPU-accelerated terminal emulator in Rust + GPUI</summary>
+  <description>
+    <p>aspi-k is a GPU-accelerated terminal emulator for developers, built in Rust with native GPUI rendering and a headless VT core.</p>
+    <p>It combines tabs, splits, profiles, SSH and serial sessions, themes, layouts and session restore with a fast Rust core and a headless VT emulator.</p>
+    <ul>
+      <li>Tabs, splits and session/layout restore</li>
+      <li>Shell, SSH (tunnels, jump hosts, transfers) and serial profiles</li>
+      <li>Shell integration with prompt marks and command output selection</li>
+      <li>Search, copy mode, link hints, hyperlinks and scrollback export</li>
+      <li>Built-in themes, font controls and command palette</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">aspi-k.desktop</launchable>
+  <url type="homepage">https://aspi-k.com</url>
+  <url type="bugtracker">https://github.com/aspi-k/aspi-k/issues</url>
+  <url type="vcs-browser">https://github.com/aspi-k/aspi-k</url>
+  <developer id="com.aspi-k">
+    <name>Gaurav Singh</name>
+  </developer>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shell</keyword>
+    <keyword>console</keyword>
+    <keyword>pty</keyword>
+  </keywords>
+  <provides>
+    <binary>aspi-k</binary>
+    <binary>buff</binary>
+  </provides>
+  <releases>
+    <release version="0.1.0" date="2026-12-16">
+      <description>
+        <p>First public release with tabs, splits, profiles, SSH, serial, themes, layouts, copy mode, shell integration and packaging.</p>
+      </description>
+    </release>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
