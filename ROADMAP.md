@@ -45,6 +45,7 @@ sequence, not schedule.
 | **AF. GUI/app smoke + command title fix** | Real-app IPC/session smoke script (`packaging/smoke-gui.sh`), headless PTY app smoke (`packaging/smoke-apps.sh`), fixed `-e` command launch default title |
 | **AG. P1 package polish** | Added validated AppStream metainfo (`com.aspik.terminal`), install in `.deb`/AppImage, CI `packaging metadata` job, smoke checks for desktop/AppStream metadata |
 | **AH. P1 conformance polish** | DECSTR soft reset + DECRQCRA checksum replies; CI now fails on esctest failure summaries; expanded gated esctest2 subset to 124 passing tests |
+| **AI. P1 platform evaluation** | Wayland GlobalShortcuts portal hotkey via ashpd + trigger translation tests; X11/macOS fallback retained; `docs/PLATFORM.md` documents Wayland portal and macOS Secure Keyboard Entry/menu/tray/dock evaluation |
 
 ## Now — reassessed plan after rows O–AC
 
@@ -66,10 +67,10 @@ baseline, then only two targeted P1 tracks.
   `fmt`/`clippy`/tests/conformance green.
 
 ### P1. Remaining targeted tracks (after P0 baseline)
-1. **Release/platform hardening**: package polish (e.g. AppStream metadata),
-   macOS Secure Keyboard Entry/native menu/tray evaluation, Wayland
-   global-hotkey portal evaluation. macOS signing/notarisation remains blocked on
-   external credentials.
+1. **Release/platform hardening**: AppStream metadata and Wayland portal hotkey
+   are done; macOS Secure Keyboard Entry/native menu/tray evaluation is
+   documented in `docs/PLATFORM.md` and deferred on GPUI API gaps. macOS
+   signing/notarisation remains blocked on external credentials.
 2. **Conformance/font polish**: more `esctest2`/`vttest` coverage, font/emoji/
    grapheme edge cases, remaining kitty keyboard edge cases (dead keys, compose,
    keypad); shell-integration edge-case audit stays ongoing.

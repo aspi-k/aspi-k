@@ -1820,6 +1820,178 @@ fn start_tray() {
 #[cfg(not(target_os = "linux"))]
 fn start_tray() {}
 
+/// Whether the current Linux session is Wayland (where X11 global-hotkey
+/// registration is unreliable or unavailable).
+#[cfg(target_os = "linux")]
+fn session_is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|value| value.eq_ignore_ascii_case("wayland"))
+        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
+}
+
+/// Translate a global-hotkey chord (e.g. `ctrl+Backquote`, `Super+Space`) into
+/// the XDG shortcuts-spec trigger syntax used by the GlobalShortcuts portal
+/// (`CTRL+grave`, `LOGO+space`).
+#[cfg(target_os = "linux")]
+fn chord_to_xdg_trigger(chord: &str) -> Option<String> {
+    fn key_name(token: &str) -> Option<String> {
+        let normalized = token.trim().to_ascii_lowercase();
+        let mapped = match normalized.as_str() {
+            "backquote" | "grave" | "`" => "grave",
+            "minus" | "-" => "minus",
+            "equal" | "=" => "equal",
+            "bracketleft" | "[" => "bracketleft",
+            "bracketright" | "]" => "bracketright",
+            "backslash" | "\\" => "backslash",
+            "semicolon" | ";" => "semicolon",
+            "quote" | "apostrophe" | "'" => "apostrophe",
+            "comma" | "," => "comma",
+            "period" | "dot" | "." => "period",
+            "slash" | "/" => "slash",
+            "space" | "spacebar" => "space",
+            "tab" => "Tab",
+            "enter" | "return" => "Return",
+            "escape" | "esc" => "Escape",
+            "backspace" => "BackSpace",
+            "delete" | "del" => "Delete",
+            "insert" | "ins" => "Insert",
+            "home" => "Home",
+            "end" => "End",
+            "pageup" | "pgup" => "Prior",
+            "pagedown" | "pgdn" => "Next",
+            "arrowup" | "up" => "Up",
+            "arrowdown" | "down" => "Down",
+            "arrowleft" | "left" => "Left",
+            "arrowright" | "right" => "Right",
+            "printscreen" | "snapshot" => "Print",
+            "pause" => "Pause",
+            "contextmenu" | "menu" => "Menu",
+            "capslock" => "Caps_Lock",
+            "numlock" => "Num_Lock",
+            "scrolllock" => "Scroll_Lock",
+            other => {
+                if let Some(digit) = other.strip_prefix("numpad")
+                    && digit.len() == 1
+                    && digit.as_bytes()[0].is_ascii_digit()
+                {
+                    return Some(format!("KP_{digit}"));
+                }
+                if let Some(number) = other.strip_prefix('f')
+                    && let Ok(number) = number.parse::<u8>()
+                    && (1..=24).contains(&number)
+                {
+                    return Some(format!("F{number}"));
+                }
+                if other.len() == 1 {
+                    let ch = other.as_bytes()[0];
+                    if ch.is_ascii_alphanumeric() {
+                        return Some(other.to_string());
+                    }
+                }
+                return None;
+            }
+        };
+        Some(mapped.to_string())
+    }
+
+    let mut modifiers: Vec<&'static str> = Vec::new();
+    let mut key: Option<String> = None;
+    for part in chord
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        let lower = part.to_ascii_lowercase();
+        let modifier = match lower.as_str() {
+            "ctrl" | "control" | "ctrlleft" | "ctrlright" | "cmdorctrl" | "commandorcontrol" => {
+                Some("CTRL")
+            }
+            "alt" | "option" | "altleft" | "altright" => Some("ALT"),
+            "shift" | "shiftleft" | "shiftright" => Some("SHIFT"),
+            "super" | "meta" | "win" | "cmd" | "command" | "logo" => Some("LOGO"),
+            _ => None,
+        };
+        if let Some(modifier) = modifier {
+            if !modifiers.contains(&modifier) {
+                modifiers.push(modifier);
+            }
+        } else {
+            if key.is_some() {
+                return None;
+            }
+            key = Some(key_name(part)?);
+        }
+    }
+    let key = key?;
+    let mut parts: Vec<String> = ["CTRL", "ALT", "SHIFT", "LOGO"]
+        .into_iter()
+        .filter(|modifier| modifiers.contains(modifier))
+        .map(str::to_string)
+        .collect();
+    parts.push(key);
+    Some(parts.join("+"))
+}
+
+/// Register the toggle hotkey through the XDG GlobalShortcuts portal
+/// (Wayland). Runs the consent dialog and event loop on a background thread so
+/// the UI never blocks; the portal session stays alive for the thread lifetime.
+#[cfg(target_os = "linux")]
+fn start_wayland_portal_hotkey(chord: String, trigger: String) -> bool {
+    std::thread::Builder::new()
+        .name("aspi-portal-hotkey".into())
+        .spawn(move || {
+            use ashpd::AppID;
+            use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
+            use futures_lite::StreamExt as _;
+            let result = futures_lite::future::block_on(async {
+                let connection = zbus::Connection::session().await?;
+                if let Ok(app_id) = "com.aspik.terminal".parse::<AppID>()
+                    && let Err(err) = ashpd::register_host_app_with_connection(
+                        connection.clone(),
+                        app_id,
+                    )
+                    .await
+                    && stats_enabled()
+                {
+                    eprintln!("aspi-k: portal host app registration failed: {err}");
+                }
+                let shortcuts = GlobalShortcuts::with_connection(connection).await?;
+                let session = shortcuts.create_session(Default::default()).await?;
+                let mut activated = Box::pin(shortcuts.receive_activated().await?);
+                let shortcut = NewShortcut::new("toggle-window", "Show or hide aspi-k")
+                    .preferred_trigger(Some(trigger.as_str()));
+                let request = shortcuts
+                    .bind_shortcuts(&session, &[shortcut], None, Default::default())
+                    .await?;
+                let bound = request.response()?;
+                if stats_enabled() {
+                    let bound_list: Vec<String> = bound
+                        .shortcuts()
+                        .iter()
+                        .map(|item| {
+                            format!("{} ({})", item.id(), item.trigger_description())
+                        })
+                        .collect();
+                    eprintln!(
+                        "aspi-k: Wayland portal hotkey bound for {chord:?}: {}",
+                        bound_list.join(", ")
+                    );
+                }
+                while let Some(event) = activated.next().await {
+                    if event.shortcut_id() == "toggle-window" {
+                        TOGGLE_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                Ok::<(), ashpd::Error>(())
+            });
+            if let Err(err) = result {
+                eprintln!(
+                    "aspi-k: Wayland global shortcut portal failed ({err}); bind a compositor shortcut to `aspi-k --toggle`"
+                );
+            }
+        })
+        .is_ok()
+}
+
 /// Register the configured global hotkey (if any) and bridge presses to the
 /// single-instance toggle flag. The returned manager must be kept alive.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1835,6 +2007,23 @@ fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
             return None;
         }
     };
+    #[cfg(target_os = "linux")]
+    if session_is_wayland() {
+        let trigger = match chord_to_xdg_trigger(&chord) {
+            Some(trigger) => trigger,
+            None => {
+                eprintln!(
+                    "aspi-k: global hotkey {chord:?} cannot be translated for the Wayland portal; bind a compositor shortcut to `aspi-k --toggle`"
+                );
+                return None;
+            }
+        };
+        if start_wayland_portal_hotkey(chord, trigger) {
+            return None;
+        }
+        eprintln!("aspi-k: could not start Wayland portal hotkey thread");
+        return None;
+    }
     let manager = match global_hotkey::GlobalHotKeyManager::new() {
         Ok(manager) => manager,
         Err(err) => {
@@ -11678,6 +11867,39 @@ mod tests {
 
     fn bytes(spec: &'static str) -> Option<Vec<u8>> {
         TerminalApp::encode_key(&Keystroke::parse(spec).expect("valid keystroke"))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn global_hotkey_chords_translate_to_xdg_trigger_syntax() {
+        assert_eq!(
+            chord_to_xdg_trigger("ctrl+Backquote").as_deref(),
+            Some("CTRL+grave")
+        );
+        assert_eq!(
+            chord_to_xdg_trigger("Super+Space").as_deref(),
+            Some("LOGO+space")
+        );
+        assert_eq!(
+            chord_to_xdg_trigger("ctrl+shift+alt+F5").as_deref(),
+            Some("CTRL+ALT+SHIFT+F5")
+        );
+        assert_eq!(chord_to_xdg_trigger("ctrl+a").as_deref(), Some("CTRL+a"));
+        assert_eq!(
+            chord_to_xdg_trigger("Ctrl+PageDown").as_deref(),
+            Some("CTRL+Next")
+        );
+        assert_eq!(
+            chord_to_xdg_trigger("Meta+Numpad5").as_deref(),
+            Some("LOGO+KP_5")
+        );
+        assert_eq!(
+            chord_to_xdg_trigger("ctrl+ctrl+Backquote").as_deref(),
+            Some("CTRL+grave")
+        );
+        assert_eq!(chord_to_xdg_trigger("ctrl+a+b"), None);
+        assert_eq!(chord_to_xdg_trigger("ctrl+UnknownKey"), None);
+        assert_eq!(chord_to_xdg_trigger("Backquote"), Some("grave".to_string()));
     }
 
     #[test]

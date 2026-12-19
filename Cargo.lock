@@ -286,11 +286,13 @@ name = "aspi-k"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd 0.13.13",
  "aspi-k-config",
  "aspi-k-pty",
  "aspi-k-themes",
  "aspi-k-view",
  "aspi-k-vt",
+ "futures-lite",
  "global-hotkey",
  "gpui",
  "gpui_platform",
