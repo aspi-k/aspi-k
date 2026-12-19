@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Smart selection**: double-click now selects URLs/paths/emails/IPs/words
+  smartly (delimiter/trailing-punctuation aware), triple-click selects the line
+  to its last non-blank cell; added `Terminal::select_range` for inclusive
+  multi-row ranges and unit tests for smart spans/range selection.
 - **Symbol maps**: added `[font.symbol_map]` (Unicode ranges like
   `U+E0A0-U+E0A3` or comma-separated ranges -> font family); view splits styled
   runs per symbol family and shapes mapped glyphs with that family, cache keys

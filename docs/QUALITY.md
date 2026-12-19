@@ -37,8 +37,9 @@ Automated robustness coverage includes:
 - large bracketed paste preparation
 - malformed session/layout lines, session/window geometry round trips
 - unicode ZWJ/flag/combining edge cases, combining marks/variation selectors
-  preserved through snapshots/exports/shaping/accessibility, shell integration
-  idempotence/zsh real-ZDOTDIR wrappers/remote XDG hook paths, kitty key encoding
+  preserved through snapshots/exports/shaping/accessibility, smart double/triple
+  click selection spans, shell integration idempotence/zsh real-ZDOTDIR
+  wrappers/remote XDG hook paths, kitty key encoding
   (keypad/media functional keys, dead-key suppression, single/multi-codepoint
   compose), OSC 22 pointer shape, synchronized output, protocol queries
 
