@@ -26,6 +26,9 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **DECALN semantics**: `ESC # 8` now also homes the cursor, clears origin
+  mode and resets scroll margins (in both the tap and emulator scroll region);
+  added unit test and expanded gated esctest2 CI subset to 160 passing tests.
 - **Shell integration audit**: bash/zsh/fish integration scripts are now
   idempotent when sourced twice; zsh `ZDOTDIR` wrappers expose the real
   `ZDOTDIR` while sourcing user config files and restore the wrapper afterward;
