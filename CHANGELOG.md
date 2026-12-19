@@ -26,6 +26,12 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Kitty keyboard edge cases**: added keypad and media functional-key
+  codepoints (KP_0–9, operators, navigation, media/volume keys), legacy keypad
+  aliases, dead-key suppression while composing, single-codepoint compose
+  encoding (including report-all-keys mode), and multi-codepoint compose
+  pass-through without dropping combining marks; added tests. Documented GPUI's
+  Linux keypad-prefix limitation in the manual keyboard matrix.
 - **Wayland global hotkey portal**: on Wayland, the configured toggle hotkey is
   registered through `org.freedesktop.portal.GlobalShortcuts` (`ashpd`, same
   D-Bus connection as host-app registration `com.aspik.terminal`), with chord →

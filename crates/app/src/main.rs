@@ -10396,6 +10396,27 @@ impl TerminalApp {
             "pageup" => "\x1b[5~".to_string(),
             "pagedown" => "\x1b[6~".to_string(),
             "delete" => "\x1b[3~".to_string(),
+            // Keypad key names that some platforms/tests pass explicitly. On
+            // Linux GPUI strips the `kp_` prefix and delivers regular names, so
+            // these are mostly portable fallbacks.
+            "kp_0" | "numpad0" | "numpad_0" => "0".to_string(),
+            "kp_1" | "numpad1" | "numpad_1" => "1".to_string(),
+            "kp_2" | "numpad2" | "numpad_2" => "2".to_string(),
+            "kp_3" | "numpad3" | "numpad_3" => "3".to_string(),
+            "kp_4" | "numpad4" | "numpad_4" => "4".to_string(),
+            "kp_5" | "numpad5" | "numpad_5" => "5".to_string(),
+            "kp_6" | "numpad6" | "numpad_6" => "6".to_string(),
+            "kp_7" | "numpad7" | "numpad_7" => "7".to_string(),
+            "kp_8" | "numpad8" | "numpad_8" => "8".to_string(),
+            "kp_9" | "numpad9" | "numpad_9" => "9".to_string(),
+            "kp_decimal" | "numpaddecimal" | "numpad_decimal" | "kp_period" => ".".to_string(),
+            "kp_divide" | "numpaddivide" | "numpad_divide" | "kp_div" => "/".to_string(),
+            "kp_multiply" | "numpadmultiply" | "numpad_multiply" | "kp_mul" => "*".to_string(),
+            "kp_subtract" | "numpadsubtract" | "numpad_subtract" | "kp_sub" => "-".to_string(),
+            "kp_add" | "numpadadd" | "numpad_add" | "kp_plus" => "+".to_string(),
+            "kp_equal" | "numpadequal" | "numpad_equal" => "=".to_string(),
+            "kp_separator" | "numpadseparator" | "numpad_separator" => ",".to_string(),
+            "kp_enter" | "numpadenter" | "numpad_enter" => "\r".to_string(),
             // Ctrl+letter -> C0 control code (Ctrl+A = 0x01 ... Ctrl+Z = 0x1a).
             _ if ctrl && keystroke.key.chars().count() == 1 => {
                 let ch = keystroke.key.chars().next()?;
@@ -10447,7 +10468,74 @@ impl TerminalApp {
 
     /// Kitty functional key codepoints from the protocol's private-use table.
     fn kitty_functional_key(key: &str) -> Option<u32> {
-        match key {
+        let lower = key.to_ascii_lowercase();
+        let keypad = lower
+            .strip_prefix("kp_")
+            .or_else(|| lower.strip_prefix("numpad_"))
+            .or_else(|| lower.strip_prefix("numpad"))
+            .or_else(|| lower.strip_prefix("kp"));
+        if let Some(pad) = keypad {
+            let mapped = match pad {
+                "0" => Some(57399),
+                "1" => Some(57400),
+                "2" => Some(57401),
+                "3" => Some(57402),
+                "4" => Some(57403),
+                "5" => Some(57404),
+                "6" => Some(57405),
+                "7" => Some(57406),
+                "8" => Some(57407),
+                "9" => Some(57408),
+                "decimal" | "period" | "." => Some(57409),
+                "divide" | "div" | "/" => Some(57410),
+                "multiply" | "mul" | "*" => Some(57411),
+                "subtract" | "sub" | "-" => Some(57412),
+                "add" | "plus" | "+" => Some(57413),
+                "enter" | "return" => Some(57414),
+                "equal" | "=" => Some(57415),
+                "separator" | "," => Some(57416),
+                "left" => Some(57417),
+                "right" => Some(57418),
+                "up" => Some(57419),
+                "down" => Some(57420),
+                "pageup" | "prior" => Some(57421),
+                "pagedown" | "next" => Some(57422),
+                "home" => Some(57423),
+                "end" => Some(57424),
+                "insert" => Some(57425),
+                "delete" => Some(57426),
+                "begin" | "center" => Some(57427),
+                _ => None,
+            };
+            if mapped.is_some() {
+                return mapped;
+            }
+        }
+        let compact = lower.replace(['_', '-'], "");
+        let media = match compact.as_str() {
+            "xf86audioplay" | "audioplay" | "mediaplay" => Some(57428),
+            "xf86audiopause" | "audiopause" | "mediapause" => Some(57429),
+            "xf86audioplaypause" | "audioplaypause" | "mediaplaypause" => Some(57430),
+            "xf86audioreverse" | "audioreverse" | "mediareverse" => Some(57431),
+            "xf86audiostop" | "audiostop" | "mediastop" => Some(57432),
+            "xf86audioforward" | "audioforward" | "mediafastforward" => Some(57433),
+            "xf86audiorewind" | "audiorewind" | "mediarewind" => Some(57434),
+            "xf86audionext" | "audionext" | "mediatracknext" => Some(57435),
+            "xf86audioprev" | "audioprev" | "mediatrackprevious" => Some(57436),
+            "xf86audiorecord" | "audiorecord" | "mediarecord" => Some(57437),
+            "xf86audiolowervolume" | "audiolowervolume" | "lowervolume" | "medialowervolume" => {
+                Some(57438)
+            }
+            "xf86audioraisevolume" | "audioraisevolume" | "raisevolume" | "mediaraisevolume" => {
+                Some(57439)
+            }
+            "xf86audiomute" | "audiomute" | "mutevolume" | "mediamutevolume" => Some(57440),
+            _ => None,
+        };
+        if media.is_some() {
+            return media;
+        }
+        match lower.as_str() {
             "escape" => Some(27),
             "enter" => Some(13),
             "tab" => Some(9),
@@ -10468,7 +10556,7 @@ impl TerminalApp {
             "printscreen" | "print_screen" => Some(57361),
             "pause" => Some(57362),
             "menu" => Some(57363),
-            _ if key.starts_with('f') => key[1..]
+            _ if lower.starts_with('f') => lower[1..]
                 .parse::<u32>()
                 .ok()
                 .filter(|n| (1..=35).contains(n))
@@ -10501,6 +10589,18 @@ impl TerminalApp {
         let shift = keystroke.modifiers.shift;
         let platform = keystroke.modifiers.platform;
         let key = keystroke.key.as_str();
+        // Compose can produce multi-codepoint text (e.g. base letter + combining
+        // mark). Emit it as UTF-8 text rather than collapsing it to one codepoint.
+        if let Some(text) = keystroke.key_char.as_deref()
+            && text.chars().count() > 1
+        {
+            let mut bytes = Vec::with_capacity(text.len() + 1);
+            if alt {
+                bytes.push(0x1b);
+            }
+            bytes.extend_from_slice(text.as_bytes());
+            return Some(bytes);
+        }
         let functional = Self::kitty_functional_key(key);
         let use_csi = flags & 8 != 0
             || flags & 2 != 0
@@ -12308,6 +12408,92 @@ mod keymap_tests {
                 value: None
             })),
             Some(0.0)
+        );
+    }
+
+    #[test]
+    fn kitty_keypad_and_media_functional_keys_are_encoded() {
+        assert_eq!(
+            kitty("kp_0", 1, 1).as_deref(),
+            Some(b"\x1b[57399u".as_slice())
+        );
+        assert_eq!(
+            kitty("numpad5", 1, 1).as_deref(),
+            Some(b"\x1b[57404u".as_slice())
+        );
+        assert_eq!(
+            kitty("kp_decimal", 1, 1).as_deref(),
+            Some(b"\x1b[57409u".as_slice())
+        );
+        assert_eq!(
+            kitty("kp_enter", 1, 1).as_deref(),
+            Some(b"\x1b[57414u".as_slice())
+        );
+        assert_eq!(
+            kitty("kp_add", 1, 1).as_deref(),
+            Some(b"\x1b[57413u".as_slice())
+        );
+        assert_eq!(
+            kitty("KP_BEGIN", 1, 1).as_deref(),
+            Some(b"\x1b[57427u".as_slice())
+        );
+        assert_eq!(
+            kitty("xf86audioplay", 1, 1).as_deref(),
+            Some(b"\x1b[57428u".as_slice())
+        );
+        let mute = ks_with_char(false, false, false, "media_mute_volume", None);
+        assert_eq!(
+            TerminalApp::encode_key_with_mode(&mute, 1, 1).as_deref(),
+            Some(b"\x1b[57440u".as_slice())
+        );
+        // Legacy keypad names fall back to their text/control meaning.
+        assert_eq!(kitty("kp_4", 0, 1).as_deref(), Some(b"4".as_slice()));
+        assert_eq!(
+            kitty("numpad_enter", 0, 1).as_deref(),
+            Some(b"\r".as_slice())
+        );
+        assert_eq!(kitty("kp_subtract", 0, 1).as_deref(), Some(b"-".as_slice()));
+    }
+
+    #[test]
+    fn dead_keys_and_compose_results_encode_without_loss() {
+        let dead = ks_with_char(false, false, false, "dead_acute", None);
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&dead, 0, 1, false),
+            None
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&dead, 1, 1, false),
+            None
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&dead, 8, 1, false),
+            None
+        );
+
+        let composed = ks_with_char(false, false, false, "eacute", Some("é"));
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&composed, 0, 1, false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&composed, 1, 1, false),
+            Some("é".as_bytes().to_vec())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&composed, 8, 1, false).as_deref(),
+            Some(b"\x1b[233u".as_slice())
+        );
+
+        // Multi-codepoint compose (base + combining mark) must keep both chars.
+        let combined = ks_with_char(false, false, false, "e", Some("e\u{301}"));
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&combined, 0, 1, false).as_deref(),
+            Some("e\u{301}".as_bytes())
+        );
+        assert_eq!(
+            TerminalApp::encode_key_with_options(&combined, 8, 1, false).as_deref(),
+            Some("e\u{301}".as_bytes())
         );
     }
 

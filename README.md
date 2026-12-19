@@ -140,7 +140,8 @@ The current tree implements the following and covers it with the test suite
   and blink, **desktop notifications** (OSC 99 chunks/base64, OSC 777, OSC 9),
   search, scrollback with a click/drag scrollbar, font fallback,
   font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,
-  alternate keys, associated text), **OSC 52 clipboard** (writes always; reads
+  alternate keys, associated text, keypad/media functional keys, compose/
+  dead-key text handling), **OSC 52 clipboard** (writes always; reads
   opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
   prompt/output anchors, exit code; palette can copy last command/output or
   scroll to output), SGR underline variants (single/double/curly/dotted/dashed)
