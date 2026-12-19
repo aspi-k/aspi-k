@@ -66,6 +66,9 @@ app on a real display and verify interactively in each program:
   physical `kp_` prefix, so keypad events can arrive as regular key names)
 - clipboard: OSC 52 store/load, bracketed paste, multi-line paste confirm,
   primary selection/middle-click where applicable
+- settings panel: check every page (General/Profiles/Appearance/Layouts/Keys)
+  at default and small window sizes — action buttons and switch values must stay
+  inside the panel, full labels visible, font picker opens and option clicks apply
 - tabs/splits: focus switching, wheel/touchpad scroll over an unfocused pane
   scrolls that pane only, close confirmation with running jobs, layout
   save/apply, session restore across multiple windows; drag each divider of a

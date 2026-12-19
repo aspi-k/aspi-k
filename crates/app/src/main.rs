@@ -9331,19 +9331,22 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_1()
+                                    .min_w(px(0.0))
                                     .flex_col()
                                     .gap_0p5()
-                                    .child(SharedString::from(format!(
-                                        "{}{name}{}",
-                                        profile
-                                            .group
-                                            .as_deref()
-                                            .map(|group| format!("[{group}] "))
-                                            .unwrap_or_default(),
-                                        if is_default { " (default)" } else { "" }
-                                    )))
+                                    .child(div().truncate().child(SharedString::from(format!(
+                                            "{}{name}{}",
+                                            profile
+                                                .group
+                                                .as_deref()
+                                                .map(|group| format!("[{group}] "))
+                                                .unwrap_or_default(),
+                                            if is_default { " (default)" } else { "" }
+                                        ))))
                                     .child(
                                         div()
+                                            .truncate()
                                             .text_color(rgb(0x0093_a4bb))
                                             .child(SharedString::from(summary)),
                                     ),
@@ -9351,6 +9354,7 @@ impl TerminalApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_none()
                                     .items_center()
                                     .gap_1()
                                     .child(
@@ -9752,6 +9756,68 @@ impl TerminalApp {
                     .gap_2()
                     .px_3()
                     .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Font")
+                            .child(div().truncate().text_color(rgb(0x0093_a4bb)).child(
+                                SharedString::from(format!(
+                                    "{family} · {fallbacks}{contrast_summary}"
+                                )),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("font-choose")
+                                    .role(Role::Button)
+                                    .aria_label("Choose font family")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(cx.listener(|this, _e, _w, cx| {
+                                        this.open_font_picker(cx);
+                                    }))
+                                    .child("Choose font…"),
+                            )
+                            .child(
+                                div()
+                                    .id("font-edit")
+                                    .role(Role::Button)
+                                    .aria_label("Edit font settings")
+                                    .cursor(CursorStyle::PointingHand)
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(TAB_IDLE))
+                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                    .on_click(
+                                        cx.listener(|this, _e, _w, cx| this.open_font_form(cx)),
+                                    )
+                                    .child("Advanced…"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
                     .child("Ligatures")
                     .child(
                         div()
@@ -9879,70 +9945,18 @@ impl TerminalApp {
                     .px_3()
                     .py_1()
                     .child(
-                        div().flex().flex_col().gap_0p5().child("Font").child(
-                            div()
-                                .text_color(rgb(0x0093_a4bb))
-                                .child(SharedString::from(format!(
-                                    "{family} · {fallbacks}{contrast_summary}"
-                                ))),
-                        ),
-                    )
-                    .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id("font-choose")
-                                    .role(Role::Button)
-                                    .aria_label("Choose font family")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(4.0))
-                                    .bg(rgb(TAB_IDLE))
-                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(cx.listener(|this, _e, _w, cx| {
-                                        this.open_font_picker(cx);
-                                    }))
-                                    .child("Choose…"),
-                            )
-                            .child(
-                                div()
-                                    .id("font-edit")
-                                    .role(Role::Button)
-                                    .aria_label("Edit font")
-                                    .cursor(CursorStyle::PointingHand)
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(4.0))
-                                    .bg(rgb(TAB_IDLE))
-                                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                                    .on_click(
-                                        cx.listener(|this, _e, _w, cx| this.open_font_form(cx)),
-                                    )
-                                    .child("Edit…"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .child(
-                        div()
-                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex_col()
                             .gap_0p5()
                             .child("Theme import & colours")
-                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
-                                format!("{import} · {override_count} override(s)"),
-                            ))),
+                            .child(div().truncate().text_color(rgb(0x0093_a4bb)).child(
+                                SharedString::from(format!(
+                                    "{import} · {override_count} override(s)"
+                                )),
+                            )),
                     )
                     .child(
                         div()
@@ -10008,12 +10022,14 @@ impl TerminalApp {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex_col()
                             .gap_0p5()
-                            .child(SharedString::from(format!(
+                            .child(div().truncate().child(SharedString::from(format!(
                                 "{name}{}",
                                 if is_default { " (default)" } else { "" }
-                            )))
+                            ))))
                             .child(
                                 div()
                                     .text_color(rgb(0x0093_a4bb))
@@ -10023,6 +10039,7 @@ impl TerminalApp {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap_1()
                             .child(
@@ -10223,15 +10240,21 @@ impl TerminalApp {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .items_center()
                             .gap_2()
                             .child(
                                 div()
-                                    .min_w(px(120.0))
+                                    .w(px(170.0))
+                                    .flex_none()
                                     .child(SharedString::from(action.clone())),
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .truncate()
                                     .text_color(rgb(if conflicts.is_empty() {
                                         0x00a9_b9cf
                                     } else {
@@ -10247,6 +10270,7 @@ impl TerminalApp {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap_1()
                             .child(
@@ -10313,7 +10337,11 @@ impl TerminalApp {
             .children(rows)
     }
 
-    fn render_settings(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings(
+        &mut self,
+        window_size: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let current_page = self.settings_page;
         let tabs: Vec<_> = [
             (SettingsPage::General, "General"),
@@ -10358,6 +10386,9 @@ impl TerminalApp {
             SettingsPage::Layouts => self.render_settings_layouts(cx).into_any_element(),
             SettingsPage::Keys => self.render_settings_keys(cx).into_any_element(),
         };
+        let panel_width = (f32::from(window_size.width) - 96.0).clamp(440.0, 780.0);
+        let panel_height = (f32::from(window_size.height) - 24.0).clamp(320.0, 660.0);
+        let content_max_height = (panel_height - 128.0).max(160.0);
         let mut panel =
             div()
                 .id("settings-panel")
@@ -10365,14 +10396,14 @@ impl TerminalApp {
                 .aria_label("Settings")
                 .occlude()
                 .absolute()
-                .top(px(48.0))
+                .top(px(12.0))
                 .right(px(32.0))
                 .flex()
                 .flex_col()
                 .gap_1()
                 .p_2()
-                .w(px(520.0))
-                .max_h(px(480.0))
+                .w(px(panel_width))
+                .max_h(px(panel_height))
                 .rounded(px(8.0))
                 .bg(rgb(0x001a_2432))
                 .border_1()
@@ -10437,8 +10468,9 @@ impl TerminalApp {
                     .flex_col()
                     .gap_1()
                     .min_h(px(0.0))
+                    .pr_1()
                     .id("settings-content")
-                    .max_h(px(360.0))
+                    .max_h(px(content_max_height))
                     .overflow_y_scroll()
                     .child(content),
             )
@@ -10447,6 +10479,7 @@ impl TerminalApp {
                     .id("settings-close")
                     .role(Role::Button)
                     .aria_label("Done")
+                    .flex_none()
                     .flex()
                     .justify_center()
                     .px_3()
@@ -10485,6 +10518,8 @@ impl TerminalApp {
                     .role(Role::ListBoxOption)
                     .aria_label(name.clone())
                     .aria_selected(selected)
+                    .w_full()
+                    .truncate()
                     .px_3()
                     .py_1()
                     .rounded(px(4.0))
@@ -10504,13 +10539,13 @@ impl TerminalApp {
             .aria_label("Choose font family")
             .occlude()
             .absolute()
-            .top(px(110.0))
-            .left(px(150.0))
+            .top(px(120.0))
+            .left(px(140.0))
             .flex()
             .flex_col()
             .gap_1()
             .p_2()
-            .w(px(360.0))
+            .w(px(420.0))
             .rounded(px(8.0))
             .bg(rgb(0x001a_2432))
             .border_1()
@@ -12957,7 +12992,7 @@ impl Render for TerminalApp {
                 shell.child(self.render_commands(cx))
             })
             .when(self.settings_open, |shell| {
-                shell.child(self.render_settings(cx))
+                shell.child(self.render_settings(window_size, cx))
             })
             .when_some(self.form.clone(), |shell, form| {
                 shell.child(self.render_form(&form, cx))

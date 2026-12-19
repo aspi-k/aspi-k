@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Settings layout across all pages**: settings panel is now responsive and
+  fills most of the window (up to 780px wide / 660px tall, with a taller scroll
+  area). Profile rows and Layout rows use flexible/truncated text with
+  non-shrinking action buttons; Appearance font row is moved above ligatures/tab
+  settings with visible “Choose font…” / “Advanced…” buttons (font picker
+  verified clickable and shown wider); Keys rows give full action names and
+  space for chords while buttons stay visible.
 - **Pointer-targeted scrolling**: mouse-wheel/touchpad scrolling now scrolls the
   pane under the pointer instead of whichever pane has keyboard focus; wheel
   events still go to mouse-reporting applications in that pane. Regression test
