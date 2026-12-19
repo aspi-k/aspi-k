@@ -44,8 +44,12 @@ jobs:
         run: |
           APPIMAGETOOL="$PWD/appimagetool" ARCH=x86_64 \
             packaging/build-appimage.sh staging/aspi-k "${TAG#v}" dist-packages
+      - name: Generate Linux package checksums
+        run: |
+          cd dist-packages
+          for f in *.deb *.AppImage; do sha256sum "$f" > "$f.sha256"; done
       - name: Upload Linux packages to release
-        run: gh release upload "$TAG" dist-packages/*.deb dist-packages/*.AppImage --clobber
+        run: gh release upload "$TAG" dist-packages/*.deb dist-packages/*.AppImage dist-packages/*.sha256 --clobber
 
   macos-dmgs:
     name: dmg
@@ -80,5 +84,9 @@ jobs:
               --password "$APPLE_APP_PASSWORD" --wait
             xcrun stapler staple "$dmg"
           done
+      - name: Generate DMG checksums
+        run: |
+          cd dist-packages
+          for f in *.dmg; do shasum -a 256 "$f" > "$f.sha256"; done
       - name: Upload DMGs to release
-        run: gh release upload "$TAG" dist-packages/*.dmg --clobber
+        run: gh release upload "$TAG" dist-packages/*.dmg dist-packages/*.sha256 --clobber
