@@ -604,8 +604,19 @@ and rc hook lines (and local setup markers).
 
 ## Development
 
+The installed app and a development build share `~/.config/aspi-k/` by default.
+Keep them separate with the dev runner, which points `ASPI_CONFIG` at
+`~/.config/aspi-k-dev/config.toml` (session, layouts, IPC socket and shell
+integration scripts live beside it):
+
 ```bash
-cargo run -p aspi-k
+scripts/dev.sh                  # cargo run -p aspi-k with isolated dev state
+ASPI_DEV_COPY_CONFIG=1 scripts/dev.sh   # once: copy config.toml into dev dir
+# or manually:
+ASPI_CONFIG="$HOME/.config/aspi-k-dev/config.toml" cargo run -p aspi-k
+```
+
+```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked

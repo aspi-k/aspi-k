@@ -29,8 +29,9 @@ rustup component add rustfmt clippy
 # Dev tooling
 cargo install cargo-deny cargo-audit git-cliff
 
-# Build and run
-cargo run -p aspi-k
+# Build and run (dev runner keeps a separate config/session from an installed app)
+scripts/dev.sh
+# or: ASPI_CONFIG="$HOME/.config/aspi-k-dev/config.toml" cargo run -p aspi-k
 
 # The checks CI runs
 cargo fmt --all --check

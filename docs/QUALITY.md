@@ -67,7 +67,9 @@ app on a real display and verify interactively in each program:
 - clipboard: OSC 52 store/load, bracketed paste, multi-line paste confirm,
   primary selection/middle-click where applicable
 - tabs/splits: focus switching, close confirmation with running jobs, layout
-  save/apply, session restore across multiple windows
+  save/apply, session restore across multiple windows; drag each divider of a
+  4-pane nested layout while output is streaming and verify the panes resize
+  in place (no duplicated/frozen pane or ghost frame) and the PTY grid updates
 
 ## Window/compositor matrix (manual)
 

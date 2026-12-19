@@ -10,6 +10,12 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Development state isolation**: added `scripts/dev.sh` (and documented
+  `ASPI_CONFIG`) so `cargo run -p aspi-k` uses `~/.config/aspi-k-dev/` and no
+  longer shares config, session, layouts or IPC socket with the installed app.
+- **Split divider drag fix**: divider span now uses the full allocation of all
+  leaves under the split instead of the first pane, fixing jumpy/wrong-resizing
+  drags in nested four-pane layouts; dividers have stable element ids.
 - **README user guide**: added a plain-language “What's new in v0.2.0” and
   “At a glance” section, refreshed and ranked the terminal comparison table
   (aspi-k #1, then closest peers), added a category-level capability comparison

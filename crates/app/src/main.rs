@@ -162,6 +162,9 @@ const SHADOW_INSET: f32 = 8.0;
 /// Thickness of the border band that shows a resize cursor and starts a resize.
 const RESIZE_BAND: f32 = SHADOW_INSET + 6.0;
 
+/// Thickness of split dividers in pixels (must match `render_tree`).
+const DIVIDER_SIZE: f32 = 4.0;
+
 /// Upper bound on how much pty output one tick consumes per tab (invariant I7).
 const MAX_CHUNKS_PER_TICK: usize = 64;
 const MAX_BYTES_PER_TICK: usize = 256 * 1024;
@@ -3715,6 +3718,42 @@ struct DividerDrag {
     span: f32,
 }
 
+/// Pixel span of the split containing `geometries`, measured from the outer
+/// edges of its leaves. Interior dividers are already part of that extent; the
+/// dragged split's own divider is excluded because flex-grow shares only the
+/// remaining content box.
+fn divider_axis_span(
+    geometries: &[aspi_k_view::GridGeometry],
+    direction: split::Direction,
+) -> Option<f32> {
+    let first = geometries.first()?;
+    let (min, max) = match direction {
+        split::Direction::Horizontal => {
+            let min = geometries
+                .iter()
+                .map(|g| g.origin_x)
+                .fold(first.origin_x, f32::min);
+            let max = geometries
+                .iter()
+                .map(|g| g.origin_x + g.width)
+                .fold(first.origin_x + first.width, f32::max);
+            (min, max)
+        }
+        split::Direction::Vertical => {
+            let min = geometries
+                .iter()
+                .map(|g| g.origin_y)
+                .fold(first.origin_y, f32::min);
+            let max = geometries
+                .iter()
+                .map(|g| g.origin_y + g.height)
+                .fold(first.origin_y + first.height, f32::max);
+            (min, max)
+        }
+    };
+    Some((max - min - DIVIDER_SIZE).max(1.0))
+}
+
 #[derive(Debug, Clone)]
 struct HintTarget {
     label: String,
@@ -5067,7 +5106,17 @@ impl TerminalApp {
                 let r = *ratio;
                 let drag_path = path.to_vec();
                 let drag_direction = *direction;
+                let divider_id = if drag_path.is_empty() {
+                    "split-divider-root".to_string()
+                } else {
+                    let suffix: String = drag_path
+                        .iter()
+                        .map(|second| if *second { '1' } else { '0' })
+                        .collect();
+                    format!("split-divider-{suffix}")
+                };
                 let divider = div()
+                    .id(SharedString::from(divider_id))
                     .flex_none()
                     .bg(rgb(0x002a_3442))
                     .cursor(match drag_direction {
@@ -5104,7 +5153,7 @@ impl TerminalApp {
                                 .h_full()
                                 .child(a),
                         )
-                        .child(divider.w(px(4.0)).h_full())
+                        .child(divider.w(px(DIVIDER_SIZE)).h_full())
                         .child(
                             div()
                                 .flex()
@@ -5130,7 +5179,7 @@ impl TerminalApp {
                                 .w_full()
                                 .child(a),
                         )
-                        .child(divider.w_full().h(px(4.0)))
+                        .child(divider.w_full().h(px(DIVIDER_SIZE)))
                         .child(
                             div()
                                 .flex()
@@ -5155,17 +5204,27 @@ impl TerminalApp {
         cx: &mut Context<Self>,
     ) {
         let tab = self.active.min(self.tabs.len().saturating_sub(1));
-        let Some(leaf) = self.tabs.get(tab).and_then(|t| t.tree.leaf_under(path)) else {
+        let Some(tree) = self.tabs.get(tab).map(|tab| &tab.tree) else {
             return;
         };
-        let Some(geom) = self.tabs[tab].pane(leaf).layout.geometry() else {
+        // Measure the whole split allocation from every leaf below it. Using only
+        // the first leaf's pane width/height was wrong for nested same-direction
+        // splits (e.g. four columns), making the divider jump at 2x pointer speed.
+        let Some(leaves) = tree.leaves_under(path) else {
             return;
         };
-        let (start, dim) = match direction {
-            split::Direction::Horizontal => (f32::from(position.x), geom.width),
-            split::Direction::Vertical => (f32::from(position.y), geom.height),
+        let geometries: Vec<_> = leaves
+            .iter()
+            .filter_map(|id| self.tabs[tab].panes.get(id)?.layout.geometry())
+            .collect();
+        let Some(span) = divider_axis_span(&geometries, direction) else {
+            return;
         };
-        if dim <= 0.0 || ratio <= 0.0 {
+        let start = match direction {
+            split::Direction::Horizontal => f32::from(position.x),
+            split::Direction::Vertical => f32::from(position.y),
+        };
+        if span <= 0.0 || ratio <= 0.0 {
             return;
         }
         self.divider_drag = Some(DividerDrag {
@@ -5174,7 +5233,7 @@ impl TerminalApp {
             direction,
             start,
             start_ratio: ratio,
-            span: dim / ratio,
+            span,
         });
         cx.notify();
     }
@@ -14390,5 +14449,53 @@ mod keymap_tests {
                 "unmodified default chord: {chord}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod divider_drag_tests {
+    use super::*;
+    use aspi_k_view::GridGeometry;
+
+    fn geom(x: f32, y: f32, w: f32, h: f32) -> GridGeometry {
+        GridGeometry {
+            origin_x: x,
+            origin_y: y,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            cols: 10,
+            rows: 10,
+            width: w,
+            height: h,
+        }
+    }
+
+    #[test]
+    fn divider_span_uses_all_leaves_for_nested_splits() {
+        // Four equal columns in a 1000px-wide split, 4px dividers between them.
+        let cols = vec![
+            geom(0.0, 0.0, 246.0, 400.0),
+            geom(250.0, 0.0, 246.0, 400.0),
+            geom(500.0, 0.0, 246.0, 400.0),
+            geom(750.0, 0.0, 246.0, 400.0),
+        ];
+        let span = divider_axis_span(&cols, split::Direction::Horizontal).unwrap();
+        // Leaf outer edges span 996px; excluding the dragged split's 4px
+        // divider leaves 992px for the flex-grow shares (not 246/0.5).
+        assert!((span - 992.0).abs() < 0.01, "span was {span}");
+
+        let rows = vec![geom(0.0, 0.0, 500.0, 196.0), geom(0.0, 200.0, 500.0, 196.0)];
+        let span = divider_axis_span(&rows, split::Direction::Vertical).unwrap();
+        assert!((span - 392.0).abs() < 0.01, "span was {span}");
+    }
+
+    #[test]
+    fn split_tree_leaves_under_matches_drag_paths() {
+        let mut tree = split::SplitTree::new();
+        let one = tree.split(0, split::Direction::Horizontal).unwrap();
+        let two = tree.split(one, split::Direction::Horizontal).unwrap();
+        assert_eq!(tree.leaves_under(&[]), Some(vec![0, one, two]));
+        assert_eq!(tree.leaves_under(&[true]), Some(vec![one, two]));
+        assert_eq!(tree.leaves_under(&[false]), None);
     }
 }
