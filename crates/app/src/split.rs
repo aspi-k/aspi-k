@@ -156,6 +156,27 @@ impl SplitTree {
         }
     }
 
+    /// Every leaf below the split reached by `path`, in visual order. Returns
+    /// `None` if the path does not lead to a split.
+    #[must_use]
+    pub fn leaves_under(&self, path: &[bool]) -> Option<Vec<usize>> {
+        let mut node = &self.root;
+        for &go_second in path {
+            match node {
+                Node::Split { first, second, .. } => {
+                    node = if go_second { second } else { first };
+                }
+                Node::Leaf(_) => return None,
+            }
+        }
+        if matches!(node, Node::Leaf(_)) {
+            return None;
+        }
+        let mut out = Vec::new();
+        collect_leaves(node, &mut out);
+        Some(out)
+    }
+
     /// The first leaf below the node reached by `path`, for geometry lookups.
     #[must_use]
     pub fn leaf_under(&self, path: &[bool]) -> Option<usize> {
@@ -663,6 +684,17 @@ mod equal_split_tests {
         let row: Vec<_> = got.iter().filter(|(id, _)| *id == 0 || *id == 3).collect();
         let sum: f32 = row.iter().map(|(_, s)| *s).sum();
         assert!((sum - 1.0 / 3.0).abs() < 1e-5, "band is {sum}");
+    }
+
+    #[test]
+    fn leaves_under_collects_subtree_in_order() {
+        let mut tree = SplitTree::new();
+        let one = tree.split(0, Direction::Horizontal).unwrap();
+        let two = tree.split(one, Direction::Horizontal).unwrap();
+        assert_eq!(tree.leaves_under(&[]), Some(vec![0, one, two]));
+        assert_eq!(tree.leaves_under(&[true]), Some(vec![one, two]));
+        assert_eq!(tree.leaves_under(&[false]), None);
+        assert_eq!(tree.leaves_under(&[true, true]), None);
     }
 
     #[test]
