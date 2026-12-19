@@ -297,6 +297,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "regex",
  "serde_json",
  "serial2",
  "sha2",
@@ -309,6 +310,7 @@ version = "0.1.0"
 dependencies = [
  "aspi-k-themes",
  "aspi-k-vt",
+ "regex",
  "serde",
  "toml 1.2.3+spec-1.1.0",
 ]

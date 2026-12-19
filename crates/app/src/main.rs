@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use aspi_k_config::Config;
+use aspi_k_config::{Config, Trigger, TriggerAction};
 use aspi_k_pty::{Exit, Pty, PtyConfig, default_shell};
 use aspi_k_view::{LayoutWatcher, RowCache, ShapedCache, TerminalView};
 use aspi_k_vt::{
@@ -202,6 +202,248 @@ fn pointer_cursor_for_shape(shape: Option<&str>) -> gpui::CursorStyle {
         "default" | "auto" | "arrow" => CursorStyle::Arrow,
         // Unrecognized/absent shape falls back to the terminal's text cursor.
         _ => CursorStyle::IBeam,
+    }
+}
+
+const MAX_TRIGGER_LINE_BYTES: usize = 4096;
+const TRIGGER_MAX_TEXT_CHARS: usize = 512;
+
+/// One compiled, enabled output trigger.
+struct CompiledTrigger {
+    regex: regex::Regex,
+    action: TriggerAction,
+    title: String,
+    body: String,
+}
+
+fn compile_triggers(triggers: &[Trigger]) -> Vec<CompiledTrigger> {
+    triggers
+        .iter()
+        .filter(|trigger| trigger.enabled)
+        .filter_map(|trigger| {
+            let regex = match regex::Regex::new(&trigger.pattern) {
+                Ok(regex) => regex,
+                Err(err) => {
+                    eprintln!("aspi-k: invalid trigger regex {:?}: {err}", trigger.pattern);
+                    return None;
+                }
+            };
+            Some(CompiledTrigger {
+                regex,
+                action: trigger.action,
+                title: if trigger.title.is_empty() {
+                    "Trigger".to_string()
+                } else {
+                    trigger.title.clone()
+                },
+                body: if trigger.body.is_empty() {
+                    "$0".to_string()
+                } else {
+                    trigger.body.clone()
+                },
+            })
+        })
+        .collect()
+}
+
+/// Interpolate `$0`/`$1`..`$9` captures (and `$$` for a literal `$`) in a
+/// trigger title/body template, bounded to [`TRIGGER_MAX_TEXT_CHARS`].
+fn expand_trigger_template(template: &str, caps: &regex::Captures<'_>) -> String {
+    let chars: Vec<char> = template.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '$' && i + 1 < chars.len() {
+            let next = chars[i + 1];
+            if next == '$' {
+                out.push('$');
+                i += 2;
+                continue;
+            }
+            if let Some(digit) = next.to_digit(10)
+                && let Some(found) = caps.get(digit as usize)
+            {
+                out.push_str(found.as_str());
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    if out.chars().count() > TRIGGER_MAX_TEXT_CHARS {
+        out.chars().take(TRIGGER_MAX_TEXT_CHARS).collect()
+    } else {
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TriggerEvent {
+    action: TriggerAction,
+    title: String,
+    body: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum StripState {
+    #[default]
+    Ground,
+    Esc,
+    EscSkip,
+    Csi,
+    Osc,
+    OscEsc,
+    Dcs,
+    DcsEsc,
+    Apc,
+    ApcEsc,
+}
+
+/// Streams terminal bytes into ANSI-stripped lines and matches output triggers
+/// with a per-trigger cooldown. State is bounded and per-pane.
+#[derive(Debug, Default)]
+struct TriggerStream {
+    state: StripState,
+    line: Vec<u8>,
+    last_scanned: Vec<u8>,
+    last_fired: Vec<Option<Instant>>,
+}
+
+impl TriggerStream {
+    fn feed(&mut self, bytes: &[u8], triggers: &[CompiledTrigger], events: &mut Vec<TriggerEvent>) {
+        self.feed_at(bytes, triggers, Instant::now(), events);
+    }
+
+    fn feed_at(
+        &mut self,
+        bytes: &[u8],
+        triggers: &[CompiledTrigger],
+        now: Instant,
+        events: &mut Vec<TriggerEvent>,
+    ) {
+        for &byte in bytes {
+            match self.state {
+                StripState::Ground => match byte {
+                    0x1b => self.state = StripState::Esc,
+                    b'\n' => {
+                        self.scan_current(triggers, now, events);
+                        self.line.clear();
+                        self.last_scanned.clear();
+                    }
+                    b'\r' => {}
+                    b'\t' => self.push_text(b' '),
+                    0x00..=0x1f | 0x7f => {}
+                    _ => self.push_text(byte),
+                },
+                StripState::Esc => match byte {
+                    b'[' => self.state = StripState::Csi,
+                    b']' => self.state = StripState::Osc,
+                    b'P' => self.state = StripState::Dcs,
+                    b'_' | b'^' => self.state = StripState::Apc,
+                    b'(' | b')' | b'*' | b'+' => self.state = StripState::EscSkip,
+                    0x1b => {}
+                    _ => self.state = StripState::Ground,
+                },
+                StripState::EscSkip => {
+                    self.state = if byte == 0x1b {
+                        StripState::Esc
+                    } else {
+                        StripState::Ground
+                    };
+                }
+                StripState::Csi => match byte {
+                    0x40..=0x7e => self.state = StripState::Ground,
+                    0x1b => self.state = StripState::Esc,
+                    _ => {}
+                },
+                StripState::Osc => match byte {
+                    0x07 => self.state = StripState::Ground,
+                    0x1b => self.state = StripState::OscEsc,
+                    _ => {}
+                },
+                StripState::OscEsc => {
+                    self.state = if byte == b'\\' {
+                        StripState::Ground
+                    } else if byte == 0x1b {
+                        StripState::OscEsc
+                    } else {
+                        StripState::Osc
+                    };
+                }
+                StripState::Dcs => {
+                    if byte == 0x1b {
+                        self.state = StripState::DcsEsc;
+                    }
+                }
+                StripState::DcsEsc => {
+                    self.state = if byte == b'\\' {
+                        StripState::Ground
+                    } else if byte == 0x1b {
+                        StripState::DcsEsc
+                    } else {
+                        StripState::Dcs
+                    };
+                }
+                StripState::Apc => {
+                    if byte == 0x1b {
+                        self.state = StripState::ApcEsc;
+                    }
+                }
+                StripState::ApcEsc => {
+                    self.state = if byte == b'\\' {
+                        StripState::Ground
+                    } else if byte == 0x1b {
+                        StripState::ApcEsc
+                    } else {
+                        StripState::Apc
+                    };
+                }
+            }
+        }
+        if !self.line.is_empty() && self.line != self.last_scanned {
+            self.last_scanned = self.line.clone();
+            self.scan_current(triggers, now, events);
+        }
+    }
+
+    fn push_text(&mut self, byte: u8) {
+        if self.line.len() >= MAX_TRIGGER_LINE_BYTES {
+            let drop = MAX_TRIGGER_LINE_BYTES / 2;
+            self.line.drain(..drop);
+        }
+        self.line.push(byte);
+    }
+
+    fn scan_current(
+        &mut self,
+        triggers: &[CompiledTrigger],
+        now: Instant,
+        events: &mut Vec<TriggerEvent>,
+    ) {
+        if triggers.is_empty() || self.line.is_empty() {
+            return;
+        }
+        if self.last_fired.len() != triggers.len() {
+            self.last_fired.resize(triggers.len(), None);
+        }
+        let text = String::from_utf8_lossy(&self.line);
+        for (index, trigger) in triggers.iter().enumerate() {
+            let Some(caps) = trigger.regex.captures(&text) else {
+                continue;
+            };
+            if let Some(last) = self.last_fired[index]
+                && now.duration_since(last) < Duration::from_secs(2)
+            {
+                continue;
+            }
+            self.last_fired[index] = Some(now);
+            events.push(TriggerEvent {
+                action: trigger.action,
+                title: expand_trigger_template(&trigger.title, &caps),
+                body: expand_trigger_template(&trigger.body, &caps),
+            });
+        }
     }
 }
 
@@ -660,6 +902,78 @@ fn parse_symbol_map_form(text: &str) -> Result<std::collections::BTreeMap<String
     Ok(map)
 }
 
+/// Parse the Triggers form field: entries separated by `;`, each structured as
+/// `pattern|action|enabled|title|body` (action/bool/title/body optional).
+fn parse_triggers_form(text: &str) -> Result<Vec<Trigger>, String> {
+    let mut triggers = Vec::new();
+    for entry in text.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if triggers.len() >= 32 {
+            return Err("too many triggers (max 32)".to_string());
+        }
+        let parts: Vec<&str> = entry.splitn(5, '|').map(str::trim).collect();
+        let pattern = parts.first().copied().unwrap_or("");
+        if pattern.is_empty() {
+            return Err("trigger pattern cannot be empty".to_string());
+        }
+        if pattern.len() > 512 {
+            return Err("trigger pattern is too long (max 512 bytes)".to_string());
+        }
+        regex::Regex::new(pattern)
+            .map_err(|err| format!("invalid trigger regex {pattern:?}: {err}"))?;
+        let action = match parts
+            .get(1)
+            .copied()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "notify" => TriggerAction::Notify,
+            "bell" => TriggerAction::Bell,
+            "attention" => TriggerAction::Attention,
+            other => {
+                return Err(format!(
+                    "trigger action {other:?} must be notify, bell or attention"
+                ));
+            }
+        };
+        let enabled = match parts
+            .get(2)
+            .copied()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "" | "true" | "1" | "yes" | "on" => true,
+            "false" | "0" | "no" | "off" => false,
+            other => return Err(format!("trigger enabled {other:?} must be true or false")),
+        };
+        let title = parts
+            .get(3)
+            .copied()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("Trigger")
+            .to_string();
+        let body = parts
+            .get(4)
+            .copied()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("$0")
+            .to_string();
+        triggers.push(Trigger {
+            pattern: pattern.to_string(),
+            action,
+            title,
+            body,
+            enabled,
+        });
+    }
+    Ok(triggers)
+}
+
 fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
     let field = |index: usize| {
         form.fields
@@ -726,6 +1040,7 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             }
             None
         }
+        FormKind::Triggers => parse_triggers_form(field(0)).err(),
         FormKind::Font => {
             let family = field(0);
             if family.is_empty() {
@@ -2289,6 +2604,8 @@ struct Pane {
     /// Optional raw output log file for this pane.
     log_file: Option<std::fs::File>,
     log_path: Option<std::path::PathBuf>,
+    /// ANSI-stripped line stream for output triggers.
+    trigger_stream: TriggerStream,
 }
 
 fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
@@ -2401,6 +2718,7 @@ impl Pane {
                 spawn_cwd: None,
                 log_file: None,
                 log_path: None,
+                trigger_stream: TriggerStream::default(),
             };
         }
         let local_shell = profile
@@ -2556,6 +2874,7 @@ impl Pane {
             spawn_cwd,
             log_file: None,
             log_path: None,
+            trigger_stream: TriggerStream::default(),
         }
     }
 
@@ -2645,11 +2964,16 @@ impl Pane {
     }
 
     /// Pull everything currently buffered out of the pty channel.
-    /// Returns `(alive, changed)`.
-    fn drain(&mut self, palette: &Palette) -> (bool, bool) {
+    /// Returns `(alive, changed, trigger_events)`.
+    fn drain(
+        &mut self,
+        palette: &Palette,
+        triggers: &[CompiledTrigger],
+    ) -> (bool, bool, Vec<TriggerEvent>) {
         let mut got_data = false;
         let mut chunks = 0_usize;
         let mut bytes = 0_usize;
+        let mut events = Vec::new();
 
         loop {
             match self.rx.try_recv() {
@@ -2659,6 +2983,7 @@ impl Pane {
                     if let Some(file) = self.log_file.as_mut() {
                         let _ = std::io::Write::write_all(file, &chunk);
                     }
+                    self.trigger_stream.feed(&chunk, triggers, &mut events);
                     self.term.feed(&chunk);
                     got_data = true;
                     if chunks >= MAX_CHUNKS_PER_TICK || bytes >= MAX_BYTES_PER_TICK {
@@ -2677,7 +3002,7 @@ impl Pane {
                         self.flush_replies();
                     }
                     let title_changed = self.sync_title();
-                    return (false, got_data || title_changed);
+                    return (false, got_data || title_changed, events);
                 }
             }
         }
@@ -2688,7 +3013,7 @@ impl Pane {
         }
 
         let title_changed = self.sync_title();
-        (true, got_data || title_changed)
+        (true, got_data || title_changed, events)
     }
 
     /// Forward replies queued by the emulator for the child. Only called when
@@ -2934,6 +3259,7 @@ enum FormKind {
     Transfer { profile: String, upload: bool },
     Hotkey,
     TabColors,
+    Triggers,
 }
 
 #[derive(Debug, Clone)]
@@ -3122,6 +3448,7 @@ enum Command {
     PromptDown,
     CycleTabBarPosition,
     EditTabColors,
+    EditTriggers,
     ToggleLogging,
     ExportScrollback,
     WindowMinimize,
@@ -3485,6 +3812,8 @@ struct TerminalApp {
     search_history: Vec<String>,
     /// Resolved keymap: action name -> chord, from config defaults + [keys].
     keys: std::collections::BTreeMap<String, String>,
+    /// Compiled output triggers from the current config.
+    compiled_triggers: Arc<Vec<CompiledTrigger>>,
     /// Left button is dragging the scrollbar thumb/track.
     scrollbar_drag: bool,
     /// Index of the tab being dragged to a new position, if any.
@@ -3741,6 +4070,7 @@ impl TerminalApp {
         }
 
         let keys = aspi_k_config::resolve_keys(&config);
+        let compiled_triggers = Arc::new(compile_triggers(&config.triggers));
         let app = Self {
             tabs,
             active: 0,
@@ -3780,6 +4110,7 @@ impl TerminalApp {
             closed_tabs: Vec::new(),
             search_history: Vec::new(),
             keys,
+            compiled_triggers,
             scrollbar_drag: false,
             tab_drag: None,
             tab_dragged: false,
@@ -3935,6 +4266,8 @@ impl TerminalApp {
 
                 let outcome = this.update(cx, |app, cx| {
                     let palette = app.palette;
+                    let triggers = Arc::clone(&app.compiled_triggers);
+                    let audible_bell = app.config.audible_bell;
                     let mut changed =
                         app.poll_updates() || app.poll_transfer() || app.poll_ssh_test();
                     changed |= app.handle_ipc_commands(cx);
@@ -3943,10 +4276,30 @@ impl TerminalApp {
                     let mut pty_activity = false;
                     for tab in &mut app.tabs {
                         for pane in tab.panes.values_mut() {
-                            let (alive, dirty) = pane.drain(&palette);
+                            let (alive, dirty, trigger_events) = pane.drain(&palette, &triggers);
                             any_alive |= alive;
                             pty_activity |= dirty;
                             changed |= dirty;
+                            for event in trigger_events {
+                                changed = true;
+                                match event.action {
+                                    TriggerAction::Notify => {
+                                        send_desktop_notification(&event.title, &event.body);
+                                    }
+                                    TriggerAction::Bell => {
+                                        pane.bell = true;
+                                        if audible_bell {
+                                            play_audible_bell();
+                                        }
+                                        ATTENTION_REQUESTED
+                                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                                    }
+                                    TriggerAction::Attention => {
+                                        ATTENTION_REQUESTED
+                                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                                    }
+                                }
+                            }
                             if pane.term.take_bells() > 0 {
                                 pane.bell = true;
                                 changed = true;
@@ -4077,6 +4430,7 @@ impl TerminalApp {
         self.config = config;
         self.config_error = None;
         self.keys = aspi_k_config::resolve_keys(&self.config);
+        self.rebuild_triggers();
         let palette = self.palette;
         let min_contrast = self.config.font.minimum_contrast;
         for tab in &mut self.tabs {
@@ -5023,6 +5377,7 @@ impl TerminalApp {
             Command::CycleTabBarPosition,
         ));
         items.push(("Edit tab bar colors…".to_string(), Command::EditTabColors));
+        items.push(("Edit output triggers…".to_string(), Command::EditTriggers));
         if let Some(update) = &self.pending_update {
             items.push((
                 format!("Install update: {}", update.tag),
@@ -5255,6 +5610,7 @@ impl TerminalApp {
             Command::PromptDown => self.jump_prompt(true, cx),
             Command::CycleTabBarPosition => self.cycle_tab_position(cx),
             Command::EditTabColors => self.open_tab_colors_form(cx),
+            Command::EditTriggers => self.open_triggers_form(cx),
             Command::ToggleLogging => self.toggle_logging(cx),
             Command::ExportScrollback => {
                 self.open_config_io_prompt(ConfigIoKind::ScrollbackExport, cx);
@@ -5387,6 +5743,10 @@ impl TerminalApp {
 
     /// Write the current settings back to `config.toml` and remember the new
     /// mtime so hot reload does not fire for our own write.
+    fn rebuild_triggers(&mut self) {
+        self.compiled_triggers = Arc::new(compile_triggers(&self.config.triggers));
+    }
+
     fn persist_config(&mut self) {
         match aspi_k_config::save(&self.config_path, &self.config) {
             Ok(()) => {
@@ -6290,6 +6650,38 @@ impl TerminalApp {
         self.config.tabs.compact = !self.config.tabs.compact;
         self.persist_config();
         cx.notify();
+    }
+
+    fn open_triggers_form(&mut self, cx: &mut Context<Self>) {
+        let value = self
+            .config
+            .triggers
+            .iter()
+            .map(|trigger| {
+                format!(
+                    "{}|{}|{}|{}|{}",
+                    trigger.pattern,
+                    trigger.action.label(),
+                    trigger.enabled,
+                    trigger.title,
+                    trigger.body
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::Triggers,
+                title: "Output triggers".to_string(),
+                fields: vec![FormField {
+                    label: "Triggers",
+                    value,
+                }],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
     }
 
     fn open_tab_colors_form(&mut self, cx: &mut Context<Self>) {
@@ -7432,6 +7824,12 @@ impl TerminalApp {
                 };
                 Ok(None)
             }
+            FormKind::Triggers => {
+                let triggers = parse_triggers_form(&value(0))?;
+                self.config.triggers = triggers;
+                self.rebuild_triggers();
+                Ok(None)
+            }
             FormKind::Hotkey => {
                 let chord = value(0);
                 if !chord.is_empty() && chord.parse::<global_hotkey::hotkey::HotKey>().is_err() {
@@ -7706,6 +8104,41 @@ impl TerminalApp {
                             } else {
                                 "Off"
                             }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Output triggers")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                format!("{} configured", self.config.triggers.len()),
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("triggers-edit")
+                            .role(Role::Button)
+                            .aria_label("Edit output triggers")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_triggers_form(cx);
+                            }))
+                            .child("Edit…"),
                     ),
             )
             .child(
@@ -9283,6 +9716,9 @@ impl TerminalApp {
             }
             FormKind::Transfer { .. } => {
                 "Tab/↑↓ switch field · Enter runs transfer in background · Esc cancels · Local supports quoted multiple paths/dirs (uploaded into remote dir) · Remote dir downloads into local dir · ~ expands"
+            }
+            FormKind::Triggers => {
+                "pattern|action|enabled|title|body; ... · action: notify/bell/attention · title/body support $0/$1 · Esc cancels"
             }
             FormKind::Hotkey => {
                 "Global hotkey syntax (global-hotkey): e.g. ctrl+Backquote, Super+Space; empty disables · Enter saves · Esc cancels"
@@ -12917,6 +13353,90 @@ mod keymap_tests {
             kitty("f35", 1, 1).as_deref(),
             Some(b"\x1b[57398u".as_slice())
         );
+    }
+
+    #[test]
+    fn output_triggers_strip_ansi_expand_captures_and_rate_limit() {
+        let triggers = vec![Trigger {
+            pattern: "error: (\\w+)".to_string(),
+            action: TriggerAction::Bell,
+            title: "Build".to_string(),
+            body: "$0 / $1 / $$".to_string(),
+            enabled: true,
+        }];
+        let compiled = compile_triggers(&triggers);
+        assert_eq!(compiled.len(), 1);
+        let mut stream = TriggerStream::default();
+        let start = Instant::now();
+        let mut events = Vec::new();
+        stream.feed_at(
+            b"\x1b[31merror\x1b[0m: disk\n",
+            &compiled,
+            start,
+            &mut events,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].action, TriggerAction::Bell);
+        assert_eq!(events[0].title, "Build");
+        assert_eq!(events[0].body, "error: disk / disk / $");
+
+        // Same trigger inside the 2s cooldown does not fire again.
+        stream.feed_at(
+            b"error: again\n",
+            &compiled,
+            start + Duration::from_secs(1),
+            &mut events,
+        );
+        assert_eq!(events.len(), 1);
+        stream.feed_at(
+            b"error: later\n",
+            &compiled,
+            start + Duration::from_secs(3),
+            &mut events,
+        );
+        assert_eq!(events.len(), 2);
+
+        // Chunk-split CSI and OSC payloads are stripped; disabled triggers skipped.
+        let ready = vec![Trigger {
+            pattern: "ready".to_string(),
+            action: TriggerAction::Attention,
+            title: String::new(),
+            body: String::new(),
+            enabled: true,
+        }];
+        let compiled = compile_triggers(&ready);
+        let mut stream = TriggerStream::default();
+        let mut events = Vec::new();
+        stream.feed_at(b"\x1b[31", &compiled, start, &mut events);
+        stream.feed_at(b"mready\x1b]0;ignored\x07\n", &compiled, start, &mut events);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].body, "ready");
+        assert!(
+            compile_triggers(&[Trigger {
+                pattern: "x".into(),
+                enabled: false,
+                ..Trigger::default()
+            }])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn trigger_form_parser_validates_fields() {
+        let parsed =
+            parse_triggers_form("ERROR|bell|true|Build|$0; warn|attention|false||$0").unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].action, TriggerAction::Bell);
+        assert_eq!(parsed[0].title, "Build");
+        assert_eq!(parsed[0].body, "$0");
+        assert_eq!(parsed[1].action, TriggerAction::Attention);
+        assert!(!parsed[1].enabled);
+        assert_eq!(parsed[1].title, "Trigger");
+
+        assert!(parse_triggers_form("[|notify").is_err());
+        assert!(parse_triggers_form("x|explode").is_err());
+        assert!(parse_triggers_form("x|notify|maybe").is_err());
+        assert!(parse_triggers_form("|notify").is_err());
     }
 
     #[test]

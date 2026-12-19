@@ -155,6 +155,10 @@ The current tree implements the following and covers it with the test suite
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
+  **Output triggers**: regex `[[triggers]]` matched against ANSI-stripped
+  terminal output (bounded per-pane line stream, 2 s per-trigger cooldown) with
+  `notify`/`bell`/`attention` actions and `$0`..`$9` capture interpolation;
+  editable from Settings → General or palette, with regex/form validation.
   **Protocol replies**: OSC 4/10/11/12/104/110/111/112 colour queries answer
   using the active palette/overrides; XTWINOPS `CSI 14/16/18/20/21 t`
   size/cell/title queries answer from layout metrics and title state; XTGETTCAP
@@ -346,6 +350,13 @@ dark = "one-dark"                   # theme used when follow_system = true and O
 # foreground = "#e6edf5"
 # background = "#0b0f14"
 # ansi = ["#...", ...]              # 16 colours, ANSI 0-15
+
+[[triggers]]
+pattern = "(?i)build (failed|succeeded)"
+action = "notify"                  # notify | bell | attention
+title = "Build"
+body = "$0"                        # $0..$9 capture interpolation
+enabled = true
 
 [profiles.dev]
 shell = "/bin/zsh"
