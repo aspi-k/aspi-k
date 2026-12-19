@@ -26,6 +26,12 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Minimum contrast accessibility**: added `[font] minimum_contrast`
+  (1.0 = off, clamped 1.0..=21.0); VT resolves cells and blends foreground
+  toward white/black via binary search until WCAG contrast against the cell
+  background is met (best endpoint if impossible), leaving strong cells
+  untouched; config normalization, VT tests, Font form field/validation and
+  Appearance summary.
 - **Per-style font families**: added optional `[font] bold_family`,
   `italic_family`, `bold_italic_family`; view selects them per cell style (with
   bold-italic fallback chain, shaping cache keyed by family) and Font form

@@ -117,6 +117,11 @@ impl Config {
         self.font.bold_family = normalize_font_family(self.font.bold_family.take());
         self.font.italic_family = normalize_font_family(self.font.italic_family.take());
         self.font.bold_italic_family = normalize_font_family(self.font.bold_italic_family.take());
+        self.font.minimum_contrast = if self.font.minimum_contrast.is_finite() {
+            self.font.minimum_contrast.clamp(1.0, 21.0)
+        } else {
+            1.0
+        };
         let name = self.theme.name.trim();
         self.theme.name = if name.is_empty() {
             "one-dark".to_string()
@@ -408,6 +413,9 @@ pub struct Font {
     /// Optional font family used for bold+italic cells (falls back to
     /// `bold_family`/`italic_family`/`family`).
     pub bold_italic_family: Option<String>,
+    /// Minimum WCAG contrast ratio enforced between cell foreground/background
+    /// (1.0 disables; normalized to 1.0..=21.0).
+    pub minimum_contrast: f32,
 }
 
 impl Default for Font {
@@ -425,6 +433,7 @@ impl Default for Font {
             bold_family: None,
             italic_family: None,
             bold_italic_family: None,
+            minimum_contrast: 1.0,
         }
     }
 }
@@ -1030,6 +1039,22 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn minimum_contrast_parses_and_normalizes() {
+        let mut cfg = parse("[font]\nminimum_contrast = 7.5\n").unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.font.minimum_contrast, 7.5);
+        cfg.font.minimum_contrast = 0.5;
+        cfg.normalize();
+        assert_eq!(cfg.font.minimum_contrast, 1.0);
+        cfg.font.minimum_contrast = 99.0;
+        cfg.normalize();
+        assert_eq!(cfg.font.minimum_contrast, 21.0);
+        cfg.font.minimum_contrast = f32::NAN;
+        cfg.normalize();
+        assert_eq!(cfg.font.minimum_contrast, 1.0);
     }
 
     #[test]
