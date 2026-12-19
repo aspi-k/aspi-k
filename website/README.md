@@ -34,9 +34,41 @@ Generated copies under `src/content/docs/` are gitignored — edit the root file
 never the generated ones. The landing page lives in
 `src/content/docs/index.md`.
 
-## Cloudflare Pages setup
+## Cloudflare deployment
 
-Connect the GitHub repository `aspi-k/aspi-k` as a Cloudflare Pages project:
+### Workers Builds (current Cloudflare dashboard)
+
+`website/wrangler.jsonc` configures an assets-only Worker named `aspi-k` serving
+`./dist`. In **Workers & Pages → Create → Connect to Git** select
+`aspi-k/aspi-k` and configure:
+
+| Setting | Value |
+|---|---|
+| Project name | `aspi-k` |
+| Build command | `npm run build` |
+| Deploy command | `npx wrangler deploy` |
+| Preview command | `npx wrangler preview` |
+| Enable Preview builds | on (recommended) |
+| Protect with Cloudflare Access | off |
+| Advanced settings → Root directory | `website` |
+| Environment variable (if shown) | `NODE_VERSION=22` |
+
+The **Root directory must be `website`** — the repo root has no `package.json`.
+`npm ci` runs automatically during the Workers build using the Wrangler version
+pinned in `website/package.json`.
+
+After the first deploy, open the Worker → **Settings → Domains & Routes**:
+- add custom domain `aspi-k.com` (canonical)
+- add custom domain `www.aspi-k.com`
+- add a Cloudflare **Redirect Rule** sending `www.aspi-k.com/*` →
+  `https://aspi-k.com/$1` (301) so only the apex domain is indexed.
+
+Cloudflare provisions HTTPS certificates automatically. Pushes to `main` deploy
+to production; PRs/preview branches get preview deployments.
+
+### Cloudflare Pages (alternative if Pages is available in your account)
+
+If your account still exposes the older **Pages** flow, use the same repo:
 
 | Setting | Value |
 |---|---|
@@ -47,15 +79,8 @@ Connect the GitHub repository `aspi-k/aspi-k` as a Cloudflare Pages project:
 | Build output directory | `dist` |
 | Environment variable | `NODE_VERSION=22` |
 
-Then add custom domains on the Pages project:
-
-- `aspi-k.com` (canonical)
-- `www.aspi-k.com`
-
-Add a Cloudflare **Redirect Rule** sending `www.aspi-k.com/*` → `https://aspi-k.com/$1`
-(301) so only the apex domain is indexed. Cloudflare issues HTTPS certificates
-automatically once DNS is proxied through Cloudflare. Pushes to `main` deploy to
-production; pull requests get preview deployments.
+Then add `aspi-k.com` and `www.aspi-k.com` under the Pages project's custom
+domains and add the same `www` → apex Redirect Rule.
 
 ## Cloudflare Email Routing
 
