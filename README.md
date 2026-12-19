@@ -314,10 +314,11 @@ The current tree implements the following and covers it with the test suite
   Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
   profile/layout, clipboard-read / ligatures / copy-on-select / audible-bell /
-  window-opacity / window-blur controls, live form validation warnings, open
-  config file/folder, export/import config, reset to defaults, copy-on-select /
-  audible-bell toggles and tab bar position/compact/colour controls; writes
-  through to `config.toml`.
+  persist-scrollback / restore-shell-env / window-opacity / window-blur controls,
+  live form validation warnings, open config file/folder, export/import config,
+  reset to defaults, copy-on-select / audible-bell / persistence / shell-env
+  toggles and tab bar position/compact/colour controls; writes through to
+  `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
@@ -602,7 +603,11 @@ source ~/.config/aspi-k/shell/aspi-k.fish
 ```
 
 They emit OSC 7 cwd reports and OSC 133 prompt/command marks so command capture,
-prompt jumping, and exit badges work in each shell. Remote helpers:
+prompt jumping, and exit badges work in each shell. They also report the active
+conda/venv environment (`CONDA_DEFAULT_ENV`/`VIRTUAL_ENV`); with
+`restore_shell_env = true` (opt-in, also in Settings) restored panes re-run
+`conda activate <env>` or `source <venv>/bin/activate` once the shell prompt is
+ready, before any profile `startup_commands`. Remote helpers:
 `buff setup-remote [opts] host` installs, `buff status-remote [opts] host`
 reports scripts/hooks, and `buff uninstall-remote [opts] host` removes the scripts
 and rc hook lines (and local setup markers).
