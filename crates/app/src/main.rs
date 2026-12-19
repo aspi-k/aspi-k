@@ -1118,7 +1118,13 @@ fn write_shell_integration_files(dir: &std::path::Path) -> Result<(), String> {
     let zsh_script = dir.join("aspi-k.zsh");
     let source_real = |file: &str| {
         format!(
-            "if [ -n \"${{ASPI_K_REAL_ZDOTDIR:-}}\" ] && [ -f \"$ASPI_K_REAL_ZDOTDIR/{file}\" ]; then . \"$ASPI_K_REAL_ZDOTDIR/{file}\"; fi\n"
+            "if [ -n \"${{ASPI_K_REAL_ZDOTDIR:-}}\" ] && [ -f \"$ASPI_K_REAL_ZDOTDIR/{file}\" ]; then\n\
+             \x20 __aspi_k_wrapper_zdotdir=\"$ZDOTDIR\"\n\
+             \x20 ZDOTDIR=\"$ASPI_K_REAL_ZDOTDIR\"\n\
+             \x20 . \"$ASPI_K_REAL_ZDOTDIR/{file}\"\n\
+             \x20 if [ \"$ZDOTDIR\" = \"$ASPI_K_REAL_ZDOTDIR\" ]; then ZDOTDIR=\"$__aspi_k_wrapper_zdotdir\"; fi\n\
+             \x20 unset __aspi_k_wrapper_zdotdir\n\
+             fi\n"
         )
     };
     std::fs::write(zsh_dir.join(".zshenv"), source_real(".zshenv"))
@@ -12599,10 +12605,66 @@ mod keymap_tests {
         );
         assert!(dir.join("zsh-zdotdir/.zshrc").is_file());
 
+        // Integration scripts are idempotent and zsh wrappers expose the real
+        // ZDOTDIR to user config files while sourcing them.
+        let bash = std::fs::read_to_string(dir.join("aspi-k.bash")).unwrap();
+        assert!(bash.contains("__ASPI_K_BASH_INTEGRATED"));
+        let zsh = std::fs::read_to_string(dir.join("aspi-k.zsh")).unwrap();
+        assert!(zsh.contains("__ASPI_K_ZSH_INTEGRATED"));
+        let fish = std::fs::read_to_string(dir.join("aspi-k.fish")).unwrap();
+        assert!(fish.contains("__ASPI_K_FISH_INTEGRATED"));
+        for file in [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"] {
+            let wrapper = std::fs::read_to_string(dir.join("zsh-zdotdir").join(file)).unwrap();
+            if file == ".zshrc" {
+                assert!(wrapper.contains("ASPI_K_REAL_ZDOTDIR/.zshrc"));
+                assert!(wrapper.contains("aspi-k.zsh"));
+            }
+            assert!(wrapper.contains("__aspi_k_wrapper_zdotdir"), "{wrapper}");
+            assert!(
+                wrapper.contains("ZDOTDIR=\"$ASPI_K_REAL_ZDOTDIR\""),
+                "{wrapper}"
+            );
+            assert!(
+                wrapper.contains("ZDOTDIR=\"$__aspi_k_wrapper_zdotdir\""),
+                "{wrapper}"
+            );
+        }
+
         let mut login_bash = vec!["-l".to_string()];
         assert!(inject_shell_integration(&dir, "/bin/bash", &mut login_bash, &env).is_none());
         let mut command_bash = vec!["-c".to_string(), "echo hi".to_string()];
         assert!(inject_shell_integration(&dir, "/bin/bash", &mut command_bash, &env).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bash_integration_source_is_idempotent() {
+        if std::process::Command::new("bash")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("aspi-k-bash-int-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("aspi-k.bash");
+        std::fs::write(&script, include_str!("../../../shell/aspi-k.bash")).unwrap();
+        let quoted = shell_quote(&script.to_string_lossy());
+        let command =
+            format!(". {quoted}; . {quoted}; printf '%s\n---\n%s\n' \"$PS1\" \"$PROMPT_COMMAND\"");
+        let output = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-i", "-c", &command])
+            .env("HOME", &dir)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("]133;A").count(), 1, "{stdout:?}");
+        assert_eq!(stdout.matches("__aspi_k_precmd").count(), 1, "{stdout:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

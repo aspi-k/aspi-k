@@ -417,9 +417,12 @@ icns when `sips`/`iconutil` are available, plus a `buff` symlink) inside the DMG
 
 Local **bash, zsh and fish** shells are auto-injected by default: aspi-k writes
 the scripts plus launch wrappers under `$XDG_CONFIG_HOME/aspi-k/shell/` (bash
-via `--rcfile`, zsh via a `ZDOTDIR` wrapper that sources your real dotfiles,
-fish via `-C source …`). Custom `-c`/`--rcfile`/login bash invocations are left
-alone. Remote hosts get the same scripts through `buff ssh`/`buff setup-remote`.
+via `--rcfile`, zsh via a `ZDOTDIR` wrapper that sources your real dotfiles with
+your real `ZDOTDIR` visible, fish via `-C source …`). Integration scripts are
+idempotent when sourced more than once. Custom `-c`/`--rcfile`/login bash
+invocations are left alone. Remote hosts get the same scripts through
+`buff ssh`/`buff setup-remote`; hooks resolve `${XDG_CONFIG_HOME:-~/.config}`
+on the remote host too.
 
 Run palette **Install shell integration scripts** or Settings → General →
 **Install shell integration** to write the scripts manually (embedded copies

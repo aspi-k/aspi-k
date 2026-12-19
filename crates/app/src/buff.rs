@@ -124,10 +124,9 @@ const SHELL_BASH: &str = include_str!("../../../shell/aspi-k.bash");
 const SHELL_ZSH: &str = include_str!("../../../shell/aspi-k.zsh");
 const SHELL_FISH: &str = include_str!("../../../shell/aspi-k.fish");
 
-const RC_BASH: &str = "[ -f \"$HOME/.config/aspi-k/shell/aspi-k.bash\" ] && . \"$HOME/.config/aspi-k/shell/aspi-k.bash\"";
-const RC_ZSH: &str = "[ -f \"$HOME/.config/aspi-k/shell/aspi-k.zsh\" ] && . \"$HOME/.config/aspi-k/shell/aspi-k.zsh\"";
-const RC_FISH: &str =
-    "test -f ~/.config/aspi-k/shell/aspi-k.fish; and source ~/.config/aspi-k/shell/aspi-k.fish";
+const RC_BASH: &str = "[ -f \"${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell/aspi-k.bash\" ] && . \"${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell/aspi-k.bash\"";
+const RC_ZSH: &str = "[ -f \"${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell/aspi-k.zsh\" ] && . \"${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell/aspi-k.zsh\"";
+const RC_FISH: &str = "if set -q XDG_CONFIG_HOME; and test -n \"$XDG_CONFIG_HOME\"; and test -f \"$XDG_CONFIG_HOME/aspi-k/shell/aspi-k.fish\"; source \"$XDG_CONFIG_HOME/aspi-k/shell/aspi-k.fish\"; else if test -f \"$HOME/.config/aspi-k/shell/aspi-k.fish\"; source \"$HOME/.config/aspi-k/shell/aspi-k.fish\"; end";
 
 fn ensure_trailing_newline(text: &str) -> String {
     if text.ends_with('\n') {
@@ -144,7 +143,8 @@ fn bootstrap_script() -> String {
     let fish = ensure_trailing_newline(SHELL_FISH);
     format!(
         r#"set -e
-dir="$HOME/.config/aspi-k/shell"
+dir="${{XDG_CONFIG_HOME:-$HOME/.config}}/aspi-k/shell"
+fish_config="${{XDG_CONFIG_HOME:-$HOME/.config}}/fish/config.fish"
 mkdir -p "$dir"
 cat > "$dir/aspi-k.bash" <<'ASPI_K_BASH_EOF'
 {bash}ASPI_K_BASH_EOF
@@ -163,7 +163,7 @@ add_line() {{
 }}
 add_line "$HOME/.bashrc" '{rc_bash}'
 add_line "$HOME/.zshrc" '{rc_zsh}'
-add_line "$HOME/.config/fish/config.fish" '{rc_fish}'
+add_line "$fish_config" '{rc_fish}'
 "#,
         rc_bash = RC_BASH,
         rc_zsh = RC_ZSH,
@@ -243,7 +243,8 @@ fn setup_remote_with_script(spec: &SshSpec, script: &str) -> Result<(), String> 
 
 fn status_script() -> String {
     format!(
-        r#"dir="$HOME/.config/aspi-k/shell"
+        r#"dir="${{XDG_CONFIG_HOME:-$HOME/.config}}/aspi-k/shell"
+fish_config="${{XDG_CONFIG_HOME:-$HOME/.config}}/fish/config.fish"
 for f in aspi-k.bash aspi-k.zsh aspi-k.fish; do
   if [ -f "$dir/$f" ]; then echo "present $f"; else echo "missing $f"; fi
 done
@@ -257,7 +258,7 @@ check_hook() {{
 }}
 check_hook "$HOME/.bashrc" '{rc_bash}' bash
 check_hook "$HOME/.zshrc" '{rc_zsh}' zsh
-check_hook "$HOME/.config/fish/config.fish" '{rc_fish}' fish
+check_hook "$fish_config" '{rc_fish}' fish
 "#,
         rc_bash = RC_BASH,
         rc_zsh = RC_ZSH,
@@ -274,10 +275,11 @@ fn uninstall_script() -> String {
     grep -vF "$line" "$file" > "$tmp" && mv "$tmp" "$file" || rm -f "$tmp"
   fi
 }}
+fish_config="${{XDG_CONFIG_HOME:-$HOME/.config}}/fish/config.fish"
 remove_line "$HOME/.bashrc" '{rc_bash}'
 remove_line "$HOME/.zshrc" '{rc_zsh}'
-remove_line "$HOME/.config/fish/config.fish" '{rc_fish}'
-rm -rf "$HOME/.config/aspi-k/shell"
+remove_line "$fish_config" '{rc_fish}'
+rm -rf "${{XDG_CONFIG_HOME:-$HOME/.config}}/aspi-k/shell"
 echo "aspi-k remote shell integration removed"
 "#,
         rc_bash = RC_BASH,
@@ -460,6 +462,10 @@ mod tests {
         assert!(script.contains("aspi-k.fish"));
         assert!(script.contains("ASPI_K_BASH_EOF"));
         assert!(script.contains("add_line \"$HOME/.bashrc\""));
+        assert!(script.contains("${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell"));
+        assert!(script.contains("add_line \"$fish_config\""));
+        assert!(RC_BASH.contains("XDG_CONFIG_HOME"));
+        assert!(RC_FISH.contains("XDG_CONFIG_HOME"));
         assert!(
             script.contains(
                 include_str!("../../../shell/aspi-k.fish")
@@ -476,10 +482,12 @@ mod tests {
         assert!(status.contains("aspi-k.bash"));
         assert!(status.contains(RC_BASH));
         assert!(status.contains(RC_FISH));
+        assert!(status.contains("${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell"));
         let uninstall = uninstall_script();
         assert!(uninstall.contains("remove_line"));
         assert!(uninstall.contains(RC_ZSH));
         assert!(uninstall.contains("rm -rf"));
+        assert!(uninstall.contains("${XDG_CONFIG_HOME:-$HOME/.config}/aspi-k/shell"));
     }
 
     #[test]

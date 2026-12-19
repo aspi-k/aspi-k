@@ -49,6 +49,7 @@ sequence, not schedule.
 | **AJ. P1 kitty keyboard edge cases** | Keypad/media functional keys + legacy aliases, dead-key suppression, compose single/multi-codepoint handling, tests; documented GPUI keypad-prefix limitation |
 | **AK. P1 scroll-region cursor movement** | DECSTBM margin tracking and xterm-compatible CUU/CUD/CNL/CPL clamping; unit test; expanded gated esctest2 CI subset to 158 passing tests |
 | **AL. P1 combining marks preserved** | `StyledCell` carries zero-width chars; combining marks/variation selectors preserved in lines/snapshot/export/OSC 133 text/shaping/accessibility with VT/view tests |
+| **AM. P1 shell-integration audit** | Idempotent bash/zsh/fish scripts, zsh real-ZDOTDIR wrapper semantics, XDG-aware remote buff hooks/fish config, bash runtime idempotence + wrapper tests |
 
 ## Now — reassessed plan after rows O–AK
 
