@@ -121,6 +121,10 @@ dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.2.0_amd64.deb
 
 # Live update check against GitHub Releases
 target/release/aspi-k --check-updates
+# User-local fallback: simulate a non-writable system binary plus newer
+# ~/.local/aspi-k/VERSION + bin/aspi-k; launching the system binary must exec
+# the user-local copy (preserving `buff` invocation), while an equal/older
+# marker must run the system binary.
 ```
 
 - AppImage: exercise `packaging/build-appimage.sh` when `appimagetool` is
