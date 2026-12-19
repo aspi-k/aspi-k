@@ -154,7 +154,7 @@ jobs:
             python3 "$PWD/esctest2/esctest/esctest.py" \
             --expected-terminal xterm --no-print-logs --timeout 0.2 \
             --logfile "$LOG" \
-            --include 'test_(?!.*(?:OriginMode|Protection|DECRQM|WrappedInline|DECSCL|ReverseWrap|OutsideLeftRight|DECCOLM|TitleMode|MovesCursorHome|DECBI|DECFI|WrapsInWraparoundMode|CHT_IgnoresScrollingRegion|LeftRight|ED_1_WithScrollRegion|ICH_IsNoOpWhenCursorBeginsOutsideScrollRegion|IL_RespectsScrollRegion|DCH_RespectsMargins|DCH_DeleteAllWithMargins|BS_ReversewrapFromLeftEdgeToRightMargin|BS_StopsAtLeftMargin|CUB_StopsAtLeftMarginInScrollRegion|CUF_StopsAtRightMarginInScrollRegion|DECALN_ClearsMargins|ICH_ScrollOffRightMarginInScrollRegion))(BS|CBT|CHT|CR|LF|FF|IND|RI_|NEL|IL|DL|ECH|REP|SD|SU|HPR|DECALN|HTS|TBC|CUP|CUU|CUD|CUF|CUB|ED|EL|ICH|DCH|DECSC|DECRC|DECSTBM|DECOM|DECAWM|IRM|HPA|VPA|CNL|CPL|CHA|VPR|HVP)'
+            --include 'test_(?!.*(?:OriginMode|Protection|DECRQM|WrappedInline|DECSCL|ReverseWrap|OutsideLeftRight|DECCOLM|TitleMode|DECBI|DECFI|WrapsInWraparoundMode|CHT_IgnoresScrollingRegion|LeftRight|ED_1_WithScrollRegion|ICH_IsNoOpWhenCursorBeginsOutsideScrollRegion|IL_RespectsScrollRegion|DCH_RespectsMargins|DCH_DeleteAllWithMargins|BS_ReversewrapFromLeftEdgeToRightMargin|BS_StopsAtLeftMargin|CUB_StopsAtLeftMarginInScrollRegion|CUF_StopsAtRightMarginInScrollRegion|ICH_ScrollOffRightMarginInScrollRegion))(BS|CBT|CHT|CR|LF|FF|IND|RI_|NEL|IL|DL|ECH|REP|SD|SU|HPR|DECALN|HTS|TBC|CUP|CUU|CUD|CUF|CUB|ED|EL|ICH|DCH|DECSC|DECRC|DECSTBM|DECOM|DECAWM|IRM|HPA|VPA|CNL|CPL|CHA|VPR|HVP)'
           test -f "$LOG"
           if grep -q 'TESTS FAILED' "$LOG"; then
             grep -E '^\*\*\* TEST|^\*\*\* .*passed' "$LOG" | tail -100

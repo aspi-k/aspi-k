@@ -550,6 +550,7 @@ enum OscState {
 enum DecState {
     Ground,
     Esc,
+    EscHash,
     Csi,
 }
 
@@ -732,6 +733,9 @@ impl Terminal {
                     self.dec_buf.clear();
                     let point = self.term.grid().cursor.point;
                     self.csi_start = Some((point.line.0, point.column.0));
+                } else if b == b'#' {
+                    self.dec_state = DecState::EscHash;
+                    self.csi_start = None;
                 } else {
                     if b == b'c' {
                         self.urxvt_mouse = false;
@@ -744,6 +748,16 @@ impl Terminal {
                     if b != 0x1b {
                         self.dec_state = DecState::Ground;
                     }
+                }
+            }
+            DecState::EscHash => {
+                if b == b'8' {
+                    self.apply_decaln();
+                    self.dec_state = DecState::Ground;
+                } else if b == 0x1b {
+                    self.dec_state = DecState::Esc;
+                } else {
+                    self.dec_state = DecState::Ground;
                 }
             }
             DecState::Csi => match b {
@@ -823,6 +837,18 @@ impl Terminal {
             }
             _ => {}
         }
+    }
+
+    /// DECALN (`ESC # 8`): vte already fills the screen with `E`; xterm also
+    /// moves the cursor home and clears scroll margins/origin mode.
+    fn apply_decaln(&mut self) {
+        self.processor.advance(&mut self.term, b"\x1b[?6l\x1b[r");
+        self.margin_top = 0;
+        self.margin_bottom = self.rows.saturating_sub(1) as i32;
+        let grid = self.term.grid_mut();
+        grid.cursor.point.line = Line(0);
+        grid.cursor.point.column = Column(0);
+        grid.cursor.input_needs_wrap = false;
     }
 
     /// Track DECSTBM (`CSI Pt ; Pb r`) margins for cursor movement clamping.
@@ -4094,6 +4120,20 @@ mod decrqcra_decstr_tests {
         // Default DECSTBM resets the margins.
         t.feed(b"\x1b[r\x1b[5;5H\x1b[99A");
         assert_eq!(t.cursor(), (0, 4));
+    }
+
+    #[test]
+    fn decaln_fills_screen_homes_cursor_and_clears_margins() {
+        let mut t = Terminal::new(12, 8, 0);
+        t.feed(b"\x1b[3;6r\x1b[?6h\x1b[7;4H");
+        t.feed(b"\x1b#8");
+        assert_eq!(t.cursor(), (0, 0));
+        assert_eq!(t.lines()[0], "EEEEEEEEEEEE");
+        // Old scroll region and origin mode are gone: moves hit screen edges.
+        t.feed(b"\x1b[4;2H\x1b[2A");
+        assert_eq!(t.cursor(), (1, 1));
+        t.feed(b"\x1b[7;2H\x1b[2B");
+        assert_eq!(t.cursor(), (7, 1));
     }
 
     #[test]

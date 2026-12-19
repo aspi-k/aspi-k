@@ -17,7 +17,7 @@ packaging/smoke-apps.sh
 packaging/smoke-gui.sh target/release/aspi-k
 ```
 
-CI additionally runs `vttest` and a 158-test `esctest2` subset headlessly
+CI additionally runs `vttest` and a 160-test `esctest2` subset headlessly
 through `aspi-k-vt`'s conformance example. The esctest step checks its logfile
 for `TESTS FAILED` and fails the job instead of only checking process exit.
 The subset excludes tests requiring left/right margins (DECLRMM/DECSLRM), DECSCA
