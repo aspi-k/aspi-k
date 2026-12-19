@@ -1086,6 +1086,70 @@ impl Element for TerminalView {
             }
         }
 
+        // OSC 66 scaled text overlays. Base cells were hidden in the grid; draw
+        // the text at the requested size/alignment in its reserved block.
+        for block in &self.snapshot.sized_text {
+            if block.row >= rows || block.col >= cols {
+                continue;
+            }
+            let avail_w = cell_w * block.cols as f32;
+            let avail_h = line_h * block.rows as f32;
+            let x0 = bounds.origin.x + cell_w * block.col as f32;
+            let y0 = bounds.origin.y + line_h * block.row as f32;
+            if block.style.bg != self.palette.background {
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(x0, y0),
+                        size: size(avail_w, avail_h),
+                    },
+                    to_hsla(block.style.bg),
+                ));
+            }
+            let font = self.run_font(&block.style);
+            let scaled_size = px(f32::from(self.font_size) * block.scale);
+            let scaled_line_h = px(f32::from(scaled_size) * LINE_HEIGHT_RATIO);
+            let text_run = TextRun {
+                len: block.text.len(),
+                font,
+                color: to_hsla(block.style.fg),
+                background_color: None,
+                underline: block.style.underline.then_some(UnderlineStyle {
+                    thickness: px(1.0),
+                    color: Some(to_hsla(block.style.fg)),
+                    wavy: false,
+                }),
+                strikethrough: block.style.strikethrough.then_some(StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(to_hsla(block.style.fg)),
+                }),
+            };
+            let shaped = window.text_system().shape_line(
+                block.text.clone().into(),
+                scaled_size,
+                std::slice::from_ref(&text_run),
+                None,
+            );
+            let natural_w = shaped.width();
+            let dx = match block.h_align {
+                1 => (avail_w - natural_w).max(px(0.0)),
+                2 => ((avail_w - natural_w) / 2.0).max(px(0.0)),
+                _ => px(0.0),
+            };
+            let dy = match block.v_align {
+                1 => (avail_h - scaled_line_h).max(px(0.0)),
+                2 => ((avail_h - scaled_line_h) / 2.0).max(px(0.0)),
+                _ => px(0.0),
+            };
+            let _ = shaped.paint(
+                point(x0 + dx, y0 + dy),
+                scaled_line_h,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+
         // Show a resize cursor over the border so the grab area is discoverable.
         // `set_cursor_style` is paint-only (it panics when called during event
         // dispatch), so it is driven from the pointer's current position each frame.

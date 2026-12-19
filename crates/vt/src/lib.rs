@@ -359,6 +359,25 @@ pub struct Cursor {
     pub visible: bool,
 }
 
+/// A scaled text block from OSC 66, resolved to viewport coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SizedText {
+    /// Viewport row/column of the block origin.
+    pub row: usize,
+    pub col: usize,
+    /// Width in cells and height in rows (`s * w` by `s` conceptually).
+    pub cols: usize,
+    pub rows: usize,
+    pub text: String,
+    /// Effective scale (`s`, or `s * n / d` for fractional sizing).
+    pub scale: f32,
+    /// Vertical alignment 0=top, 1=bottom, 2=center.
+    pub v_align: u8,
+    /// Horizontal alignment 0=left, 1=right, 2=center.
+    pub h_align: u8,
+    pub style: Style,
+}
+
 /// A hyperlink resolved onto visible viewport cells: `row` (0 = top) and the
 /// column range `start..end` (end exclusive).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -370,7 +389,7 @@ pub struct LinkSpan {
 
 /// A full copy of the visible screen. Convenient for tests; the renderer uses
 /// [`Terminal::for_each_cell`] instead, to avoid allocating per frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub cols: usize,
     pub rows: usize,
@@ -380,6 +399,8 @@ pub struct Snapshot {
     pub cells: Vec<StyledCell>,
     /// OSC 8 hyperlink spans visible in the viewport.
     pub links: Vec<LinkSpan>,
+    /// OSC 66 scaled text blocks visible in the viewport.
+    pub sized_text: Vec<SizedText>,
     /// Lines of scrollback above the viewport (0 = at the bottom).
     pub display_offset: usize,
     /// Total lines of scrollback available.
@@ -428,6 +449,19 @@ pub struct Hyperlink {
     pub uri: String,
     pub start: (i32, usize),
     pub end: (i32, usize),
+}
+
+#[derive(Debug, Clone)]
+struct SizedBlock {
+    /// Anchored grid line (grid line + history at capture).
+    anchor_line: i32,
+    col: usize,
+    cols: usize,
+    rows: usize,
+    text: String,
+    scale: f32,
+    v_align: u8,
+    h_align: u8,
 }
 
 /// One damaged viewport row, with the inclusive column range that changed.
@@ -486,6 +520,8 @@ pub struct Terminal {
     sgr_pixels: bool,
     synchronized_output: bool,
     pointer_shape: Option<String>,
+    /// OSC 66 scaled text blocks (anchored grid lines).
+    sized_blocks: Vec<SizedBlock>,
     /// Minimum WCAG contrast ratio between cell foreground/background (1.0 = off).
     min_contrast: f32,
     /// DECSTBM top/bottom scroll margins (zero-based, inclusive), tracked for
@@ -617,6 +653,7 @@ impl Terminal {
             sgr_pixels: false,
             synchronized_output: false,
             pointer_shape: None,
+            sized_blocks: Vec::new(),
             min_contrast: 1.0,
             margin_top: 0,
             margin_bottom: rows.saturating_sub(1) as i32,
@@ -849,6 +886,141 @@ impl Terminal {
             }
             _ => {}
         }
+    }
+
+    /// OSC 66 text sizing: parse metadata, reserve cells in the grid, hide the
+    /// base-size text, and record a scaled overlay block for the renderer.
+    fn apply_text_sizing(&mut self, meta: &str, raw_text: &str) {
+        let mut scale_s = 1_u8;
+        let mut width_w = 0_u8;
+        let mut numerator = 0_u8;
+        let mut denominator = 0_u8;
+        let mut v_align = 0_u8;
+        let mut h_align = 0_u8;
+        let mut invalid = false;
+        for part in meta.split(':') {
+            let Some((key, value)) = part.split_once('=') else {
+                invalid = true;
+                break;
+            };
+            let parsed = value.trim().parse::<u8>().ok();
+            match key.trim() {
+                "s" => match parsed.filter(|v| (1..=7).contains(v)) {
+                    Some(v) => scale_s = v,
+                    None => invalid = true,
+                },
+                "w" => match parsed.filter(|v| *v <= 7) {
+                    Some(v) => width_w = v,
+                    None => invalid = true,
+                },
+                "n" => match parsed.filter(|v| *v <= 15) {
+                    Some(v) => numerator = v,
+                    None => invalid = true,
+                },
+                "d" => match parsed.filter(|v| *v <= 15) {
+                    Some(v) => denominator = v,
+                    None => invalid = true,
+                },
+                "v" => match parsed.filter(|v| *v <= 2) {
+                    Some(v) => v_align = v,
+                    None => invalid = true,
+                },
+                "h" => match parsed.filter(|v| *v <= 2) {
+                    Some(v) => h_align = v,
+                    None => invalid = true,
+                },
+                _ => {}
+            }
+        }
+        if invalid || (denominator > 0 && numerator >= denominator) {
+            return;
+        }
+        let text: String = raw_text.chars().filter(|ch| !ch.is_control()).collect();
+        if text.is_empty() || text.len() > 4096 {
+            return;
+        }
+        let fraction = if denominator > 0 && numerator > 0 && numerator < denominator {
+            f32::from(numerator) / f32::from(denominator)
+        } else {
+            1.0
+        };
+        let scale = f32::from(scale_s) * fraction;
+        let base_cols = unicode_width::UnicodeWidthStr::width(text.as_str()).max(1);
+        let total_cols = if width_w > 0 {
+            usize::from(scale_s) * usize::from(width_w)
+        } else {
+            base_cols * usize::from(scale_s)
+        };
+        if total_cols == 0 {
+            return;
+        }
+        let rows = usize::from(scale_s);
+        let start = self.term.grid().cursor.point;
+        let history = self.term.history_size() as i32;
+        let anchor_line = start.line.0 + history;
+        let start_col = start.column.0.min(self.cols.saturating_sub(1));
+        let available = self.cols.saturating_sub(start_col);
+        let reserve = total_cols.min(available.max(1));
+        let write_base = base_cols <= reserve && base_cols <= total_cols;
+        let payload = if write_base {
+            format!("{text}{}", " ".repeat(total_cols.saturating_sub(base_cols)))
+        } else {
+            " ".repeat(reserve)
+        };
+        self.processor.advance(&mut self.term, payload.as_bytes());
+        if write_base {
+            let grid = self.term.grid_mut();
+            let line = &mut grid[Line(start.line.0)];
+            for offset in 0..base_cols.min(self.cols.saturating_sub(start_col)) {
+                let column = Column((start_col + offset).min(self.cols - 1));
+                line[column].flags.insert(Flags::HIDDEN);
+            }
+        }
+        self.sized_blocks.push(SizedBlock {
+            anchor_line,
+            col: start_col,
+            cols: reserve,
+            rows,
+            text,
+            scale,
+            v_align,
+            h_align,
+        });
+        if self.sized_blocks.len() > 256 {
+            self.sized_blocks.remove(0);
+        }
+    }
+
+    /// Resolve OSC 66 scaled blocks into viewport coordinates.
+    fn visible_sized_text(&self, palette: &Palette) -> Vec<SizedText> {
+        if self.sized_blocks.is_empty() {
+            return Vec::new();
+        }
+        let history = self.term.history_size() as i32;
+        let offset = self.term.grid().display_offset() as i32;
+        let rows = self.rows as i32;
+        let mut out = Vec::new();
+        for block in &self.sized_blocks {
+            let row = block.anchor_line - history + offset;
+            if row < 0 || row >= rows || block.col >= self.cols {
+                continue;
+            }
+            let grid_line = Line(row - offset);
+            let cell = &self.term.grid()[grid_line][Column(block.col)];
+            let style = self.styled(cell, palette).style;
+            out.push(SizedText {
+                row: row as usize,
+                col: block.col,
+                cols: block.cols.min(self.cols - block.col),
+                rows: block.rows,
+                text: block.text.clone(),
+                scale: block.scale,
+                v_align: block.v_align,
+                h_align: block.h_align,
+                style,
+            });
+        }
+        out
     }
 
     /// DECALN (`ESC # 8`): vte already fills the screen with `E`; xterm also
@@ -1203,6 +1375,10 @@ impl Terminal {
                         }
                     }
                 }
+            }
+        } else if let Some(rest) = payload.strip_prefix("66;") {
+            if let Some((meta, text)) = rest.split_once(';') {
+                self.apply_text_sizing(meta, text);
             }
         } else if let Some(rest) = payload.strip_prefix("1337;") {
             if let Some(rest) = rest.strip_prefix("SetUserVar=")
@@ -1583,6 +1759,7 @@ impl Terminal {
         self.user_vars.clear();
         self.badge = None;
         self.attention_requested = false;
+        self.sized_blocks.clear();
         self.command_start = None;
         self.commands.clear();
         self.clipboard_stores.clear();
@@ -1610,6 +1787,10 @@ impl Terminal {
             link.start.0 -= old_history;
             link.end.0 -= old_history;
             link.end.0 >= 0
+        });
+        self.sized_blocks.retain_mut(|block| {
+            block.anchor_line -= old_history;
+            block.anchor_line + block.rows as i32 > 0
         });
         self.prompts.retain_mut(|anchor| {
             *anchor -= old_history;
@@ -1710,6 +1891,7 @@ impl Terminal {
 
         snapshot.selection = self.selection_bounds();
         snapshot.links = self.visible_links();
+        snapshot.sized_text = self.visible_sized_text(palette);
         snapshot.display_offset = offset;
         snapshot.history_size = self.term.history_size();
         snapshot.cursor = Some(Cursor {
@@ -1826,6 +2008,7 @@ impl Terminal {
             selection: self.selection_bounds(),
             cells,
             links: self.visible_links(),
+            sized_text: self.visible_sized_text(palette),
             display_offset: self.term.grid().display_offset(),
             history_size: self.term.history_size(),
             cursor: Some(Cursor {
@@ -4430,5 +4613,44 @@ mod osc1337_tests {
         assert_eq!(t.badge(), None);
         assert!(t.user_vars().is_empty());
         assert!(!t.take_attention_request());
+    }
+}
+
+#[cfg(test)]
+mod osc66_tests {
+    use super::*;
+
+    fn osc66(meta: &str, text: &str) -> String {
+        format!("\x1b]66;{meta};{text}\x07")
+    }
+
+    #[test]
+    fn osc66_records_scaled_blocks_and_advances_cursor() {
+        let mut t = Terminal::new(20, 4, 10);
+        t.feed(osc66("s=2", "abc").as_bytes());
+        assert_eq!(t.cursor(), (0, 6));
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!(snap.sized_text.len(), 1);
+        let block = &snap.sized_text[0];
+        assert_eq!((block.row, block.col, block.cols, block.rows), (0, 0, 6, 2));
+        assert_eq!(block.text, "abc");
+        assert!((block.scale - 2.0).abs() < 0.001);
+        assert_eq!(snap.cell(0, 0).unwrap().ch, ' ');
+        assert_eq!(t.lines()[0], "abc");
+
+        // Fractional scaling and explicit width.
+        let mut f = Terminal::new(20, 4, 10);
+        f.feed(osc66("n=1:d=2:w=1", "Half").as_bytes());
+        assert_eq!(f.cursor(), (0, 1));
+        let block = &f.snapshot(&Palette::one_dark()).sized_text[0];
+        assert_eq!((block.cols, block.rows), (1, 1));
+        assert!((block.scale - 0.5).abs() < 0.001);
+
+        // Empty/invalid sequences are ignored; reset clears blocks.
+        t.feed(osc66("s=9", "bad").as_bytes());
+        t.feed(osc66("s=2", "").as_bytes());
+        assert_eq!(t.snapshot(&Palette::one_dark()).sized_text.len(), 1);
+        t.reset();
+        assert!(t.snapshot(&Palette::one_dark()).sized_text.is_empty());
     }
 }
