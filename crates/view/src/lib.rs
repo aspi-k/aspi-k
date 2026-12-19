@@ -679,9 +679,14 @@ impl TerminalView {
         let mut prepared = Vec::with_capacity(runs.len());
         for (i, run) in runs.iter().enumerate() {
             let mut text = String::with_capacity(run.cols);
+            let mut zero_width_chars = 0_usize;
             for col in run.start_col..run.start_col + run.cols {
                 if let Some(cell) = self.snapshot.cell(row, col) {
                     text.push(cell.ch);
+                    if let Some(zero_width) = &cell.zero_width {
+                        zero_width_chars += zero_width.chars().count();
+                        text.push_str(zero_width);
+                    }
                 }
             }
             let ink_len = text.trim_end_matches(' ').len();
@@ -711,7 +716,7 @@ impl TerminalView {
                     color: Some(to_hsla(run.style.fg)),
                 }),
             };
-            let inked_cells = text.chars().count() as u64;
+            let inked_cells = text.chars().count().saturating_sub(zero_width_chars) as u64;
             let key = RowKey::new(
                 &text,
                 std::slice::from_ref(&text_run),
@@ -1283,6 +1288,16 @@ mod tests {
         assert_eq!(at(450.0, 280.0), None);
         assert_eq!(at(20.0, 100.0), None);
         assert_eq!(at(880.0, 280.0), None);
+    }
+
+    #[test]
+    fn accessible_text_and_snapshot_keep_combining_marks() {
+        let snap = snapshot_with("e\u{301}x".as_bytes());
+        assert_eq!(accessible_text(&snap), "e\u{301}x");
+        assert_eq!(
+            snap.cell(0, 0).and_then(|cell| cell.zero_width.as_deref()),
+            Some("\u{301}")
+        );
     }
 
     #[test]

@@ -275,9 +275,13 @@ impl Style {
 }
 
 /// One cell of the visible screen, already resolved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledCell {
+    /// Base character of the cell.
     pub ch: char,
+    /// Combining/zero-width characters attached to the base cell (e.g. U+0301,
+    /// variation selectors). Written after `ch` when shaping/exporting.
+    pub zero_width: Option<Arc<str>>,
     pub style: Style,
 }
 
@@ -398,7 +402,14 @@ impl Snapshot {
     pub fn row_text(&self, row: usize) -> String {
         let mut s = String::with_capacity(self.cols);
         for col in 0..self.cols {
-            s.push(self.cell(row, col).map_or(' ', |c| c.ch));
+            if let Some(cell) = self.cell(row, col) {
+                s.push(cell.ch);
+                if let Some(zero_width) = &cell.zero_width {
+                    s.push_str(zero_width);
+                }
+            } else {
+                s.push(' ');
+            }
         }
         let trimmed = s.trim_end_matches(' ').len();
         s.truncate(trimmed);
@@ -1229,7 +1240,11 @@ impl Terminal {
             let to = if anchor == end.0 { end.1 } else { self.cols };
             let mut text = String::new();
             for col in from..to.min(self.cols) {
-                text.push(row[Column(col)].c);
+                let cell = &row[Column(col)];
+                text.push(cell.c);
+                if let Some(chars) = cell.zerowidth() {
+                    text.extend(chars);
+                }
             }
             lines.push(text.trim_end().to_string());
         }
@@ -1646,7 +1661,11 @@ impl Terminal {
                 lines.push(String::with_capacity(self.cols));
                 current = Some(point.line);
             }
-            lines.last_mut().expect("line exists").push(indexed.cell.c);
+            let line = lines.last_mut().expect("line exists");
+            line.push(indexed.cell.c);
+            if let Some(chars) = indexed.cell.zerowidth() {
+                line.extend(chars);
+            }
         }
         push_trimmed(&mut lines);
 
@@ -1696,6 +1715,7 @@ impl Terminal {
             self.rows * self.cols,
             StyledCell {
                 ch: ' ',
+                zero_width: None,
                 style: Style::plain(palette),
             },
         );
@@ -1726,14 +1746,19 @@ impl Terminal {
             std::mem::swap(&mut fg, &mut bg);
         }
 
-        let ch = if flags.contains(Flags::HIDDEN) || flags.contains(Flags::WIDE_CHAR_SPACER) {
-            ' '
+        let hidden = flags.contains(Flags::HIDDEN) || flags.contains(Flags::WIDE_CHAR_SPACER);
+        let ch = if hidden { ' ' } else { cell.c };
+        let zero_width = if hidden {
+            None
         } else {
-            cell.c
+            cell.zerowidth()
+                .filter(|chars| !chars.is_empty())
+                .map(|chars| Arc::<str>::from(chars.iter().collect::<String>()))
         };
 
         StyledCell {
             ch,
+            zero_width,
             style: Style {
                 fg,
                 bg,
@@ -2101,6 +2126,9 @@ impl Terminal {
                     continue;
                 }
                 text.push(cell.c);
+                if let Some(chars) = cell.zerowidth() {
+                    text.extend(chars);
+                }
             }
             lines.push(text.trim_end_matches(' ').to_string());
         }
@@ -3980,6 +4008,25 @@ mod unicode_edge_tests {
             "{:?}",
             t.lines()
         );
+    }
+
+    #[test]
+    fn combining_marks_and_variation_selectors_are_preserved() {
+        let mut t = Terminal::new(8, 2, 10);
+        t.feed("e\u{301}x ❤\u{fe0f}".as_bytes());
+        let p = Palette::one_dark();
+        let snap = t.snapshot(&p);
+        let first = snap.cell(0, 0).unwrap();
+        assert_eq!(first.ch, 'e');
+        assert_eq!(first.zero_width.as_deref(), Some("\u{301}"));
+        assert_eq!(snap.cell(0, 1).unwrap().ch, 'x');
+        assert_eq!(snap.row_text(0), "e\u{301}x ❤\u{fe0f}");
+        assert_eq!(t.lines()[0], "e\u{301}x ❤\u{fe0f}");
+        assert!(t.scrollback_text().contains("e\u{301}x ❤\u{fe0f}"));
+
+        t.selection_start(0, 0);
+        t.selection_update(0, 1);
+        assert_eq!(t.selection_text().as_deref(), Some("e\u{301}x"));
     }
 }
 

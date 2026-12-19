@@ -26,6 +26,11 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Combining marks preserved**: `StyledCell` now carries attached zero-width
+  characters (`Option<Arc<str>>`); combining marks and variation selectors are
+  kept through `lines()`, `row_text()`, scrollback export, OSC 133 command
+  text, selection text and view shaping/accessibility instead of being dropped.
+  Added VT/view tests; emoji modifier/ZWJ clustering remains documented P2.
 - **VT scroll-region movement**: CUU/CUD/CNL/CPL now clamp to DECSTBM
   top/bottom margins when starting inside the region (and to screen edges
   outside it), matching xterm regardless of origin mode; DECSTBM tracking
