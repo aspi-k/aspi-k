@@ -51,7 +51,7 @@ Automated robustness coverage includes:
 ## Real-application smoke matrix
 
 Run `packaging/smoke-apps.sh` for the headless PTY subset (installed `htop`,
-`less`, `vim`, `nvim`, `tmux`, `fzf`; missing tools are skipped). Then run the
+`less`, `vi`, `vim`, `nvim`, `nano`, `tmux`, `fzf`; missing tools are skipped). Then run the
 app on a real display and verify interactively in each program:
 
 - `vim` / `nvim`: colors, cursor shapes, alt-screen, resize, mouse, copy/paste
@@ -119,3 +119,61 @@ target/release/aspi-k --check-updates
   and Applications symlink.
 - Record any skipped checks (network, compositor, missing tooling) in the PR or
   release notes rather than claiming coverage.
+
+
+## Phase 1 validation record — 2026-12-19
+
+**Host:** Linux x86_64, GNOME Wayland session (`DISPLAY=:0`,
+`WAYLAND_DISPLAY=wayland-0`), Rust/Cargo 1.100.1, release binary rebuilt from
+current `main`. No sudo/passwordless package installation available.
+
+**Automated/CI-equivalent checks (local):**
+- `cargo test --workspace --locked` — **277 passed, 0 failed** (app 84, config
+  37, pty 11, themes 12, view 14, vt 113, vt integration 6).
+- `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` —
+  clean.
+- `appstreamcli validate --no-net packaging/com.aspik.terminal.metainfo.xml`,
+  `desktop-file-validate packaging/aspi-k.desktop`, `bash -n packaging/*.sh` —
+  pass (also CI `packaging metadata`).
+- `packaging/smoke.sh target/release/aspi-k` — pass (version, desktop install,
+  `.deb` layout, validators).
+- `target/release/aspi-k --check-updates` — `aspi-k 0.1.0 is up to date`.
+- Extracted `.deb` into a temporary root and ran `usr/bin/aspi-k --version` and
+  `--install-desktop` into throwaway XDG dirs — pass.
+- `packaging/smoke-gui.sh target/release/aspi-k` — pass on **Wayland** and on
+  **X11** (`env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11`): launch, IPC
+  list/new/focus/send-text/close-tab, invalid focus error, session save/restore,
+  toggle, close-window.
+- Transparency/blur startup smoke (`opacity=0.9`, `blur=true`): app launched,
+  IPC responded, clean close; no stderr errors (visual blur not inspected).
+- IPC `--new-window` accepted and app stayed healthy (secondary-window visual
+  restore not independently asserted).
+- `packaging/smoke-apps.sh` — PASS for `htop`, `less`, `vi`, `nano`; `vim`,
+  `nvim`, `tmux`, `fzf` skipped (not installed on host).
+- Startup command runtime smoke (top-level `startup_commands` touch marker) —
+  pass.
+- Raw TCP profile smoke with local Python TCP server (`--profile raw`,
+  `--list-tabs` showed `tcp 127.0.0.1:<port>`) — pass.
+
+**Measurements (local release build, development host, single run):**
+- Headless benchmark: feed 51.6 MiB/s; full snapshot 0.06 ms/frame; dirty
+  snapshot 0.06 ms/frame; scrollback 10,000 lines; search 9,939 matches in
+  10.81 ms; export 592.4 KiB in 12.29 ms; select-all 13.87 ms; paste 976.6 KiB
+  in 1.34 ms.
+- Interactive idle (one shell pane, 4 s warm-up + 10 s window):
+  **4 CPU ticks/10 s (~0.4% CPU), 133 voluntary context switches/10 s,
+  112,156 KB RSS**.
+
+**Not validated on this host (environment/tooling limits):**
+- Multi-monitor and mixed-DPI layouts (single virtual display).
+- Interactive visual checks for colors/mouse/copy/paste in `vim`/`nvim`,
+  `tmux`, `htop`, `less`, `fzf` (no GUI automation/input tooling such as
+  `xdotool`/`wtype`; headless PTY conformance passed for installed apps).
+- Input-to-echo latency after idle and GUI frame time under large output (no
+  input-injection tooling); idle CPU/RSS and headless throughput were measured.
+- Wayland GlobalShortcuts portal consent dialog interaction (D-Bus
+  `GlobalShortcuts` v1 and host-app registry interfaces verified present;
+  consent requires user session interaction).
+- Actual `dpkg -i` install (no sudo); validated extracted package + desktop
+  installer instead. AppImage/DMG build/mount (no `appimagetool`/macOS host).
+- macOS signing/notarisation (blocked on external Apple credentials/secrets).

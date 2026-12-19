@@ -77,7 +77,14 @@ Measurements to capture for a baseline: idle CPU %, RSS, wakeups/s, output
 latency after idle, input-to-echo latency while idle, and frame time under
 large output (`cat`/`yes`/`cargo build`).
 
-### Sample idle measurement
+### Current validation measurement (2026-12-19)
+
+Release build, one shell pane, 4 s warm-up + 10 s window: **4 CPU ticks/10 s
+(~0.4% CPU), 133 voluntary context switches/10 s, ~112 MB RSS**. Headless
+benchmark: feed ~52 MiB/s, full/dirty snapshot ~0.06 ms/frame, scrollback
+search ~10.8 ms, export ~12.3 ms, select-all ~13.9 ms, ~1 MiB paste ~1.3 ms.
+
+### Earlier idle measurement
 
 Linux development host, release build, one shell pane, 5 s warm-up then 10 s
 steady-state window (`/proc/<pid>/stat` ticks at 100 Hz and
