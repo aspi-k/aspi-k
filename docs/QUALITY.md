@@ -36,9 +36,10 @@ Automated robustness coverage includes:
 - capped scrollback (10k lines) with snapshot, search, export and select-all
 - large bracketed paste preparation
 - malformed session/layout lines, session/window geometry round trips
-- unicode ZWJ/flag/combining edge cases, kitty key encoding (keypad/media
-  functional keys, dead-key suppression, single/multi-codepoint compose), OSC 22
-  pointer shape, synchronized output, protocol queries
+- unicode ZWJ/flag/combining edge cases, combining marks/variation selectors
+  preserved through snapshots/exports/shaping/accessibility, kitty key encoding
+  (keypad/media functional keys, dead-key suppression, single/multi-codepoint
+  compose), OSC 22 pointer shape, synchronized output, protocol queries
 
 ## Real-application smoke matrix
 
