@@ -5,6 +5,10 @@
 if status is-interactive; and not set -q __ASPI_K_FISH_INTEGRATED
     set -g __ASPI_K_FISH_INTEGRATED 1
 
+    if set -q ASPI_K_HISTORY_SESSION
+        set -g fish_history $ASPI_K_HISTORY_SESSION
+    end
+
     function __aspi_k_emit_shell_env
         set -l conda_name
         if set -q CONDA_DEFAULT_ENV

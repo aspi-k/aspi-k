@@ -3162,6 +3162,44 @@ impl Pane {
         for (key, value) in &injection_env {
             pty_config = pty_config.with_env(key.clone(), value.clone());
         }
+        if config.separate_pane_history && command.is_none() && ssh_target.is_none() {
+            let base = std::path::Path::new(&shell_name)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let base = base.strip_suffix(".exe").unwrap_or(base);
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            match base {
+                "bash" | "zsh" => {
+                    let (extension, seed_name) = if base == "bash" {
+                        ("bash_history", ".bash_history")
+                    } else {
+                        ("zsh_history", ".zsh_history")
+                    };
+                    let seed = home.as_ref().map(|home| home.join(seed_name));
+                    match session::prepare_history_file_in(
+                        &session::history_dir(),
+                        &session_id,
+                        extension,
+                        seed.as_deref(),
+                    ) {
+                        Ok(path) => {
+                            let path = path.to_string_lossy().into_owned();
+                            pty_config = pty_config.with_env("HISTFILE", path.clone());
+                            pty_config = pty_config.with_env("ASPI_K_HISTORY_FILE", path);
+                        }
+                        Err(err) => eprintln!("aspi-k: could not prepare pane history: {err}"),
+                    }
+                }
+                "fish" => {
+                    let history_session = format!("aspi_k_{}", session_id.replace('-', "_"));
+                    pty_config =
+                        pty_config.with_env("ASPI_K_HISTORY_SESSION", history_session.clone());
+                    pty_config = pty_config.with_env("fish_history", history_session);
+                }
+                _ => {}
+            }
+        }
         pty_config = pty_config.with_env(
             "ASPI_CONFIG",
             aspi_k_config::default_path().to_string_lossy().into_owned(),
@@ -3234,13 +3272,13 @@ impl Pane {
         format_shell_env_spec(&parse_shell_env_spec(raw)?)
     }
 
-    /// Persist this pane's scrollback text next to the session.
-    fn save_scrollback(&self) {
-        if let Err(err) = session::save_scrollback_in(
-            &session::scrollback_dir(),
-            &self.session_id,
-            &self.term.scrollback_text(),
-        ) && stats_enabled()
+    /// Persist this pane's scrollback text (with colours as safe SGR) next to
+    /// the session.
+    fn save_scrollback(&self, palette: Palette) {
+        let text = self.term.scrollback_styled_text(&palette);
+        if let Err(err) =
+            session::save_scrollback_in(&session::scrollback_dir(), &self.session_id, &text)
+            && stats_enabled()
         {
             eprintln!(
                 "aspi-k: could not save scrollback for {}: {err}",
@@ -4650,7 +4688,7 @@ impl TerminalApp {
         }
         for tab in &self.tabs {
             for pane in tab.panes.values() {
-                pane.save_scrollback();
+                pane.save_scrollback(self.palette);
             }
         }
     }
@@ -6870,6 +6908,12 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn toggle_separate_pane_history(&mut self, cx: &mut Context<Self>) {
+        self.config.separate_pane_history = !self.config.separate_pane_history;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn swap_focused_pane(&mut self, forward: bool, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         let focused = tab.focused;
@@ -8794,16 +8838,21 @@ impl TerminalApp {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex_col()
                             .gap_0p5()
                             .child("Persist scrollback")
                             .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
-                                "Restore terminal output history after reopening",
+                                "Save output history across restarts",
                             ))),
                     )
                     .child(
                         div()
                             .id("persist-scrollback-toggle")
+                            .flex_none()
+                            .justify_center()
+                            .min_w(px(44.0))
                             .role(Role::Switch)
                             .aria_label("Persist scrollback")
                             .aria_toggled(Toggled::from(self.config.persist_scrollback))
@@ -8834,16 +8883,21 @@ impl TerminalApp {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex_col()
                             .gap_0p5()
                             .child("Restore shell environment")
                             .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
-                                "Re-activate conda/venv in restored panes (opt-in)",
+                                "Re-activate conda/venv in restored panes",
                             ))),
                     )
                     .child(
                         div()
                             .id("restore-shell-env-toggle")
+                            .flex_none()
+                            .justify_center()
+                            .min_w(px(44.0))
                             .role(Role::Switch)
                             .aria_label("Restore shell environment")
                             .aria_toggled(Toggled::from(self.config.restore_shell_env))
@@ -8857,6 +8911,51 @@ impl TerminalApp {
                                 this.toggle_restore_shell_env(cx);
                             }))
                             .child(if self.config.restore_shell_env {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Separate pane history")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                "Per-pane up-arrow history (bash/zsh/fish)",
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("separate-pane-history-toggle")
+                            .flex_none()
+                            .justify_center()
+                            .min_w(px(44.0))
+                            .role(Role::Switch)
+                            .aria_label("Separate pane history")
+                            .aria_toggled(Toggled::from(self.config.separate_pane_history))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_separate_pane_history(cx);
+                            }))
+                            .child(if self.config.separate_pane_history {
                                 "On"
                             } else {
                                 "Off"
@@ -10247,14 +10346,14 @@ impl TerminalApp {
                 .aria_label("Settings")
                 .occlude()
                 .absolute()
-                .top(px(56.0))
-                .right(px(40.0))
+                .top(px(48.0))
+                .right(px(32.0))
                 .flex()
                 .flex_col()
                 .gap_1()
                 .p_2()
-                .w(px(470.0))
-                .max_h(px(520.0))
+                .w(px(520.0))
+                .max_h(px(480.0))
                 .rounded(px(8.0))
                 .bg(rgb(0x001a_2432))
                 .border_1()
@@ -10318,8 +10417,9 @@ impl TerminalApp {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .min_h(px(0.0))
                     .id("settings-content")
-                    .max_h(px(400.0))
+                    .max_h(px(360.0))
                     .overflow_y_scroll()
                     .child(content),
             )
@@ -13360,12 +13460,14 @@ fn main() {
                 .collect();
             let mut keep = std::collections::BTreeSet::new();
             let mut persist_scrollback = false;
+            let mut separate_history = false;
             for handle in handles {
                 let ids = handle
                     .update(cx, |view, _window, _cx| {
                         view.save_session();
                         view.save_scrollbacks();
                         persist_scrollback |= view.config.persist_scrollback;
+                        separate_history |= view.config.separate_pane_history;
                         view.shutdown_all_panes();
                         view.pane_ids()
                     })
@@ -13374,6 +13476,9 @@ fn main() {
             }
             if persist_scrollback {
                 session::cleanup_scrollbacks_in(&session::scrollback_dir(), &keep);
+            }
+            if separate_history {
+                session::cleanup_history_in(&session::history_dir(), &keep);
             }
             async {}
         })
@@ -14908,9 +15013,18 @@ mod shell_env_tests {
     }
 
     #[test]
-    fn shell_integration_scripts_report_shell_env() {
-        assert!(include_str!("../../../shell/aspi-k.bash").contains("aspi_shell_env"));
-        assert!(include_str!("../../../shell/aspi-k.zsh").contains("aspi_shell_env"));
-        assert!(include_str!("../../../shell/aspi-k.fish").contains("aspi_shell_env"));
+    fn shell_integration_scripts_report_shell_env_and_pane_history() {
+        let bash = include_str!("../../../shell/aspi-k.bash");
+        let zsh = include_str!("../../../shell/aspi-k.zsh");
+        let fish = include_str!("../../../shell/aspi-k.fish");
+        for script in [bash, zsh, fish] {
+            assert!(script.contains("aspi_shell_env"));
+        }
+        for script in [bash, zsh] {
+            assert!(script.contains("ASPI_K_HISTORY_FILE"));
+            assert!(script.contains("HISTFILE=\"$ASPI_K_HISTORY_FILE\""));
+        }
+        assert!(fish.contains("ASPI_K_HISTORY_SESSION"));
+        assert!(fish.contains("fish_history"));
     }
 }

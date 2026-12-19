@@ -10,6 +10,21 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Colored scrollback persistence**: saved scrollback now stores safe SGR
+  colour/style runs (resolved RGB for non-default foreground/background, bold/
+  italic/underline/strikethrough) alongside plain text; restoring preserves
+  green/blue prompt/program colours while default text still follows the active
+  theme. Restore sanitizer allows only complete SGR sequences.
+- **Per-pane shell history**: each pane gets an independent shell history
+  (`separate_pane_history = true` by default, Settings toggle): bash/zsh use
+  owner-only files under `<config>/history/<pane-id>.*_history` (seeded once from
+  the existing user history), fish uses a per-pane history session. Restored
+  panes keep the same pane id, so their up-arrow history survives restarts;
+  orphan history files are cleaned on quit. Shell integrations override
+  HISTFILE/fish_history when requested.
+- **Settings panel layout**: widened the panel, constrained height/scroll area,
+  and made toggle rows flexible with shortened subtitles so On/Off switches
+  (including Restore shell environment) are never clipped.
 - **Opt-in shell environment restore**: shell integration now reports the active
   conda/venv environment (`CONDA_DEFAULT_ENV`/`VIRTUAL_ENV`) via OSC 1337 user
   vars; session leaves store the validated state and, with

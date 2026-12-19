@@ -11,6 +11,11 @@ if [[ -n "${__ASPI_K_BASH_INTEGRATED:-}" ]]; then
 fi
 __ASPI_K_BASH_INTEGRATED=1
 
+# Per-pane history requested by the app (overrides any ~/.bashrc HISTFILE).
+if [[ -n "${ASPI_K_HISTORY_FILE:-}" ]]; then
+    HISTFILE="$ASPI_K_HISTORY_FILE"
+fi
+
 __aspi_k_emit_shell_env() {
     local conda="${CONDA_DEFAULT_ENV:-}"
     local venv="${VIRTUAL_ENV:-}"

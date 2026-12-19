@@ -314,11 +314,11 @@ The current tree implements the following and covers it with the test suite
   Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
   profile/layout, clipboard-read / ligatures / copy-on-select / audible-bell /
-  persist-scrollback / restore-shell-env / window-opacity / window-blur controls,
-  live form validation warnings, open config file/folder, export/import config,
-  reset to defaults, copy-on-select / audible-bell / persistence / shell-env
-  toggles and tab bar position/compact/colour controls; writes through to
-  `config.toml`.
+  persist-scrollback / restore-shell-env / separate-pane-history /
+  window-opacity / window-blur controls, live form validation warnings, open
+  config file/folder, export/import config, reset to defaults, copy-on-select /
+  audible-bell / persistence / shell-env / pane-history toggles and tab bar
+  position/compact/colour controls; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
@@ -433,8 +433,9 @@ shell = "/bin/zsh"                  # default shell when no profile overrides it
 clipboard_read = false              # allow programs to read the clipboard via OSC 52
 copy_on_select = false              # also copy mouse selections to the regular clipboard
 audible_bell = false                # system bell in addition to the visual tab indicator
-persist_scrollback = true           # save/restore terminal output history across restarts
+persist_scrollback = true           # save/restore terminal output history with colours
 restore_shell_env = false           # restore active conda/venv env in restored panes (opt-in)
+separate_pane_history = true        # each pane gets its own shell up-arrow history file
 default_profile = "dev"
 default_layout = "work"             # open this named layout at launch
                                     # (omit to restore the last session)
@@ -542,8 +543,11 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 
 - `config.toml` — settings, profiles, keymap
 - `session` — primary window layout + geometry, rewritten automatically
-- `scrollback/` — per-pane saved output history (owner-only permissions, capped,
-  controlled by `persist_scrollback`)
+- `scrollback/` — per-pane saved output history with SGR colours (owner-only
+  permissions, capped, controlled by `persist_scrollback`)
+- `history/` — per-pane bash/zsh history files (seeded once from the user's
+  existing history, controlled by `separate_pane_history`; fish uses per-pane
+  fish history sessions)
 - `windows/window-N` — saved layouts + geometry of secondary windows
 - `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines)
 
@@ -603,7 +607,10 @@ source ~/.config/aspi-k/shell/aspi-k.fish
 ```
 
 They emit OSC 7 cwd reports and OSC 133 prompt/command marks so command capture,
-prompt jumping, and exit badges work in each shell. They also report the active
+prompt jumping, and exit badges work in each shell. With
+`separate_pane_history = true` (default), each pane receives its own shell
+history file/session, so four panes in one tab have independent up-arrow
+histories that are restored with the session. They also report the active
 conda/venv environment (`CONDA_DEFAULT_ENV`/`VIRTUAL_ENV`); with
 `restore_shell_env = true` (opt-in, also in Settings) restored panes re-run
 `conda activate <env>` or `source <venv>/bin/activate` once the shell prompt is
