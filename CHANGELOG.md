@@ -26,6 +26,11 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **VT scroll-region movement**: CUU/CUD/CNL/CPL now clamp to DECSTBM
+  top/bottom margins when starting inside the region (and to screen edges
+  outside it), matching xterm regardless of origin mode; DECSTBM tracking
+  resets on RIS/DECSTR/resize. Expanded gated esctest2 CI subset from 124 to 158
+  passing tests (4 known bugs, 0 failed).
 - **Kitty keyboard edge cases**: added keypad and media functional-key
   codepoints (KP_0–9, operators, navigation, media/volume keys), legacy keypad
   aliases, dead-key suppression while composing, single-codepoint compose

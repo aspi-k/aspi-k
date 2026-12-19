@@ -475,6 +475,12 @@ pub struct Terminal {
     sgr_pixels: bool,
     synchronized_output: bool,
     pointer_shape: Option<String>,
+    /// DECSTBM top/bottom scroll margins (zero-based, inclusive), tracked for
+    /// cursor-movement clamping (vte/alacritty only clamps under origin mode).
+    margin_top: i32,
+    margin_bottom: i32,
+    /// Cursor at the start of the current CSI sequence, for margin-aware moves.
+    csi_start: Option<(i32, usize)>,
     palette: Palette,
     notifications: Vec<Notification>,
     notification_parts: std::collections::BTreeMap<i64, NotificationBuilder>,
@@ -591,6 +597,9 @@ impl Terminal {
             sgr_pixels: false,
             synchronized_output: false,
             pointer_shape: None,
+            margin_top: 0,
+            margin_bottom: rows.saturating_sub(1) as i32,
+            csi_start: None,
             palette: Palette::one_dark(),
             notifications: Vec::new(),
             notification_parts: std::collections::BTreeMap::new(),
@@ -710,12 +719,16 @@ impl Terminal {
                 if b == b'[' {
                     self.dec_state = DecState::Csi;
                     self.dec_buf.clear();
+                    let point = self.term.grid().cursor.point;
+                    self.csi_start = Some((point.line.0, point.column.0));
                 } else {
                     if b == b'c' {
                         self.urxvt_mouse = false;
                         self.sgr_pixels = false;
                         self.synchronized_output = false;
                         self.pointer_shape = None;
+                        self.margin_top = 0;
+                        self.margin_bottom = self.rows.saturating_sub(1) as i32;
                     }
                     if b != 0x1b {
                         self.dec_state = DecState::Ground;
@@ -726,6 +739,7 @@ impl Terminal {
                 0x1b => {
                     self.dec_state = DecState::Esc;
                     self.dec_buf.clear();
+                    self.csi_start = None;
                 }
                 // Parameter bytes (0x30..=0x3f) and intermediate bytes
                 // (0x20..=0x2f), e.g. `!p` (DECSTR), `$p` (DECRQM), `*y`
@@ -738,6 +752,7 @@ impl Terminal {
                 b'0'..=b'9' | b';' | b':' | b'<'..=b'?' | b' '..=b'/' => {
                     self.dec_state = DecState::Ground;
                     self.dec_buf.clear();
+                    self.csi_start = None;
                 }
                 final_byte @ b'@'..=b'~' => {
                     let seq = std::mem::take(&mut self.dec_buf);
@@ -747,15 +762,28 @@ impl Terminal {
                 _ => {
                     self.dec_state = DecState::Ground;
                     self.dec_buf.clear();
+                    self.csi_start = None;
                 }
             },
         }
     }
 
     fn finish_csi(&mut self, final_byte: u8, seq: &[u8]) {
+        let csi_start = self.csi_start.take();
         match final_byte {
             b'h' | b'l' => self.apply_dec_modes(seq, final_byte == b'h'),
             b'p' if seq == b"!" => self.soft_reset(),
+            b'r' if seq
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || *byte == b';') =>
+            {
+                self.apply_decstbm(seq);
+            }
+            b'A' | b'B' | b'E' | b'F' => {
+                if let Some(start) = csi_start {
+                    self.apply_margin_move(final_byte, seq, start);
+                }
+            }
             b't' => {
                 if seq == b"16" {
                     if let Ok(mut count) = self.listener.cell_size_requests.lock() {
@@ -786,6 +814,55 @@ impl Terminal {
         }
     }
 
+    /// Track DECSTBM (`CSI Pt ; Pb r`) margins for cursor movement clamping.
+    fn apply_decstbm(&mut self, seq: &[u8]) {
+        let text = std::str::from_utf8(seq).unwrap_or("");
+        let mut parts = text.split(';');
+        let parse = |part: Option<&str>| -> Option<usize> {
+            part.and_then(|value| value.trim().parse::<usize>().ok())
+                .filter(|value| *value > 0)
+        };
+        let top = parse(parts.next()).unwrap_or(1).clamp(1, self.rows.max(1));
+        let bottom = parse(parts.next())
+            .unwrap_or(self.rows)
+            .clamp(1, self.rows.max(1));
+        if top >= bottom {
+            return;
+        }
+        self.margin_top = (top - 1) as i32;
+        self.margin_bottom = (bottom - 1) as i32;
+    }
+
+    /// Re-apply CUU/CUD/CNL/CPL after the emulator's handler moved the cursor,
+    /// clamping inside the DECSTBM margins when the cursor started inside them
+    /// and to the screen edges otherwise.
+    fn apply_margin_move(&mut self, final_byte: u8, seq: &[u8], start: (i32, usize)) {
+        let text = std::str::from_utf8(seq).unwrap_or("");
+        let amount = text
+            .split(';')
+            .next()
+            .and_then(|value| value.trim().parse::<i32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(1);
+        let last_row = self.rows.saturating_sub(1) as i32;
+        let (start_line, start_col) = (start.0.clamp(0, last_row), start.1);
+        let top = self.margin_top.clamp(0, last_row);
+        let bottom = self.margin_bottom.clamp(top, last_row);
+        let inside = start_line >= top && start_line <= bottom;
+        let (low, high) = if inside { (top, bottom) } else { (0, last_row) };
+        let (line, col) = match final_byte {
+            b'A' => ((start_line - amount).max(low), start_col),
+            b'B' => ((start_line + amount).min(high), start_col),
+            b'E' => ((start_line + amount).min(high), 0),
+            b'F' => ((start_line - amount).max(low), 0),
+            _ => return,
+        };
+        let grid = self.term.grid_mut();
+        grid.cursor.point.line = Line(line);
+        grid.cursor.point.column = Column(col.min(self.cols.saturating_sub(1)));
+        grid.cursor.input_needs_wrap = false;
+    }
+
     /// Soft terminal reset (`CSI ! p`): reset modes, margins, SGR and charset
     /// without clearing the screen or scrollback. vte does not dispatch
     /// DECSTR to the handler, so we replay the equivalent standard sequences.
@@ -797,6 +874,8 @@ impl Terminal {
         self.sgr_pixels = false;
         self.synchronized_output = false;
         self.pointer_shape = None;
+        self.margin_top = 0;
+        self.margin_bottom = self.rows.saturating_sub(1) as i32;
     }
 
     /// XTerm `DECRQCRA` (rectangle checksum): reply with a 16-bit negated sum
@@ -1378,6 +1457,9 @@ impl Terminal {
         self.sgr_pixels = false;
         self.synchronized_output = false;
         self.pointer_shape = None;
+        self.margin_top = 0;
+        self.margin_bottom = self.rows.saturating_sub(1) as i32;
+        self.csi_start = None;
         self.notifications.clear();
         self.notification_parts.clear();
         self.open_link = None;
@@ -1533,6 +1615,9 @@ impl Terminal {
         self.term.resize(Size { cols, rows });
         self.cols = cols;
         self.rows = rows;
+        self.margin_top = 0;
+        self.margin_bottom = rows.saturating_sub(1) as i32;
+        self.csi_start = None;
     }
 
     /// Cursor position as `(row, column)`, both zero-based from the top-left of the
@@ -3937,6 +4022,31 @@ mod decrqcra_decstr_tests {
         // Blank cell: sum 32, negated mod 65536 = 0xFFE0.
         t.feed(b"\x1b[8;0;1;1;1;1*y");
         assert_eq!(t.take_replies(), vec!["\x1bP8!~FFE0\x1b\\"]);
+    }
+
+    #[test]
+    fn cursor_vertical_moves_stop_at_scroll_margins_or_screen_edges() {
+        let mut t = Terminal::new(20, 10, 0);
+        // Scroll region rows 3..=6 (1-based).
+        t.feed(b"\x1b[3;6r");
+        // Inside the region: CUU stops at row 3, CUD at row 6.
+        t.feed(b"\x1b[5;5H\x1b[99A");
+        assert_eq!(t.cursor(), (2, 4));
+        t.feed(b"\x1b[5;5H\x1b[99B");
+        assert_eq!(t.cursor(), (5, 4));
+        // CNL/CPL clamp to margins and return to column 0.
+        t.feed(b"\x1b[4;7H\x1b[99E");
+        assert_eq!(t.cursor(), (5, 0));
+        t.feed(b"\x1b[5;7H\x1b[99F");
+        assert_eq!(t.cursor(), (2, 0));
+        // Starting outside the region clamps to screen top/bottom.
+        t.feed(b"\x1b[8;3H\x1b[99A");
+        assert_eq!(t.cursor(), (0, 2));
+        t.feed(b"\x1b[2;3H\x1b[99B");
+        assert_eq!(t.cursor(), (9, 2));
+        // Default DECSTBM resets the margins.
+        t.feed(b"\x1b[r\x1b[5;5H\x1b[99A");
+        assert_eq!(t.cursor(), (0, 4));
     }
 
     #[test]
