@@ -17,12 +17,13 @@ packaging/smoke-apps.sh
 packaging/smoke-gui.sh target/release/aspi-k
 ```
 
-CI additionally runs `vttest` and a 124-test `esctest2` subset headlessly
+CI additionally runs `vttest` and a 158-test `esctest2` subset headlessly
 through `aspi-k-vt`'s conformance example. The esctest step checks its logfile
 for `TESTS FAILED` and fails the job instead of only checking process exit.
 The subset excludes tests requiring left/right margins (DECLRMM/DECSLRM), DECSCA
 protection, DECSCL, reverse-wraparound edge cases and other features aspi-k does
-not implement; the excluded list is explicit in `.github/workflows/ci.yml`. `packaging/smoke-gui.sh` launches the real
+not implement; the excluded list is explicit in `.github/workflows/ci.yml`.
+It includes top/bottom DECSTBM scroll-region clamping for CUU/CUD/CNL/CPL. `packaging/smoke-gui.sh` launches the real
 app with isolated config/session dirs and exercises IPC (`--list-tabs`,
 `--new-tab`, `--focus-tab`, `--send-text`, `--close-tab`, `--toggle`,
 `--close-window`), invalid-tab errors, and session save/restore across restarts.
