@@ -17,8 +17,8 @@ Tabs · splits · profiles · themes · layouts — without shipping a browser.
 
 > ## Status
 >
-> **v0.2.0 is released** — see [What works today](#what-works-today) and the
-> [GitHub release](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0)
+> **v0.2.1 is released** — see [What's new in v0.2.1](#whats-new-in-v021) and the
+> [GitHub release](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1)
 > (Linux/macOS tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
 > The project is still early-stage: expect rough edges and missing advanced
 > emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) or pick up a
@@ -49,6 +49,37 @@ milliseconds without shipping a browser runtime.
   self-update — without a JavaScript/WASM plugin runtime.
 - **Yours.** No account, no telemetry, no cloud dependency; plain `config.toml`
   plus a settings panel for discoverability.
+
+## What's new in v0.2.1
+
+Patch release focused on persistence, pane ergonomics, settings usability and
+safer updates:
+
+- **Scrollback & shell state survive restarts** — per-pane scrollback is saved
+  with its SGR colours and restored above a clean new prompt; bash/zsh/fish
+  up-arrow history is preserved on close and each pane now has its own history
+  file/session (seeded once from your existing shell history).
+- **Optional conda/venv restore** — shell integration reports the active
+  environment; enabling `restore_shell_env` (or Settings → General → Restore
+  shell environment) re-activates `conda activate <env>` / venv activation in
+  restored panes, before startup commands.
+- **Pane scrolling & divider fixes** — two-finger/wheel scrolling targets the
+  pane under the pointer instead of the focused pane; nested split-divider
+  dragging measures the full split allocation correctly; dev runner
+  `scripts/dev.sh` keeps `~/.config/aspi-k-dev/` separate from the installed app.
+- **Settings overhaul** — the settings panel is larger and responsive, with
+  clipped Profile/Layout/Keys/Appearance rows fixed; the Font row now exposes
+  clickable **Choose font…** / **Advanced…** controls and a wider working font
+  picker.
+- **Update fallback for system installs** — `.deb` installs update a user-local
+  copy at `~/.local/aspi-k` (no sudo) and the system launcher re-execs it; 0.2.0
+  updaters predate this, so install 0.2.1 manually once, then in-app updates work.
+- **Testing** — 295 tests across the workspace, plus isolated Xvfb checks for
+  settings layouts, font picking, scrollback colour restore, per-pane history,
+  conda restore and non-writable update re-exec.
+
+For the complete technical change list see the
+[`v0.2.1` changelog](https://github.com/aspi-k/aspi-k/blob/main/CHANGELOG.md#021---2026-12-19).
 
 ## What's new in v0.2.0
 
@@ -156,7 +187,7 @@ not an objective score.
 
 | # | Terminal | Stack | Platforms | Rendering | Idle RAM (est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **1** | **aspi-k v0.2.0** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
+| **1** | **aspi-k v0.2.1** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
 | **2** | WezTerm | Rust + OpenGL | Linux, macOS, Windows | GPU (OpenGL) | ~80–200 MB | ~50–120 MB | ✅ tabs + splits | SSH/domains incl. mux; serial domain | Lua config + command palette | ✅ Lua |
 | **3** | kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
 | **4** | Ghostty | Zig + Metal/OpenGL | Linux, macOS | GPU (Metal/OpenGL) | ~50–120 MB | ~30–70 MB | ✅ tabs + splits | shell + shell integration | text config + native UI pieces | ❌ no plugin runtime |
@@ -179,11 +210,11 @@ than the installed binary + assets).
 ### Capability comparison by category
 
 The table above covers the big-picture positioning; this one highlights the
-v0.2.0 capabilities where aspi-k differentiates. It groups peers by category
+v0.2.1 capabilities where aspi-k differentiates. It groups peers by category
 rather than scoring every terminal individually — use the individual project
 docs for exact current details.
 
-| Capability | **aspi-k v0.2.0** | GPU minimalists (Alacritty, foot, Rio) | Power tools (kitty, WezTerm, Ghostty) | Desktop terminals (Konsole, GNOME Terminal, iTerm2, Terminal.app) | Electron terminals (Tabby, Hyper) |
+| Capability | **aspi-k v0.2.1** | GPU minimalists (Alacritty, foot, Rio) | Power tools (kitty, WezTerm, Ghostty) | Desktop terminals (Konsole, GNOME Terminal, iTerm2, Terminal.app) | Electron terminals (Tabby, Hyper) |
 |---|---|---|---|---|---|
 | Tabs, splits, layout presets, saved layouts | ✅ built in | ❌ usually via tmux/WM | ✅ tabs/splits; presets vary | ✅/~ tabs/splits; presets vary | ✅ tabs/splits |
 | Shell, SSH, serial and raw TCP profiles | ✅ all built in | ❌ shell/CLI only | ~ shell/SSH/domains; serial in WezTerm | ~ shell/SSH; serial varies | ✅ shell/SSH/serial/telnet (Tabby) |
@@ -196,7 +227,7 @@ docs for exact current details.
 | No embedded browser runtime / small native binary | ✅ | ✅ | ✅ | ✅/~ | ❌ Electron/Chromium |
 
 Legend: ✅ built in · ~ partial/via external tool/config/plugin · ❌ not built in.
-This matrix is a rough guide as of v0.2.0 and reflects each project's default
+This matrix is a rough guide as of v0.2.1 and reflects each project's default
 distribution; plugins and external tools can close many gaps for other terminals.
 
 ### Choosing between them
@@ -224,7 +255,7 @@ application developers. The plain-language overview is above; full release
 details are in [`CHANGELOG.md`](CHANGELOG.md).
 
 The current tree implements the following and covers it with the test suite
-(v0.2.0):
+(v0.2.1):
 
 - **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection
   (including select-all across scrollback, double-click smart selection of
@@ -660,7 +691,7 @@ try tabs, splits, profiles, themes, settings and sessions._
 Release builds are produced by `cargo-dist` from a `v*` tag and published on
 [GitHub Releases](https://github.com/aspi-k/aspi-k/releases); the `Release
 packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets (see
-[v0.2.0](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0)). Linux needs
+[v0.2.1](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1)). Linux needs
 Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
 
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
@@ -676,7 +707,7 @@ useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 Version and source link are also shown in the settings panel (General → About).
 
 ```bash
-# Linux x86_64 / macOS arm64 or x86_64 (v0.2.0)
+# Linux x86_64 / macOS arm64 or x86_64 (v0.2.1)
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://github.com/aspi-k/aspi-k/releases/latest/download/aspi-k-installer.sh | sh
 ```
@@ -727,6 +758,7 @@ cargo build --release -p aspi-k
 | **M4b** — packaging + **v0.1.0** | ✅ released (tarballs, deb, AppImage, dmg) |
 | **M5** — SSH, serial, hotkey/tray | ✅ system-ssh profiles/tunnels + `buff` remote setup/transfers, serial via `serial2`, toggle/hotkey/tray |
 | **v0.2.0** | 🚀 released: post-v0.1.0 features through rows O–AZ, Phase 1 validation recorded, final scope frozen (bidi/RTL, native SFTP, Telnet negotiation, macOS AppKit UI, ZMODEM, native mux, cosmetics removed) |
+| **v0.2.1** | 🩹 patch release: scrollback colour persistence, per-pane shell history, opt-in conda/venv restore, pointer-targeted scrolling, divider/settings fixes, and user-local update fallback for `.deb` installs |
 | **Explicit non-goals** | ❌ Sixel/Kitty inline graphics/animations, plugin/JS/Python runtime, cloud sync, AI, Windows parity |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)

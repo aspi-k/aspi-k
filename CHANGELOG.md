@@ -10,6 +10,8 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-19
+
 - **User-local update fallback for system installs**: when the running binary's
   directory is not writable (e.g. `.deb` at `/usr/bin/aspi-k`), **Install update**
   now downloads/verifies the release and installs it to `~/.local/aspi-k/bin/aspi-k`
@@ -598,6 +600,7 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1
 [0.2.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0
