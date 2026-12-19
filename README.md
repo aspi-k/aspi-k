@@ -148,23 +148,29 @@ window/shell — not benchmarks. They vary widely with platform, theme/fonts,
 scrollback, number of tabs, GPU drivers and shared system libraries; use them
 only to compare orders of magnitude.
 
-| Terminal | Stack | Platforms | Rendering | Idle RAM (est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
-|---|---|---|---|---|---|---|---|---|---|
-| **aspi-k v0.2.0** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
-| Alacritty | Rust + OpenGL | Linux, macOS, Windows, BSD | GPU (OpenGL) | ~30–70 MB | ~15–30 MB | ❌ external multiplexer | shell via config/CLI | text config only | ❌ |
-| xterm | C / X11 | Linux, macOS (XQuartz), BSD | CPU (X11/Xft) | ~5–20 MB | ~2–5 MB | ❌ multiple windows | shell only | X resources / CLI | ❌ |
-| kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
-| WezTerm | Rust + OpenGL | Linux, macOS, Windows | GPU (OpenGL) | ~80–200 MB | ~50–120 MB | ✅ tabs + splits | SSH/domains incl. mux; serial domain | Lua config + command palette | ✅ Lua |
-| Ghostty | Zig + Metal/OpenGL | Linux, macOS | GPU (Metal/OpenGL) | ~50–120 MB | ~30–70 MB | ✅ tabs + splits | shell + shell integration | text config + native UI pieces | ❌ no plugin runtime |
-| Rio | Rust + WebGPU | Linux, macOS, Windows | GPU (WebGPU) | ~50–120 MB | ~20–50 MB | ~ tabs/splits (version-dependent) | shell only | TOML config | ❌ |
-| foot | C + Wayland | Linux (Wayland) | CPU (Wayland) | ~10–30 MB | ~1–3 MB | ❌ server/client only | shell only | INI config | ❌ |
-| Konsole | C++ / Qt | Linux | CPU/Qt painting | ~80–180 MB | ~20–60 MB (+ Qt/KDE libs) | ✅ tabs + splits | profiles; SSH via plugins | GUI settings + profiles | ~ plugins/scripts |
-| GNOME Terminal | C / GTK (VTE) | Linux | CPU/GTK | ~80–180 MB | ~15–40 MB (+ GTK libs) | tabs only | shell profiles | GUI settings + dconf | ❌ |
-| Windows Terminal | C++ / WinUI | Windows | GPU (DirectWrite/DX) | ~100–250 MB | ~50–120 MB | ✅ tabs + splits | profiles; SSH via command-line profiles | GUI settings + JSON | ~ fragments/extensions |
-| iTerm2 | Swift/Obj-C + Metal | macOS | GPU (Metal) | ~100–250 MB | ~80–160 MB | ✅ tabs + splits | profiles; SSH integration | GUI settings | ✅ Python API |
-| Terminal.app | Swift/Obj-C | macOS | CPU/AppKit | ~30–80 MB | ~5–15 MB | tabs only | shell profiles | GUI settings | ❌ |
-| Tabby | TypeScript / Electron | Linux, macOS, Windows | Electron/Chromium | ~300–900 MB | ~150–350 MB | ✅ tabs + splits | SSH, SFTP, serial, telnet | GUI settings + YAML | ✅ JS plugins |
-| Hyper | TypeScript / Electron | Linux, macOS, Windows | Electron/Chromium | ~250–600 MB | ~150–300 MB | ~ tabs/splits | via plugins | JS config | ✅ JS plugins |
+The feature table is ordered roughly best-to-worst for aspi-k’s target use case
+(native developer terminal: built-in feature breadth, performance/footprint,
+platform breadth and ecosystem maturity). That ordering is opinionated — use the
+per-project documentation for exact details and treat it as a starting point,
+not an objective score.
+
+| # | Terminal | Stack | Platforms | Rendering | Idle RAM (est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **1** | **aspi-k v0.2.0** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
+| **2** | WezTerm | Rust + OpenGL | Linux, macOS, Windows | GPU (OpenGL) | ~80–200 MB | ~50–120 MB | ✅ tabs + splits | SSH/domains incl. mux; serial domain | Lua config + command palette | ✅ Lua |
+| **3** | kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
+| **4** | Ghostty | Zig + Metal/OpenGL | Linux, macOS | GPU (Metal/OpenGL) | ~50–120 MB | ~30–70 MB | ✅ tabs + splits | shell + shell integration | text config + native UI pieces | ❌ no plugin runtime |
+| **5** | iTerm2 | Swift/Obj-C + Metal | macOS | GPU (Metal) | ~100–250 MB | ~80–160 MB | ✅ tabs + splits | profiles; SSH integration | GUI settings | ✅ Python API |
+| **6** | Windows Terminal | C++ / WinUI | Windows | GPU (DirectWrite/DX) | ~100–250 MB | ~50–120 MB | ✅ tabs + splits | profiles; SSH via command-line profiles | GUI settings + JSON | ~ fragments/extensions |
+| **7** | Konsole | C++ / Qt | Linux | CPU/Qt painting | ~80–180 MB | ~20–60 MB (+ Qt/KDE libs) | ✅ tabs + splits | profiles; SSH via plugins | GUI settings + profiles | ~ plugins/scripts |
+| **8** | GNOME Terminal | C / GTK (VTE) | Linux | CPU/GTK | ~80–180 MB | ~15–40 MB (+ GTK libs) | tabs only | shell profiles | GUI settings + dconf | ❌ |
+| **9** | Tabby | TypeScript / Electron | Linux, macOS, Windows | Electron/Chromium | ~300–900 MB | ~150–350 MB | ✅ tabs + splits | SSH, SFTP, serial, telnet | GUI settings + YAML | ✅ JS plugins |
+| **10** | Hyper | TypeScript / Electron | Linux, macOS, Windows | Electron/Chromium | ~250–600 MB | ~150–300 MB | ~ tabs/splits | via plugins | JS config | ✅ JS plugins |
+| **11** | Alacritty | Rust + OpenGL | Linux, macOS, Windows, BSD | GPU (OpenGL) | ~30–70 MB | ~15–30 MB | ❌ external multiplexer | shell via config/CLI | text config only | ❌ |
+| **12** | Rio | Rust + WebGPU | Linux, macOS, Windows | GPU (WebGPU) | ~50–120 MB | ~20–50 MB | ~ tabs/splits (version-dependent) | shell only | TOML config | ❌ |
+| **13** | foot | C + Wayland | Linux (Wayland) | CPU (Wayland) | ~10–30 MB | ~1–3 MB | ❌ server/client only | shell only | INI config | ❌ |
+| **14** | Terminal.app | Swift/Obj-C | macOS | CPU/AppKit | ~30–80 MB | ~5–15 MB | tabs only | shell profiles | GUI settings | ❌ |
+| **15** | xterm | C / X11 | Linux, macOS (XQuartz), BSD | CPU (X11/Xft) | ~5–20 MB | ~2–5 MB | ❌ multiple windows | shell only | X resources / CLI | ❌ |
 
 `aspi-k`'s own numbers are order-of-magnitude targets from development builds;
 package sizes differ from unpacked sizes (the `.deb` is much smaller compressed
