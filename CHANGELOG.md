@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Pointer-targeted scrolling**: mouse-wheel/touchpad scrolling now scrolls the
+  pane under the pointer instead of whichever pane has keyboard focus; wheel
+  events still go to mouse-reporting applications in that pane. Regression test
+  added.
 - **Colored scrollback persistence**: saved scrollback now stores safe SGR
   colour/style runs (resolved RGB for non-default foreground/background, bold/
   italic/underline/strikethrough) alongside plain text; restoring preserves
