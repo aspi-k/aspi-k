@@ -12,6 +12,7 @@ authors.workspace = true
 alacritty_terminal.workspace = true
 regex.workspace = true
 unicode-width.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 aspi-k-pty.workspace = true

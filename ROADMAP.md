@@ -59,6 +59,7 @@ sequence, not schedule.
 | **AT. P2 OSC 1337 iTerm2** | SetUserVar, SetBadgeFormat (user-var expansion + tab badge), CurrentDir, RequestAttention; bounded state, reset, tests |
 | **AU. P2 output triggers** | `[[triggers]]` regex/action/title/body/enabled config, ANSI-stripped stream + cooldown + capture templates, notify/bell/attention dispatch, trigger form/settings/palette, tests |
 | **AV. P2 OSC 66 text sizing** | Metadata parse/validation, anchored scaled blocks, base-cell hiding + grid reservation, cursor advance, view scaled/aligned overlay painting, reset/scrollback handling, tests |
+| **AW. P2 mode 2027 grapheme clustering** | DECSET 2027 state + streaming UTF-8/grapheme segmentation, cluster cell storage/wide promotion, split-chunk handling, tests (emoji/ZWJ/flags/VS16/combining) |
 
 ## Now — reassessed plan after rows O–AT
 

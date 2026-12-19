@@ -159,7 +159,11 @@ The current tree implements the following and covers it with the test suite
   terminal output (bounded per-pane line stream, 2 s per-trigger cooldown) with
   `notify`/`bell`/`attention` actions and `$0`..`$9` capture interpolation;
   editable from Settings → General or palette, with regex/form validation.
-  **OSC 66 text sizing**: parses `s`/`w`/`n`/`d`/`v`/`h` metadata, reserves
+  **Mode 2027 grapheme clustering**: when enabled via `CSI ?2027h`, prints are
+  segmented into Unicode grapheme clusters (emoji skin tones, ZWJ families,
+  regional-indicator flags, keycaps, combining marks/variation selectors) stored
+  as one cell + zero-width cluster and shaped together; UTF-8 splits across
+  chunks are handled, and mode resets on RIS/DECSTR. **OSC 66 text sizing**: parses `s`/`w`/`n`/`d`/`v`/`h` metadata, reserves
   scaled cells (blocks up to `s*w` by `s`), advances the cursor, and paints
   aligned scaled overlays (base cells hidden; multi-cell editing semantics are
   approximate). **Protocol replies**: OSC 4/10/11/12/104/110/111/112 colour queries answer

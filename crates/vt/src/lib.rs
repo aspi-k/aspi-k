@@ -522,6 +522,12 @@ pub struct Terminal {
     pointer_shape: Option<String>,
     /// OSC 66 scaled text blocks (anchored grid lines).
     sized_blocks: Vec<SizedBlock>,
+    /// DECSET 2027 grapheme clustering mode.
+    grapheme_clustering: bool,
+    /// Buffered incomplete UTF-8 bytes for grapheme-aware text feeding.
+    grapheme_bytes: Vec<u8>,
+    /// Trailing grapheme held across chunks (ZWJ / odd regional indicator).
+    grapheme_hold: String,
     /// Minimum WCAG contrast ratio between cell foreground/background (1.0 = off).
     min_contrast: f32,
     /// DECSTBM top/bottom scroll margins (zero-based, inclusive), tracked for
@@ -654,6 +660,9 @@ impl Terminal {
             synchronized_output: false,
             pointer_shape: None,
             sized_blocks: Vec::new(),
+            grapheme_clustering: false,
+            grapheme_bytes: Vec::new(),
+            grapheme_hold: String::new(),
             min_contrast: 1.0,
             margin_top: 0,
             margin_bottom: rows.saturating_sub(1) as i32,
@@ -706,9 +715,16 @@ impl Terminal {
                     i += 1;
                 }
                 if i > start {
-                    self.processor.advance(&mut self.term, &bytes[start..i]);
+                    if self.grapheme_clustering {
+                        self.feed_grapheme_bytes(&bytes[start..i]);
+                    } else {
+                        self.processor.advance(&mut self.term, &bytes[start..i]);
+                    }
                 }
                 if i < bytes.len() {
+                    if self.grapheme_clustering {
+                        self.flush_grapheme_state();
+                    }
                     self.processor.advance(&mut self.term, &bytes[i..i + 1]);
                     self.osc_state = OscState::Esc;
                     self.dec_state = DecState::Esc;
@@ -793,6 +809,9 @@ impl Terminal {
                         self.pointer_shape = None;
                         self.margin_top = 0;
                         self.margin_bottom = self.rows.saturating_sub(1) as i32;
+                        self.grapheme_clustering = false;
+                        self.grapheme_bytes.clear();
+                        self.grapheme_hold.clear();
                     }
                     if b != 0x1b {
                         self.dec_state = DecState::Ground;
@@ -885,6 +904,177 @@ impl Terminal {
                 self.handle_decrqcra(&seq[..seq.len() - 1]);
             }
             _ => {}
+        }
+    }
+
+    /// Feed printable ground-state bytes through a UTF-8 decoder and grapheme
+    /// segmenter, writing whole clusters into cells when mode 2027 is active.
+    fn feed_grapheme_bytes(&mut self, bytes: &[u8]) {
+        let mut buffer = std::mem::take(&mut self.grapheme_bytes);
+        buffer.extend_from_slice(bytes);
+        let mut text = String::new();
+        let mut index = 0;
+        while index < buffer.len() {
+            let byte = buffer[index];
+            if byte < 0x20 || byte == 0x7f {
+                if !text.is_empty() {
+                    self.emit_graphemes(&text);
+                    text.clear();
+                }
+                self.flush_grapheme_state();
+                self.processor.advance(&mut self.term, &[byte]);
+                index += 1;
+                continue;
+            }
+            if byte < 0x80 {
+                text.push(char::from(byte));
+                index += 1;
+                continue;
+            }
+            match std::str::from_utf8(&buffer[index..]) {
+                Ok(rest) => {
+                    text.push_str(rest);
+                    index = buffer.len();
+                }
+                Err(err) => {
+                    let valid = err.valid_up_to();
+                    if valid > 0 {
+                        if let Ok(rest) = std::str::from_utf8(&buffer[index..index + valid]) {
+                            text.push_str(rest);
+                        }
+                        index += valid;
+                    }
+                    if let Some(invalid) = err.error_len() {
+                        text.push('\u{FFFD}');
+                        index += invalid;
+                    } else {
+                        self.grapheme_bytes = buffer[index..].to_vec();
+                        break;
+                    }
+                }
+            }
+        }
+        if !text.is_empty() {
+            self.emit_graphemes(&text);
+        }
+    }
+
+    fn emit_graphemes(&mut self, text: &str) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut graphemes = text.graphemes(true).peekable();
+        while let Some(grapheme) = graphemes.next() {
+            let mut cluster = std::mem::take(&mut self.grapheme_hold);
+            cluster.push_str(grapheme);
+            let should_hold = graphemes.peek().is_none() && grapheme_should_hold(&cluster);
+            if should_hold {
+                self.grapheme_hold = cluster;
+            } else {
+                self.write_grapheme_cluster(&cluster);
+            }
+        }
+    }
+
+    /// Flush any held grapheme / incomplete UTF-8 before a control byte or ESC.
+    fn flush_grapheme_state(&mut self) {
+        if !self.grapheme_hold.is_empty() {
+            let cluster = std::mem::take(&mut self.grapheme_hold);
+            self.write_grapheme_cluster(&cluster);
+        }
+        if !self.grapheme_bytes.is_empty() {
+            let bytes = std::mem::take(&mut self.grapheme_bytes);
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if !text.is_empty() {
+                self.emit_graphemes(&text);
+            }
+            if !self.grapheme_hold.is_empty() {
+                let cluster = std::mem::take(&mut self.grapheme_hold);
+                self.write_grapheme_cluster(&cluster);
+            }
+        }
+    }
+
+    fn write_grapheme_cluster(&mut self, cluster: &str) {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+        let Some(base) = cluster.chars().next() else {
+            return;
+        };
+        let mut width = UnicodeWidthStr::width(cluster).min(2);
+        let mut chars = cluster.chars();
+        chars.next();
+        let rest: Vec<char> = chars.collect();
+        let base_width = UnicodeWidthChar::width(base).unwrap_or(1).min(2);
+        if width == 0 || base_width == 0 {
+            self.attach_zerowidth_cluster(cluster);
+            return;
+        }
+        if width == 0 {
+            width = 1;
+        }
+        let start_wrap = self.term.grid().cursor.input_needs_wrap;
+        let start = self.term.grid().cursor.point;
+        let start_col = start.column.0;
+        let mut target_line = start.line;
+        let mut target_col = start_col;
+        if start_wrap && self.term.mode().contains(TermMode::LINE_WRAP) {
+            target_line = Line((start.line.0 + 1).min(self.rows as i32 - 1));
+            target_col = 0;
+        }
+        let mut utf8 = [0_u8; 4];
+        self.processor
+            .advance(&mut self.term, base.encode_utf8(&mut utf8).as_bytes());
+        let line = target_line;
+        let col = target_col.min(self.cols.saturating_sub(1));
+        {
+            let grid = self.term.grid_mut();
+            let cell = &mut grid[line][Column(col)];
+            for ch in &rest {
+                cell.push_zerowidth(*ch);
+            }
+        }
+        let actual_base_width = base_width.min(2);
+        if width > actual_base_width && width == 2 && actual_base_width == 1 {
+            let grid = self.term.grid_mut();
+            let base_cell = grid[line][Column(col)].clone();
+            base_cell_check_wide(&mut grid[line][Column(col)]);
+            if col + 1 < self.cols {
+                let mut spacer = base_cell;
+                spacer.c = ' ';
+                spacer.flags.remove(Flags::WIDE_CHAR);
+                spacer.flags.insert(Flags::WIDE_CHAR_SPACER);
+                spacer.extra = None;
+                grid[line][Column(col + 1)] = spacer;
+            }
+            let cursor = &mut grid.cursor;
+            if cursor.point.line == line
+                && cursor.point.column.0 >= col
+                && let Some(next) = col.checked_add(2)
+                && next < self.cols
+            {
+                cursor.point.column = Column(next);
+                cursor.input_needs_wrap = false;
+            }
+        }
+        let _ = width;
+    }
+
+    fn attach_zerowidth_cluster(&mut self, cluster: &str) {
+        let point = self.term.grid().cursor.point;
+        let input_needs_wrap = self.term.grid().cursor.input_needs_wrap;
+        let mut column = point.column.0;
+        if !input_needs_wrap {
+            column = column.saturating_sub(1);
+        }
+        let line = point.line;
+        let grid = self.term.grid_mut();
+        if grid[line][Column(column)]
+            .flags
+            .contains(Flags::WIDE_CHAR_SPACER)
+        {
+            column = column.saturating_sub(1);
+        }
+        let cell = &mut grid[line][Column(column.min(self.cols.saturating_sub(1)))];
+        for ch in cluster.chars() {
+            cell.push_zerowidth(ch);
         }
     }
 
@@ -1097,6 +1287,9 @@ impl Terminal {
         self.pointer_shape = None;
         self.margin_top = 0;
         self.margin_bottom = self.rows.saturating_sub(1) as i32;
+        self.grapheme_clustering = false;
+        self.grapheme_bytes.clear();
+        self.grapheme_hold.clear();
     }
 
     /// XTerm `DECRQCRA` (rectangle checksum): reply with a 16-bit negated sum
@@ -1159,6 +1352,12 @@ impl Terminal {
                 Ok(1015) => self.urxvt_mouse = enable,
                 Ok(1016) => self.sgr_pixels = enable,
                 Ok(2026) => self.synchronized_output = enable,
+                Ok(2027) => {
+                    if !enable && self.grapheme_clustering {
+                        self.flush_grapheme_state();
+                    }
+                    self.grapheme_clustering = enable;
+                }
                 _ => {}
             }
         }
@@ -1760,6 +1959,9 @@ impl Terminal {
         self.badge = None;
         self.attention_requested = false;
         self.sized_blocks.clear();
+        self.grapheme_clustering = false;
+        self.grapheme_bytes.clear();
+        self.grapheme_hold.clear();
         self.command_start = None;
         self.commands.clear();
         self.clipboard_stores.clear();
@@ -2347,6 +2549,12 @@ impl Terminal {
         self.synchronized_output
     }
 
+    /// True while DECSET 2027 grapheme clustering mode is active.
+    #[must_use]
+    pub fn grapheme_clustering(&self) -> bool {
+        self.grapheme_clustering
+    }
+
     /// Format replies for pending XTWINOPS text-area size queries (`CSI 14/18 t`).
     /// Returns nothing (and keeps requests pending) until cell metrics are known.
     pub fn take_size_request_replies(&mut self, cell_width: u16, cell_height: u16) -> Vec<String> {
@@ -2800,6 +3008,21 @@ fn expand_badge(raw: &str, vars: &std::collections::BTreeMap<String, String>) ->
 }
 
 /// Keep at most `max` characters, preserving valid UTF-8.
+fn grapheme_should_hold(cluster: &str) -> bool {
+    if cluster.ends_with('\u{200d}') {
+        return true;
+    }
+    let regional = cluster
+        .chars()
+        .filter(|ch| ('\u{1F1E6}'..='\u{1F1FF}').contains(ch))
+        .count();
+    regional % 2 == 1
+}
+
+fn base_cell_check_wide(cell: &mut alacritty_terminal::term::cell::Cell) {
+    cell.flags.insert(Flags::WIDE_CHAR);
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -4652,5 +4875,113 @@ mod osc66_tests {
         assert_eq!(t.snapshot(&Palette::one_dark()).sized_text.len(), 1);
         t.reset();
         assert!(t.snapshot(&Palette::one_dark()).sized_text.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod grapheme_mode_tests {
+    use super::*;
+
+    #[test]
+    fn mode_2027_toggles_and_resets() {
+        let mut t = Terminal::new(10, 2, 0);
+        assert!(!t.grapheme_clustering());
+        t.feed(b"\x1b[?2027h");
+        assert!(t.grapheme_clustering());
+        t.feed(b"\x1b[?2027l");
+        assert!(!t.grapheme_clustering());
+        t.feed(b"\x1b[?2027h");
+        t.reset();
+        assert!(!t.grapheme_clustering());
+        t.feed(b"\x1b[?2027h");
+        t.feed(b"\x1b[!p");
+        assert!(!t.grapheme_clustering());
+    }
+
+    #[test]
+    fn emoji_clusters_become_single_wide_cells() {
+        let mut t = Terminal::new(20, 4, 0);
+        t.feed(b"\x1b[?2027h");
+        t.feed("\u{1F44D}\u{1F3FD}".as_bytes()); // 👍🏽
+        assert_eq!(t.cursor(), (0, 2));
+        let snap = t.snapshot(&Palette::one_dark());
+        let cell = snap.cell(0, 0).unwrap();
+        assert_eq!(cell.ch, '\u{1F44D}');
+        assert_eq!(cell.zero_width.as_deref(), Some("\u{1F3FD}"));
+        assert!(snap.cell(0, 1).unwrap().ch == ' ');
+        assert_eq!(t.lines()[0], "\u{1F44D}\u{1F3FD}");
+
+        let mut flag = Terminal::new(20, 4, 0);
+        flag.feed(b"\x1b[?2027h");
+        flag.feed("\u{1F1FA}\u{1F1F8}".as_bytes()); // 🇺🇸
+        assert_eq!(flag.cursor(), (0, 2));
+        let snap = flag.snapshot(&Palette::one_dark());
+        assert_eq!(snap.cell(0, 0).unwrap().ch, '\u{1F1FA}');
+        assert_eq!(
+            snap.cell(0, 0).unwrap().zero_width.as_deref(),
+            Some("\u{1F1F8}")
+        );
+
+        let mut family = Terminal::new(20, 4, 0);
+        family.feed(b"\x1b[?2027h");
+        family.feed("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}".as_bytes());
+        assert_eq!(family.cursor(), (0, 2));
+        let snap = family.snapshot(&Palette::one_dark());
+        assert_eq!(snap.cell(0, 0).unwrap().ch, '\u{1F468}');
+        assert!(
+            snap.cell(0, 0)
+                .unwrap()
+                .zero_width
+                .as_deref()
+                .unwrap()
+                .starts_with("\u{200D}\u{1F469}")
+        );
+    }
+
+    #[test]
+    fn variation_selector_promotes_cluster_to_wide_and_ascii_stays_fast() {
+        let mut t = Terminal::new(20, 4, 0);
+        t.feed(b"\x1b[?2027h");
+        t.feed("\u{2764}\u{FE0F}".as_bytes()); // ❤️
+        assert_eq!(t.cursor(), (0, 2));
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!(snap.cell(0, 0).unwrap().ch, '\u{2764}');
+        assert_eq!(
+            snap.cell(0, 0).unwrap().zero_width.as_deref(),
+            Some("\u{FE0F}")
+        );
+
+        let mut ascii = Terminal::new(20, 4, 0);
+        ascii.feed(b"\x1b[?2027h");
+        ascii.feed(b"hello world");
+        assert_eq!(ascii.cursor(), (0, 11));
+        assert_eq!(ascii.lines()[0], "hello world");
+    }
+
+    #[test]
+    fn combining_and_utf8_split_preserved_in_cluster_mode() {
+        let mut t = Terminal::new(20, 4, 0);
+        t.feed(b"\x1b[?2027h");
+        t.feed(b"e\xcc\x81x");
+        assert_eq!(t.cursor(), (0, 2));
+        let snap = t.snapshot(&Palette::one_dark());
+        assert_eq!(
+            snap.cell(0, 0).unwrap().zero_width.as_deref(),
+            Some("\u{301}")
+        );
+        assert_eq!(t.lines()[0], "e\u{301}x");
+
+        // UTF-8 split across chunks while clustering.
+        let mut split = Terminal::new(20, 4, 0);
+        split.feed(b"\x1b[?2027h");
+        split.feed(&[0xF0, 0x9F]);
+        split.feed(&[0x91, 0x8D, 0xCC, 0x81]); // split 👍 + combining acute
+        assert_eq!(split.cursor(), (0, 2));
+        let snap = split.snapshot(&Palette::one_dark());
+        assert_eq!(snap.cell(0, 0).unwrap().ch, '\u{1F44D}');
+        assert_eq!(
+            snap.cell(0, 0).unwrap().zero_width.as_deref(),
+            Some("\u{301}")
+        );
     }
 }
