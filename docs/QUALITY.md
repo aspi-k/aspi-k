@@ -39,7 +39,8 @@ Automated robustness coverage includes:
 - unicode ZWJ/flag/combining edge cases, combining marks/variation selectors
   preserved through snapshots/exports/shaping/accessibility, smart double/triple
   click selection spans, output trigger ANSI stripping/captures/cooldown/form
-  validation, OSC 1337 user vars/badge/attention, shell integration
+  validation, OSC 66 metadata/cursor/block tests, OSC 1337 user
+  vars/badge/attention, shell integration
   idempotence/zsh real-ZDOTDIR
   wrappers/remote XDG hook paths, kitty key encoding
   (keypad/media functional keys, dead-key suppression, single/multi-codepoint

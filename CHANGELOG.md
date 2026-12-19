@@ -26,6 +26,11 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **OSC 66 text sizing**: parses `s`/`w`/`n`/`d`/`v`/`h` metadata (bounded
+  validation); reserves scaled cells, hides base text, advances cursor by the
+  scaled block width, stores anchored blocks with palette-resolved style, and
+  paints scaled/aligned overlays in the view; reset/clear-scrollback handling
+  and tests. Multi-cell editing semantics remain approximate for now.
 - **Output triggers**: added `[[triggers]]` config (regex `pattern`,
   `action = notify|bell|attention`, `title`/`body` with `$0`..`$9` capture
   interpolation, `enabled`), bounded ANSI-stripped per-pane line scanner with

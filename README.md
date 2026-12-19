@@ -159,7 +159,10 @@ The current tree implements the following and covers it with the test suite
   terminal output (bounded per-pane line stream, 2 s per-trigger cooldown) with
   `notify`/`bell`/`attention` actions and `$0`..`$9` capture interpolation;
   editable from Settings → General or palette, with regex/form validation.
-  **Protocol replies**: OSC 4/10/11/12/104/110/111/112 colour queries answer
+  **OSC 66 text sizing**: parses `s`/`w`/`n`/`d`/`v`/`h` metadata, reserves
+  scaled cells (blocks up to `s*w` by `s`), advances the cursor, and paints
+  aligned scaled overlays (base cells hidden; multi-cell editing semantics are
+  approximate). **Protocol replies**: OSC 4/10/11/12/104/110/111/112 colour queries answer
   using the active palette/overrides; XTWINOPS `CSI 14/16/18/20/21 t`
   size/cell/title queries answer from layout metrics and title state; XTGETTCAP
   (`DCS + q`) reports terminfo caps (`TN`, `Co`, `RGB`, SGR caps) and DECRQSS

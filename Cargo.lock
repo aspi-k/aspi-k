@@ -346,6 +346,7 @@ dependencies = [
  "alacritty_terminal",
  "aspi-k-pty",
  "regex",
+ "unicode-width",
 ]
 
 [[package]]
