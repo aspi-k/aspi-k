@@ -26,6 +26,13 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Mode 2027 grapheme clustering**: added DECSET 2027 state (reset on
+  RIS/DECSTR, queryable via `Terminal::grapheme_clustering`); when active,
+  printable text goes through a streaming UTF-8 decoder + Unicode grapheme
+  segmentation, writing clusters as one base cell + zero-width tail with wide
+  promotion for emoji/modifier/flag/VS16 clusters, cross-chunk ZWJ/regional
+  indicator hold, and preserved combining marks; tests cover skin tone, ZWJ
+  family, flag, variation-selector width, split UTF-8/combining and ASCII.
 - **OSC 66 text sizing**: parses `s`/`w`/`n`/`d`/`v`/`h` metadata (bounded
   validation); reserves scaled cells, hides base text, advances cursor by the
   scaled block width, stores anchored blocks with palette-resolved style, and
