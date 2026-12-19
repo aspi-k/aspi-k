@@ -582,7 +582,7 @@ cargo build --release -p aspi-k
 | **M4** — splits, palette, settings, session restore | ✅ |
 | **M4b** — packaging + **v0.1.0** | ✅ released (tarballs, deb, AppImage, dmg) |
 | **M5** — SSH, serial, hotkey/tray | ✅ system-ssh profiles/tunnels + `buff` remote setup/transfers, serial via `serial2`, toggle/hotkey/tray |
-| **Post-v0.1.0 focus** | ✅ automated P0 + P1 hardening/conformance done; selected P2 shipped (themes/fonts/contrast/symbol maps/smart selection/OSC 1337); **next P2: output triggers, then OSC 66/mode 2027/grapheme clustering** |
+| **Post-v0.1.0 focus** | ✅ features through rows O–AZ shipped; **scope frozen** — final phase is manual validation + v0.2.0 release; bidi/RTL, native SFTP, Telnet negotiation, macOS AppKit UI, ZMODEM, native mux and cosmetics removed from scope |
 | **Explicit non-goals** | ❌ Sixel/Kitty inline graphics/animations, plugin/JS/Python runtime, cloud sync, AI, Windows parity |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)

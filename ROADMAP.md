@@ -64,81 +64,80 @@ sequence, not schedule.
 | **AY. P2 tiling layout presets** | Columns, Rows, 2-column grid, Main + stack arrangements preserving pane ids/order; palette commands; Main+stack spawns missing pane; split-tree tests |
 | **AZ. P2 raw TCP profiles** | `Profile.tcp` host:port, direct TCP pane/connect timeout/reader/write/drain, Profile form + validation/preview/save, tests |
 
-## Now — reassessed plan after rows O–AT
+## Final plan — scope locked after rows O–AZ
 
-Rows O–AT shipped the post-release protocol/SSH/shell/tabs/font/selection
-batches, the automated P0 baseline, package/platform hardening, conformance and
-input fixes, and the first selected P2 features (follow-system themes, per-style
-fonts, minimum contrast, symbol maps, smart selection, OSC 1337). The plan is
-now:
+Feature scope is **frozen**. Rows O–AZ delivered the post-release protocol, SSH,
+shell, tabs, fonts/themes, selection, OSC 1337, triggers, OSC 66, mode 2027,
+startup commands, broadcast, layout presets, raw TCP profiles and the automated
+P0/P1 baseline. The remaining work is validation and release, not new features.
 
-### P0. Quality baseline — automated done; manual validation per release
-Completed: expanded perf benchmark, event-driven idle wake (~1.3% → ~0.7% idle
-CPU, 28 → 13 context switches/s), hostile OSC/DCS/APC bounds, stress tests,
-`docs/PERFORMANCE.md`, smoke scripts (`smoke.sh`, `smoke-gui.sh`,
-`smoke-apps.sh`), live `--check-updates`, packaging/AppStream validation, and
-hard CI gates (tests, fmt, clippy, 160-test esctest2 subset that fails on
-failure summaries, licenses, SPDX).
+### Phase 1 — Manual validation matrix (before release)
+Record results in PRs/release notes; do not claim unrun checks.
+- Real applications on a display: `vim`/`nvim`, `tmux`, `htop`, `less`, `fzf`
+  (resize, colors, mouse, copy/paste, bracketed paste, OSC 52/8/133, alternate
+  screen).
+- Window/compositor: Wayland and X11 where available, multi-monitor, mixed DPI,
+  transparency/blur, maximize/fullscreen/minimize, tabs/splits/layout presets,
+  multi-window session/layout restore, broadcast indicator.
+- Wayland GlobalShortcuts portal consent dialog on GNOME/KDE.
+- Measurements: input-to-echo latency after idle, frame time under large output,
+  startup RSS/idle CPU with `ASPI_STATS=1` and `ps`; update
+  `docs/PERFORMANCE.md`.
+- Package/install smoke: actual `.deb` install/run, AppImage run, DMG mount and
+  `.app` bundle check where possible; `--install-desktop`, `--check-updates`,
+  update asset/checksum path.
+- Known documented limitations (no further feature work planned):
+  - excluded esctest gaps (`DECLRMM`/`DECSLRM`, DECSCA, DECSCL, reverse-wrap,
+    DECBI/DECFI);
+  - OSC 66 multi-cell editing/cursor-block semantics approximate;
+  - GPUI Linux strips physical `kp_` prefixes;
+  - English-only target; macOS AppKit menu/tray/dock/Secure Keyboard Entry not
+    implemented.
 
-Remaining manual/environment checks (record per release, not blocking):
-- Interactive real-app matrix (`vim`/`nvim`, `tmux`, `htop`, `less`, `fzf`) and
-  compositor/multi-monitor/mixed-DPI/transparency checks on Wayland + X11 where
-  available.
-- Non-headless input-to-echo latency, frame time under large output, startup RSS.
-- Fresh install/run smoke: actual `.deb` install, AppImage run, DMG mount;
-  Wayland portal consent dialog on GNOME/KDE.
-- Add a regression test for every fixed bug.
+### Phase 2 — v0.2.0 release
+- Freeze features; bump workspace version to `0.2.0`, update CHANGELOG/README/
+  ROADMAP.
+- Run full CI gates: fmt, clippy, tests Ubuntu+macOS, gated esctest2 (160
+  passing tests, fail on failures), vttest, packaging metadata, perf smoke,
+  licenses/SPDX, package smoke.
+- Tag and publish release; verify GitHub Release assets, checksums, shell
+  installer, `.deb`, `.AppImage`, `.dmg`, and live `--check-updates`.
+- macOS signing/notarisation remains an external dependency on Apple
+  credentials/secrets; if unavailable, ship unsigned and document it.
 
-### P1. Status — planned scope complete; no active implementation track
-1. **Release/platform hardening — complete except external blockers**
-   - Done: validated AppStream metadata in `.deb`/AppImage + CI packaging lint;
-     Wayland GlobalShortcuts portal hotkey; `docs/PLATFORM.md` evaluation of
-     macOS Secure Keyboard Entry/native menu/tray/dock.
-   - Blocked externally: macOS signing/notarisation credentials.
-   - Remaining: release-workflow AppImage/DMG/package verification and manual
-     Wayland portal dialog check.
-2. **Conformance/font polish — complete for planned scope**
-   - Done: DECSTR/DECRQCRA/DECALN, scroll-region cursor clamping, 160-test gated
-     esctest2 subset, combining marks/variation selectors preserved through
-     snapshots/exports/shaping/accessibility, kitty keypad/media/dead/compose
-     keys, shell-integration idempotence/zsh real-ZDOTDIR/remote XDG hooks.
-   - Residual VT gaps remain documented and excluded in CI: left/right margins
-     (`DECLRMM`/`DECSLRM`), DECSCA selective erase/protection, DECSCL,
-     reverse-wrap edge cases, DECBI/DECFI. Implement only with concrete demand.
-   - Full grapheme/ZWJ/skin-tone/flag clustering is tracked in P2 below.
+### Phase 3 — Post-release maintenance
+- Bug fixes and regression tests only for the frozen scope.
+- Removed/deferred items below stay out unless concrete user demand reopens them
+  with a new scope decision.
 
-### P2. Active backlog — ordered
-1. **Output triggers/events** — regex/config triggers on terminal output
-   (notify/bell/attention/run action), settings/form validation, tests.
-2. **OSC 66 text sizing + mode 2027/grapheme clustering** — including full emoji
-   ZWJ/skin-tone/flag clusters (large; split into protocol state + view shape).
-3. **Scriptable sessions/startup commands, broadcast input, additional tiling
-   layouts**.
-4. **Native `russh`/SFTP browser/key vault** — revisit only if system `ssh` +
-   `buff` becomes the bottleneck.
-5. **Bidi/RTL support** — large; demand-driven.
-6. **macOS native menu bar/dock badge polish; Windows port** if requested.
-7. **Telnet/raw TCP profiles, ZMODEM, native multiplexer/remote domains, and
-   cosmetic renderer extras** (background images/cursor trails).
+### Scope decisions — removed from the final plan
+- **Bidi/RTL** — English-only target.
+- **Native `russh`/SFTP browser/key vault** — system `ssh` + `buff` remain the
+  supported remote workflow.
+- **Telnet protocol negotiation** — raw TCP profiles retained instead.
+- **macOS native menu bar/tray/dock badge/Secure Keyboard Entry** — needs AppKit/
+  Carbon bridge unavailable in GPUI 0.3 and untestable locally; documented in
+  `docs/PLATFORM.md`.
+- **ZMODEM** — use existing transfers or manual `sz`/`rz`.
+- **Native multiplexer / remote domains** — use `tmux`/`zellij`/`screen`.
+- **Cosmetic extras** (background images, cursor trails, shader effects).
+- **Named script-session files** — profiles + `startup_commands` + named layouts
+  + layout presets + CLI/IPC cover the workflow.
+- **Windows port** — explicit non-goal.
 
-### Reassessment decisions
-- Rows **AD–AT** closed automated P0, P1 release/platform/conformance polish and
-  shipped selected P2 font/theme/selection/OSC 1337 features. Automated P0 and
-  planned P1 scope are marked complete; what remains in P0 is a manual release
-  validation matrix.
-- **Active next track is P2, starting with output triggers/events**, then the
-  larger OSC 66 / mode 2027 / grapheme-clustering track.
-- Residual esctest exclusions and GPUI keypad-prefix limits stay documented and
-  CI-gated; no silent expansion.
-- **External blockers unchanged**: Apple signing/notarisation credentials;
-  Windows skipped. No plugin/JS/Python runtime; CLI IPC + `buff` remain the
-  scripting story.
-
-## Explicit non-goals / probably never
+## Explicit non-goals / removed from final scope
 
 - **Sixel, Kitty graphics, iTerm2 inline images, image animation, Unicode image placeholders** — excluded deliberately after review: large complexity, low everyday developer value for aspi-k’s positioning.
 - Plugin/JS/Python/WASM runtime.
 - Cloud sync, accounts, AI assistant / cloud-first workflows.
 - An Electron/Tauri/browser shell.
-- Full Windows parity (currently skipped; no release targets/tests).
+- Full Windows parity (no release targets/tests).
+- Bidi/RTL reordering (English-only target).
+- Native `russh`/SFTP browser/key vault; system `ssh` + `buff` are supported.
+- Telnet protocol negotiation (raw TCP profiles are supported instead).
+- Native multiplexer/remote domains (use `tmux`/`zellij` inside panes).
+- ZMODEM file transfer integration.
+- macOS native `NSMenu`/tray/dock badge/Secure Keyboard Entry (GPUI 0.3 API gap; documented in `docs/PLATFORM.md`).
+- Background images, cursor trails, shader/cosmetic renderer extras.
+- Named script-session file format (profiles, startup commands, layouts and presets cover it).
 - Screen-reader browse/navigation of terminal output beyond AccessKit value text (revisit only with concrete demand).
