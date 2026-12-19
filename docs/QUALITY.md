@@ -215,3 +215,26 @@ current `main`. No sudo/passwordless package installation available.
   date` after the release publication.
 - macOS DMGs are unsigned/notarised only if Apple credentials/secrets are present;
   no Apple credentials were available for this run.
+
+## v0.2.1 release verification — 2026-12-19
+
+- Tag `v0.2.1` pushed; Release workflow succeeded and published
+  https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1 (not draft/prerelease).
+- `Release packages` workflow dispatched for `v0.2.1`; both Linux (`deb +
+  AppImage`) and macOS (`dmg`) jobs succeeded.
+- Release assets verified:
+  - `aspi-k-x86_64-unknown-linux-gnu.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-apple-darwin.tar.xz`, `aspi-k-aarch64-apple-darwin.tar.xz` + `.sha256`
+  - `aspi-k-installer.sh` (embeds `APP_VERSION="0.2.1"`)
+  - `aspi-k_0.2.1_amd64.deb` + `.sha256` (package version `0.2.1`)
+  - `aspi-k-0.2.1-x86_64.AppImage` + `.sha256`
+  - `aspi-k-0.2.1-x86_64.dmg`, `aspi-k-0.2.1-arm64.dmg` + `.sha256`
+  - `sha256.sum` and source tarball checksums
+- `sha256sum -c` passed for every tarball, `.deb`, `.AppImage`, `.dmg` sidecar
+  and `sha256.sum`.
+- Extracted Linux tarball, `.deb` binary and AppImage all report
+  `aspi-k 0.2.1`.
+- Live `target/release/aspi-k --check-updates` reports `aspi-k 0.2.1 is up to
+  date` after publication.
+- macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
+  configured; none were available for this run.
