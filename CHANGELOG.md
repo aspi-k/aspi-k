@@ -26,6 +26,11 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Output triggers**: added `[[triggers]]` config (regex `pattern`,
+  `action = notify|bell|attention`, `title`/`body` with `$0`..`$9` capture
+  interpolation, `enabled`), bounded ANSI-stripped per-pane line scanner with
+  2 s per-trigger cooldown, notifications/bell/attention dispatch, trigger
+  editor form + validation + Settings General/palette entry, config/app tests.
 - **OSC 1337 iTerm2 integration**: parses `SetUserVar` (base64 values, bounded
   map), `SetBadgeFormat` (base64, user-var interpolation, tab-strip badge chip
   with sanitisation), `CurrentDir`, and `RequestAttention` (requests window

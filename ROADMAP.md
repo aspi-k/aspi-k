@@ -57,6 +57,7 @@ sequence, not schedule.
 | **AR. P2 symbol maps** | `[font.symbol_map]` range validation/parser, view run segmentation + shaping by symbol family, cache keying, Font form field, tests |
 | **AS. P2 smart selection** | Double-click URL/path/email/IP/word smart spans, triple-click line selection, `Terminal::select_range`, tests |
 | **AT. P2 OSC 1337 iTerm2** | SetUserVar, SetBadgeFormat (user-var expansion + tab badge), CurrentDir, RequestAttention; bounded state, reset, tests |
+| **AU. P2 output triggers** | `[[triggers]]` regex/action/title/body/enabled config, ANSI-stripped stream + cooldown + capture templates, notify/bell/attention dispatch, trigger form/settings/palette, tests |
 
 ## Now — reassessed plan after rows O–AT
 

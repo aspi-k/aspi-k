@@ -16,6 +16,54 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Action fired when a terminal-output trigger matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TriggerAction {
+    /// Show a desktop notification (title/body templates).
+    #[default]
+    Notify,
+    /// Visual/audible bell + attention request.
+    Bell,
+    /// Request OS window attention without sound.
+    Attention,
+}
+
+impl TriggerAction {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Notify => "notify",
+            Self::Bell => "bell",
+            Self::Attention => "attention",
+        }
+    }
+}
+
+/// One output trigger: match `pattern` against striped terminal output and fire
+/// `action`. `title`/`body` support `$0`/`$1`..`$9` capture interpolation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Trigger {
+    pub pattern: String,
+    pub action: TriggerAction,
+    pub title: String,
+    pub body: String,
+    pub enabled: bool,
+}
+
+impl Default for Trigger {
+    fn default() -> Self {
+        Self {
+            pattern: String::new(),
+            action: TriggerAction::Notify,
+            title: "Trigger".to_string(),
+            body: "$0".to_string(),
+            enabled: true,
+        }
+    }
+}
+
 /// Top-level configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -53,6 +101,8 @@ pub struct Config {
     pub copy_on_select: bool,
     /// Play an audible system bell in addition to the visual tab indicator.
     pub audible_bell: bool,
+    /// Regex triggers matched against terminal output lines.
+    pub triggers: Vec<Trigger>,
 }
 
 impl Default for Config {
@@ -72,6 +122,7 @@ impl Default for Config {
             clipboard_read: false,
             copy_on_select: false,
             audible_bell: false,
+            triggers: Vec::new(),
         }
     }
 }
@@ -206,6 +257,24 @@ impl Config {
         {
             self.default_layout = None;
         }
+        let mut triggers = Vec::new();
+        for mut trigger in std::mem::take(&mut self.triggers) {
+            if triggers.len() >= 32 {
+                break;
+            }
+            let pattern = trigger.pattern.trim().to_string();
+            if pattern.is_empty() || pattern.len() > 512 || regex::Regex::new(&pattern).is_err() {
+                continue;
+            }
+            trigger.pattern = pattern;
+            let title = trigger.title.trim();
+            trigger.title =
+                truncate_config_text(if title.is_empty() { "Trigger" } else { title }, 256);
+            let body = trigger.body.trim();
+            trigger.body = truncate_config_text(if body.is_empty() { "$0" } else { body }, 256);
+            triggers.push(trigger);
+        }
+        self.triggers = triggers;
         for profile in self.profiles.values_mut() {
             for slot in [
                 &mut profile.shell,
@@ -380,6 +449,14 @@ impl Default for TabsStyle {
             active_color: None,
             inactive_color: None,
         }
+    }
+}
+
+fn truncate_config_text(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        text.chars().take(max).collect()
     }
 }
 
@@ -1107,6 +1184,23 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn triggers_parse_and_normalize_invalid_entries() {
+        let mut cfg = parse(
+            "[[triggers]]\npattern = \"(?i)error\"\naction = \"bell\"\ntitle = \" Build \"\nbody = \"\"\n\n[[triggers]]\npattern = \"[\"\n\n[[triggers]]\npattern = \"ok\"\naction = \"attention\"\nenabled = false\n",
+        )
+        .unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.triggers.len(), 2);
+        assert_eq!(cfg.triggers[0].pattern, "(?i)error");
+        assert_eq!(cfg.triggers[0].action, TriggerAction::Bell);
+        assert_eq!(cfg.triggers[0].title, "Build");
+        assert_eq!(cfg.triggers[0].body, "$0");
+        assert_eq!(cfg.triggers[1].action, TriggerAction::Attention);
+        assert!(!cfg.triggers[1].enabled);
+        assert_eq!(TriggerAction::Notify.label(), "notify");
     }
 
     #[test]

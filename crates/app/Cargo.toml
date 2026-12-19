@@ -27,6 +27,7 @@ sha2.workspace = true
 global-hotkey.workspace = true
 image.workspace = true
 serial2.workspace = true
+regex.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus.workspace = true
