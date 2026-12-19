@@ -35,8 +35,9 @@ Automated robustness coverage includes:
 - capped scrollback (10k lines) with snapshot, search, export and select-all
 - large bracketed paste preparation
 - malformed session/layout lines, session/window geometry round trips
-- unicode ZWJ/flag/combining edge cases, kitty key encoding, OSC 22 pointer
-  shape, synchronized output, protocol queries
+- unicode ZWJ/flag/combining edge cases, kitty key encoding (keypad/media
+  functional keys, dead-key suppression, single/multi-codepoint compose), OSC 22
+  pointer shape, synchronized output, protocol queries
 
 ## Real-application smoke matrix
 
@@ -51,6 +52,9 @@ app on a real display and verify interactively in each program:
 - `fzf`: interactive filtering, SIGWINCH, control keys
 - shell integration: OSC 133 prompt marks, command selection, cwd restore,
   exit codes
+- keyboard edge cases: dead keys/compose input, keypad with numlock on/off,
+  media keys where the desktop delivers them (note: GPUI Linux strips the
+  physical `kp_` prefix, so keypad events can arrive as regular key names)
 - clipboard: OSC 52 store/load, bracketed paste, multi-line paste confirm,
   primary selection/middle-click where applicable
 - tabs/splits: focus switching, close confirmation with running jobs, layout
