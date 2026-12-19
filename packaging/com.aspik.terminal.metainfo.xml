@@ -38,6 +38,11 @@
     <binary>buff</binary>
   </provides>
   <releases>
+    <release version="0.2.1" date="2026-12-19">
+      <description>
+        <p>Patch release: colored scrollback persistence and per-pane shell history with opt-in conda/venv restore; pointer-targeted pane scrolling; nested divider and dev-config isolation fixes; larger responsive settings panel with working font controls; user-local update fallback for non-writable .deb/system installs.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-19">
       <description>
         <p>Second release: event-driven idle wake and expanded performance baseline; validated packaging and Wayland GlobalShortcuts hotkey; conformance and control-sequence fixes; combining-mark/grapheme handling (mode 2027) and OSC 66 text sizing; per-style fonts, symbol maps, minimum contrast and follow-system themes; smart selection, OSC 1337, output triggers, startup commands, broadcast input, layout presets, raw TCP profiles and stronger test/CI gates.</p>
