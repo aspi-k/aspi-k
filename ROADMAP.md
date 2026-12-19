@@ -49,35 +49,64 @@ sequence, not schedule.
 | **AJ. P1 kitty keyboard edge cases** | Keypad/media functional keys + legacy aliases, dead-key suppression, compose single/multi-codepoint handling, tests; documented GPUI keypad-prefix limitation |
 | **AK. P1 scroll-region cursor movement** | DECSTBM margin tracking and xterm-compatible CUU/CUD/CNL/CPL clamping; unit test; expanded gated esctest2 CI subset to 158 passing tests |
 
-## Now — reassessed plan after rows O–AC
+## Now — reassessed plan after rows O–AK
 
-Rows O–AC shipped the post-release protocol, SSH, shell, clipboard, tabs,
-copy-mode, font, desktop install, logging/export, update-check, conformance and
-OSC 22 batches. Remaining work is consolidation: finish the measured quality
-baseline, then only two targeted P1 tracks.
+Rows O–AK delivered the post-release protocol/SSH/shell/clipboard/tabs/font
+batches, the automated P0 quality baseline, package/AppStream polish, Wayland
+portal hotkey and the first conformance/input hardening passes. The plan is now:
 
-### P0. Quality baseline (active priority)
-- **Performance**: measure and reduce idle CPU/redraw cost, large-output
-  throughput, input latency, startup memory and large-scrollback cost; keep
-  `ASPI_STATS`/perf-smoke numbers recorded and honest.
-- **Robustness/smoke matrix**: stress large output/paste/scrollback/selection/
-  hints/copy mode; resize/compositor edge cases on Wayland/X11 and multi-monitor;
-  session/layout restore across multi-window; exercise real apps (`vim`, `tmux`,
-  `htop`, `less`, `fzf`, Neovim); fresh smoke of packages, `--install-desktop`
-  and `--check-updates`.
-- **Regression coverage**: add a test for every fixed bug; keep
-  `fmt`/`clippy`/tests/conformance green.
+### P0. Quality baseline — automated portion done; manual matrix remains
+Completed:
+- Headless benchmark expanded (feed/snapshot/scrollback search/export/select/
+  paste); idle path trimmed and made event-driven (measured ~1.3% → ~0.7% idle
+  CPU, 28 → 13 context switches/s); methodology in `docs/PERFORMANCE.md`.
+- Hostile OSC/DCS/APC bounds, scrollback/paste stress tests, oversized URI/
+  command limits, DECRQCRA/DECSTR and scroll-region cursor fixes.
+- Smoke tooling: `packaging/smoke.sh` (CLI/desktop/AppStream/.deb),
+  `packaging/smoke-gui.sh` (real app IPC/tabs/session restore),
+  `packaging/smoke-apps.sh` (installed apps through PTY conformance),
+  `--check-updates` live verification; fixed `-e` command launch title.
+- CI gates: tests/fmt/clippy, packaging metadata validators, gated esctest2
+  (158 passing tests; CI fails on esctest failure summaries), licenses/SPDX.
 
-### P1. Remaining targeted tracks (after P0 baseline)
-1. **Release/platform hardening**: AppStream metadata and Wayland portal hotkey
-   are done; macOS Secure Keyboard Entry/native menu/tray evaluation is
-   documented in `docs/PLATFORM.md` and deferred on GPUI API gaps. macOS
-   signing/notarisation remains blocked on external credentials.
-2. **Conformance/font polish**: more `esctest2`/`vttest` coverage, font/emoji/
-   grapheme edge cases, remaining kitty keyboard edge cases (dead keys, compose,
-   keypad); shell-integration edge-case audit stays ongoing.
+Remaining manual/environment-bound checks (record per release; not a reason to
+block conformance polish):
+- Interactive real-app matrix on a real display: `vim`/`nvim`, `tmux`, `htop`,
+  `less`, `fzf` (resize, colors, mouse, copy/paste, bracket paste, OSC 52/8/133).
+- Compositor/window matrix: Wayland + X11 where available, multi-monitor, mixed
+  DPI, transparency/blur, maximize/fullscreen/minimize, multi-window session
+  restore; Wayland portal consent dialog on GNOME/KDE.
+- Non-headless measurements: input-to-echo latency after idle, frame time under
+  large output, startup RSS.
+- Fresh-package install/run smoke: actual `.deb` install, AppImage run, DMG mount
+  (where tooling/host allows).
+- Keep adding a regression test for every fixed bug.
 
-### Deferred — P2 (do not start until P0/P1 are clear)
+### P1. Remaining targeted tracks
+1. **Release/platform hardening — essentially complete**
+   - Done: validated AppStream metadata in `.deb`/AppImage + CI packaging
+     lint; Wayland GlobalShortcuts portal hotkey; `docs/PLATFORM.md` evaluation
+     of macOS Secure Keyboard Entry/native menu/tray/dock (deferred on GPUI API
+     gaps).
+   - Blocked externally: macOS signing/notarisation credentials.
+   - Remaining: release-workflow AppImage/DMG/package verification and manual
+     Wayland portal dialog check.
+2. **Conformance/font polish — active next track**
+   - Further `esctest2`/`vttest` coverage; explicitly decide on remaining
+     excluded protocol gaps (left/right margins `DECLRMM`/`DECSLRM`, DECSCA
+     selective erase/protection, DECSCL, reverse-wrap edge cases, DECBI/DECFI)
+     — implement high-value ones or keep documented exclusions.
+   - Font/emoji/grapheme edge cases: variation selectors, skin-tone/flag
+     sequences, combining marks over wide glyphs, grapheme width limits;
+     document/keep full ZWJ clustering in P2.
+   - Shell-integration edge-case audit: bash/zsh/fish wrappers with custom
+     rc/login/custom args, existing shell-integration conflicts, remote `buff`
+     bootstrap scripts.
+   - Kitty keyboard: dead/compose/keypad/media done; remaining limitation is
+     GPUI Linux stripping physical `kp_` prefixes (documented); verify on macOS
+     and add regression tests for any new mapping.
+
+### Deferred — P2 (start only after the active P1 conformance/font track or on demand)
 - Native `russh`/SFTP browser/key vault (system `ssh` + `buff` cover the core
   workflow; revisit only if that becomes the bottleneck).
 - Scriptable sessions/startup commands, broadcast input, additional tiling layouts.
@@ -91,15 +120,20 @@ baseline, then only two targeted P1 tracks.
   cosmetic renderer extras (background images/cursor trails).
 
 ### Reassessment decisions
-- Rows **Y–AC** closed remote shell polish, session logging/export, update-check
-  CLI/platform notes, conformance expansion and OSC 22 pointer shapes; the P1
-  list is now only release/platform hardening + conformance/font polish.
-- **Keep P0 quality baseline first**: no new P2 features until measured perf,
-  robustness matrix and install/update smoke are completed.
-- **Defer** native SFTP/key vault and niche protocol extensions further; system
-  SSH + `buff` remain the supported remote workflow.
-- **External blockers**: Apple signing/notarisation credentials; Windows skipped.
-- Keep no plugin/JS/Python runtime; CLI IPC + `buff` stay the scripting story.
+- Rows **AD–AK** closed the **automated** P0 baseline (measured performance/idle
+  wake, stress tests, smoke scripts, install-update smoke), P1 package/platform
+  items and the first conformance/input fixes. Automated P0 is now marked done;
+  what remains in P0 is a manual environment matrix to record per release.
+- **Active next track is P1 conformance/font polish.** Release/platform
+  hardening has no remaining code work except external macOS signing and
+  release-package verification; avoid redoing it.
+- Conformance must stay honest: CI already fails on esctest failure summaries;
+  any newly added tests must pass or be explicitly excluded and documented.
+- **Keep P2 deferred** until conformance/font polish is declared reasonably
+  complete or a concrete user demand prioritizes an item.
+- **External blockers unchanged**: Apple signing/notarisation credentials;
+  Windows skipped. No plugin/JS/Python runtime; CLI IPC + `buff` remain the
+  scripting story.
 
 ## Explicit non-goals / probably never
 

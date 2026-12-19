@@ -526,7 +526,7 @@ cargo build --release -p aspi-k
 | **M4** — splits, palette, settings, session restore | ✅ |
 | **M4b** — packaging + **v0.1.0** | ✅ released (tarballs, deb, AppImage, dmg) |
 | **M5** — SSH, serial, hotkey/tray | ✅ system-ssh profiles/tunnels + `buff` remote setup/transfers, serial via `serial2`, toggle/hotkey/tray |
-| **Post-v0.1.0 focus** | 🚧 **P0 quality baseline first** (measured perf/robustness/install-update smoke), then only P1: release/platform hardening + conformance/font polish; remaining P2 deferred |
+| **Post-v0.1.0 focus** | ✅ automated P0 baseline + package/AppStream/Wayland-portal hardening done; next **P1 conformance/font polish** (manual P0 matrix recorded per release); P2 deferred |
 | **Explicit non-goals** | ❌ Sixel/Kitty inline graphics/animations, plugin/JS/Python runtime, cloud sync, AI, Windows parity |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)
