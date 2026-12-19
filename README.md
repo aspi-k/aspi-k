@@ -136,7 +136,9 @@ The current tree implements the following and covers it with the test suite
 (features added after v0.1.0 ship in the next release):
 
 - **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection
-  (including select-all across scrollback), copy/paste, bracketed paste, mouse reporting (1000/1002/1003/1005/1006/1015/1016), cursor shapes
+  (including select-all across scrollback, double-click smart selection of
+  URLs/paths/emails/words and triple-click line selection), copy/paste,
+  bracketed paste, mouse reporting (1000/1002/1003/1005/1006/1015/1016), cursor shapes
   and blink, **desktop notifications** (OSC 99 chunks/base64, OSC 777, OSC 9),
   search, scrollback with a click/drag scrollbar, font fallback,
   font zoom, IME input, **kitty keyboard protocol** (flags, queries, event types,

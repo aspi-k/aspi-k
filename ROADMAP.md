@@ -55,6 +55,7 @@ sequence, not schedule.
 | **AP. P2 per-style font families** | `[font] bold_family/italic_family/bold_italic_family`, view per-style family selection + shaping cache keying, Font form fields, config tests |
 | **AQ. P2 minimum contrast** | `[font] minimum_contrast`, WCAG contrast enforcement in VT cell styling, config normalize/tests, Font form validation, Appearance summary |
 | **AR. P2 symbol maps** | `[font.symbol_map]` range validation/parser, view run segmentation + shaping by symbol family, cache keying, Font form field, tests |
+| **AS. P2 smart selection** | Double-click URL/path/email/IP/word smart spans, triple-click line selection, `Terminal::select_range`, tests |
 
 ## Now — reassessed plan after rows O–AK
 

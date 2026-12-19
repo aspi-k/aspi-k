@@ -513,6 +513,94 @@ fn scan_row_hints(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+/// One character per grid column (wide-glyph spacer cells appear as spaces).
+fn row_chars(snapshot: &Snapshot, row: usize) -> Vec<char> {
+    (0..snapshot.cols)
+        .map(|col| snapshot.cell(row, col).map_or(' ', |cell| cell.ch))
+        .collect()
+}
+
+fn is_smart_token_char(ch: char) -> bool {
+    !ch.is_whitespace()
+        && !matches!(
+            ch,
+            '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | ',' | ';' | '!'
+        )
+}
+
+fn looks_like_smart_token(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("file://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("www.")
+    {
+        return true;
+    }
+    if token.contains('@') && token.contains('.') {
+        return true;
+    }
+    if token.contains('/') {
+        return true;
+    }
+    // IPv4 / host:port style tokens.
+    token.contains('.')
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | ':'))
+}
+
+fn smart_selection_span(chars: &[char], col: usize) -> (usize, usize) {
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let col = col.min(chars.len() - 1);
+    if is_smart_token_char(chars[col]) {
+        let mut start = col;
+        while start > 0 && is_smart_token_char(chars[start - 1]) {
+            start -= 1;
+        }
+        let mut end = col + 1;
+        while end < chars.len() && is_smart_token_char(chars[end]) {
+            end += 1;
+        }
+        let token_start = start;
+        let mut token_end = end;
+        while token_end > token_start && matches!(chars[token_end - 1], '.' | ':' | '?' | ',') {
+            token_end -= 1;
+        }
+        if token_start < token_end && token_start <= col && col < token_end {
+            let token: String = chars[token_start..token_end].iter().collect();
+            if looks_like_smart_token(&token) {
+                return (token_start, token_end - 1);
+            }
+        }
+    }
+    // Fallback: word characters around the click; punctuation selects one cell.
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == '-';
+    if is_word(chars[col]) {
+        let mut ws = col;
+        while ws > 0 && is_word(chars[ws - 1]) {
+            ws -= 1;
+        }
+        let mut we = col + 1;
+        while we < chars.len() && is_word(chars[we]) {
+            we += 1;
+        }
+        (ws, we - 1)
+    } else {
+        (col, col)
+    }
+}
+
+fn line_selection_span(chars: &[char]) -> (usize, usize) {
+    let Some(last) = chars.iter().rposition(|ch| *ch != ' ') else {
+        return (0, 0);
+    };
+    (0, last)
+}
+
 fn hint_label(index: usize) -> String {
     const ALPHABET: &[u8; 26] = b"abcdefghijklmnopqrstuvwxyz";
     if index < 26 {
@@ -4515,7 +4603,16 @@ impl TerminalApp {
                         {
                             open_uri(uri);
                         } else {
-                            tab.term.selection_start(row, col);
+                            let chars = row_chars(&tab.snapshot, row);
+                            if event.click_count >= 3 {
+                                let (start_col, end_col) = line_selection_span(&chars);
+                                tab.term.select_range((row, start_col), (row, end_col));
+                            } else if event.click_count == 2 {
+                                let (start_col, end_col) = smart_selection_span(&chars, col);
+                                tab.term.select_range((row, start_col), (row, end_col));
+                            } else {
+                                tab.term.selection_start(row, col);
+                            }
                             tab.refresh(&palette);
                         }
                     }
@@ -12783,6 +12880,29 @@ mod keymap_tests {
             kitty("f35", 1, 1).as_deref(),
             Some(b"\x1b[57398u".as_slice())
         );
+    }
+
+    #[test]
+    fn smart_selection_finds_urls_paths_words_and_lines() {
+        let chars: Vec<char> = "see https://example.com/a?x=1, ok".chars().collect();
+        // Click inside the URL near "example".
+        assert_eq!(smart_selection_span(&chars, 10), (4, 28));
+        // Clicking the trailing comma/whitespace selects one cell.
+        assert_eq!(smart_selection_span(&chars, 29), (29, 29));
+        assert_eq!(smart_selection_span(&chars, 3), (3, 3));
+
+        let path: Vec<char> = "open /tmp/foo/bar.txt now".chars().collect();
+        assert_eq!(smart_selection_span(&path, 7), (5, 20));
+
+        let email: Vec<char> = "mail dev@example.com today".chars().collect();
+        assert_eq!(smart_selection_span(&email, 8), (5, 19));
+
+        let word: Vec<char> = "foo_bar-baz qux".chars().collect();
+        assert_eq!(smart_selection_span(&word, 5), (0, 10));
+
+        let line: Vec<char> = "  hello world   ".chars().collect();
+        assert_eq!(line_selection_span(&line), (0, 12));
+        assert_eq!(line_selection_span(&[' '; 8]), (0, 0));
     }
 
     #[test]

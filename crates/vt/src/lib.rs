@@ -1878,6 +1878,20 @@ impl Terminal {
         }
     }
 
+    /// Select an inclusive viewport range between two cells (order-insensitive).
+    pub fn select_range(&mut self, start: (usize, usize), end: (usize, usize)) {
+        let (start, end) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let start_point = self.viewport_point(start.0, start.1);
+        let end_point = self.viewport_point(end.0, end.1);
+        let mut selection = Selection::new(SelectionType::Simple, start_point, Side::Left);
+        selection.update(end_point, Side::Right);
+        self.term.selection = Some(selection);
+    }
+
     /// Select the entire buffer, scrollback included.
     pub fn select_all(&mut self) {
         let history = self.term.history_size() as i32;
@@ -2051,8 +2065,6 @@ impl Terminal {
         replies
     }
 
-    /// Update the palette used to answer OSC 4/10/11/12 colour queries when the
-    /// application has not overridden a slot itself.
     /// Enforce a minimum WCAG contrast ratio between resolved foreground and
     /// background colours (1.0 disables; values clamp to 1.0..=21.0).
     pub fn set_min_contrast(&mut self, minimum: f32) {
@@ -2063,6 +2075,8 @@ impl Terminal {
         };
     }
 
+    /// Update the palette used to answer OSC 4/10/11/12 colour queries when the
+    /// application has not overridden a slot itself.
     pub fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
     }
@@ -4260,5 +4274,19 @@ mod contrast_tests {
         t.set_palette(palette);
         let strong = t.snapshot(&palette).cell(0, 0).unwrap().style;
         assert_eq!(strong.fg, Rgb::new(255, 255, 255));
+    }
+}
+
+#[cfg(test)]
+mod select_range_tests {
+    use super::*;
+
+    #[test]
+    fn select_range_works_in_either_order_and_across_rows() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"hello world\r\nsecond line");
+        t.select_range((1, 5), (0, 6));
+        assert_eq!(t.selection_text().as_deref(), Some("world\nsecond"));
+        assert_eq!(t.selection_bounds(), Some(((0, 6), (1, 5))));
     }
 }
