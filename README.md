@@ -45,8 +45,10 @@ milliseconds without shipping a browser runtime.
 - **Batteries included.** Tabs, splits and layout presets, profiles (shell/SSH/
   serial/raw TCP), SSH jump hosts/tunnels/connection tests, recursive file
   transfers, output triggers, themes and importers, font controls, layouts and
-  session restore, settings UI, command palette, global hotkey/tray and
-  self-update — without a JavaScript/WASM plugin runtime.
+  session restore, **colored scrollback persistence, per-pane shell history,
+  opt-in conda/venv restore**, settings UI, command palette, global hotkey/tray
+  and **rootless self-update for `.deb` installs** — without a JavaScript/WASM
+  plugin runtime.
 - **Yours.** No account, no telemetry, no cloud dependency; plain `config.toml`
   plus a settings panel for discoverability.
 
@@ -130,13 +132,14 @@ For the complete technical change list see the
 | Run shells, SSH, serial or raw TCP sessions | Tabs/splits with shell, SSH (jump hosts, tunnels, connection test), serial and raw TCP profiles |
 | Copy output without fighting the mouse | Drag selection, smart double-click/triple-click, keyboard copy mode, link/path hints, PRIMARY selection and middle-click paste |
 | Organize lots of work | Tabs, splits, draggable dividers, layout presets, named layouts, session/window restore, tab colours/positions |
+| Keep state across restarts | Session restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and opt-in **conda/venv reactivation** in restored panes |
 | Connect and move files remotely | System `ssh` (honours `~/.ssh/config`/agent), tunnels, recursive tar uploads/downloads, `buff` remote shell helpers |
 | Get notified when something happens | Regex output triggers → desktop notification, bell or attention; OSC notifications/badges |
-| Work with many servers at once | Broadcast input to all panes in the active tab; startup commands per profile |
+| Work with many servers at once | Broadcast input to all panes in the active tab; independent shell history per pane; startup commands per profile |
 | Make it look and read right | Built-in themes + importers, follow OS light/dark, per-style fonts, Nerd Font symbol maps, OpenType features, minimum contrast |
 | Use modern terminal apps | Kitty keyboard protocol, emoji/ZWJ clustering mode 2027, OSC 66 text sizing, iTerm2 OSC 1337, truecolor, hyperlinks, mouse protocols |
 | Automate it | CLI launch flags, Unix-socket IPC commands, plain `config.toml` hot reload, startup commands, output triggers, `buff` CLI |
-| Install and update easily | Linux `.deb`/`.AppImage`/tarball, macOS DMG/tarballs, shell installer, per-user desktop integration, verified self-update |
+| Install and update easily | Linux `.deb`/`.AppImage`/tarball, macOS DMG/tarballs, shell installer, per-user desktop integration, verified self-update; `.deb` installs update via `~/.local/aspi-k` without sudo and the system launcher re-execs the new copy |
 
 ## How aspi-k compares
 
@@ -223,12 +226,39 @@ docs for exact current details.
 | Output triggers (notification/bell/attention), desktop notifications, badges | ✅ regex triggers + OSC notifications/badges | ❌/~ terminal OSC only | ~ notifications; triggers vary | ~ notifications; iTerm2 has triggers | ~ notifications/plugins |
 | Theme/font controls: follow OS light/dark, per-style families, Nerd Font symbol maps, OpenType features, minimum contrast | ✅ all built in | ~ basic theme/font config | ✅ extensive theme/font config | ✅/~ GUI/custom config | ✅/~ GUI/config |
 | Kitty keyboard, emoji/ZWJ mode 2027, OSC 66 text sizing, iTerm2 OSC 1337 | ✅ (mode 2027 opt-in; OSC 66 multi-cell editing approximate) | ❌ often minimal | ✅ kitty; ~ WezTerm/Ghostty | ❌/~ varies | ❌/~ varies |
+| **Colored scrollback persistence across restarts** | ✅ built in (`persist_scrollback`; safe SGR colors, 2 MiB/pane cap) | ❌ usually lost on close | ~ varies by app/session tools; not pane-local colored restore by default | ~ some restore sessions/output; varies | ~ plugins/session tools |
+| **Independent per-pane shell history** | ✅ each pane has its own bash/zsh file or fish session, restored with the pane | ❌ shared shell history | ~ via shell config/tmux sessions | ❌/~ shared shell history | ~ per-profile/plugin |
+| **Restore active conda/venv environment** | ✅ opt-in: restored pane re-runs `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
+| **Rootless self-update for system/.deb installs** | ✅ updates to `~/.local/aspi-k`; system launcher re-execs newer copy without sudo | ❌ package manager only | ~ varies by install/script | ❌ package manager/Sparkle | ✅ built-in updater |
 | Scripting/automation without a plugin runtime | ✅ `config.toml`, CLI/IPC, startup commands, broadcast, triggers, `buff` | ~ config/CLI | ✅ config/Lua/kittens (plugin/runtime features) | ~ config/CLI/AppleScript/Python (iTerm2) | ✅ JS plugins |
 | No embedded browser runtime / small native binary | ✅ | ✅ | ✅ | ✅/~ | ❌ Electron/Chromium |
 
 Legend: ✅ built in · ~ partial/via external tool/config/plugin · ❌ not built in.
 This matrix is a rough guide as of v0.2.1 and reflects each project's default
 distribution; plugins and external tools can close many gaps for other terminals.
+
+### v0.2.1 standouts
+
+These v0.2.1 features are built in — and are rare or absent as defaults in the
+other terminals above:
+
+- **Colored scrollback that survives a full app restart** — output is saved per
+  pane as safe SGR text (owner-only, capped) and restored above a clean prompt
+  without re-running commands. Shell history alone doesn’t preserve rendered
+  terminal output; this does.
+- **Independent per-pane shell history** — four panes in one tab keep four
+  separate bash/zsh history files (or fish history sessions), keyed by stable
+  pane IDs and restored with the session instead of mixing into one shared
+  `~/.bash_history`.
+- **Opt-in conda/venv restore** — shell integration reports the active
+  environment; restored panes safely re-activate `conda activate <env>` or a
+  venv after the prompt appears, before profile startup commands.
+- **Rootless in-app updates for `.deb`/system installs** — a package-managed
+  binary under `/usr/bin` can update to `~/.local/aspi-k` without sudo/apt, and
+  the existing desktop entry/launcher automatically re-execs the newer copy
+  (while a newer `apt` package takes over again). Most terminals either require
+  sudo/package-manager updates or only support self-update for user-local
+  installs.
 
 ### Choosing between them
 
@@ -314,7 +344,9 @@ The current tree implements the following and covers it with the test suite
   over TCP with the same pane, logging, triggers, broadcast and session restore
   behavior as shell/SSH/serial profiles; Profile form validates target/exclusivity.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
-  menu), splits right/down with equal-size rebalancing and **draggable dividers**,
+  menu), splits right/down with equal-size rebalancing and **draggable dividers**
+  (span-aware drag math for nested layouts), pointer-targeted wheel/touchpad
+  scrolling so an unfocused pane scrolls under the cursor,
   pane focus navigation/maximize/swap with neighbours/grow/shrink/rotate split,
   reopen closed tab,
   duplicate tab, middle-click
@@ -352,6 +384,17 @@ The current tree implements the following and covers it with the test suite
   position/compact/colour controls; writes through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
+- **Scrollback persistence & per-pane shell history** — with
+  `persist_scrollback = true` (default), each pane’s full scrollback (scrollback
+  + screen, resolved colors/bold/italic/underlines stored as safe SGR, 2 MiB cap)
+  is written owner-only under `<config>/scrollback/<pane-id>` on graceful exit
+  and restored above a clean screen on session restore (never re-executed);
+  `clear_scrollback` clears the saved file too. With `separate_pane_history =
+  true` (default), bash/zsh panes get independent `<config>/history/<pane-id>.*_history`
+  files (seeded once from `~/.bash_history`/`~/.zsh_history`, owner-only) and
+  fish gets per-pane history sessions; restored panes reuse their stable IDs.
+  Local shells get a graceful `exit` on close and bash flushes history each
+  prompt via `history -a`. Both toggles are in Settings → General.
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
   writes raw pane output to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log` (tab
   shows a `REC` badge); **Export scrollback to file…** writes the full
@@ -402,8 +445,9 @@ The current tree implements the following and covers it with the test suite
   `/usr/bin/aspi-k` re-execs the newer user-local copy automatically. System
   package metadata (desktop entry, AppStream, apt database) stays with the
   installed package until `apt` is updated; 0.2.0's updater predates this
-  fallback, so the first release with it must be installed manually once.
-  Supports Linux x86_64 and macOS x86_64/arm64.
+  fallback, so users coming from 0.2.0 must install 0.2.1 manually once, after
+  which in-app updates use the fallback. Supports Linux x86_64 and macOS
+  x86_64/arm64.
 - **Global hotkey & tray** — `[window] hotkey = "ctrl+Backquote"` registers an
   OS global hotkey (global-hotkey syntax; Linux X11, macOS) that toggles the
   window; Linux also registers a StatusNotifierItem tray icon whose activation
@@ -416,7 +460,10 @@ The current tree implements the following and covers it with the test suite
   Preserves profile args/port/jump and expands `~` locally and remotely.
 - **Shell integration** — installable bash/zsh/fish scripts embedded in the
   binary (Settings → General or palette "Install shell integration scripts")
-  emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes.
+  emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes. They also apply
+  per-pane `HISTFILE`/fish history sessions when requested and report active
+  `CONDA_DEFAULT_ENV`/`VIRTUAL_ENV` via OSC 1337 `SetUserVar=aspi_shell_env` for
+  opt-in restored-pane activation (`restore_shell_env`).
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down` or palette prompt actions, select/copy last command
@@ -425,8 +472,8 @@ The current tree implements the following and covers it with the test suite
   (best effort on docks that support it); **OSC 22** mouse pointer shape maps to
   GPUI cursors.
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
-  cwd, optionally terminal scrollback history and active conda/venv environment),
-  per-pane cwd), **named layouts** saved and loaded from the palette, a selectable
+  per-pane cwd, optionally colored scrollback history and active conda/venv
+  environment), **named layouts** saved and loaded from the palette, a selectable
   default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each
   secondary window saves to `windows/window-N`, all windows plus their
   size/position/ maximized geometry are restored on next launch where the
