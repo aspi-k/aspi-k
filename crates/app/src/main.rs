@@ -1015,8 +1015,21 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             if let Err(err) = parse_env_list(field(6)) {
                 return Some(err);
             }
-            if !field(2).is_empty() && !field(7).is_empty() {
-                return Some("set either SSH target or serial device, not both".to_string());
+            let tcp = field(13);
+            if !tcp.is_empty()
+                && (tcp.chars().any(char::is_whitespace)
+                    || tcp.chars().any(char::is_control)
+                    || !tcp.contains(':'))
+            {
+                return Some("TCP target must be host:port without whitespace".to_string());
+            }
+            let targets = usize::from(!field(2).is_empty())
+                + usize::from(!field(7).is_empty())
+                + usize::from(!tcp.is_empty());
+            if targets > 1 {
+                return Some(
+                    "set only one of SSH target, serial device, or TCP target".to_string(),
+                );
             }
             if !field(8).is_empty() && field(8).parse::<u32>().is_err() {
                 return Some("baud must be a positive integer".to_string());
@@ -2553,6 +2566,8 @@ fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
             profile.serial.as_deref().unwrap_or_default().trim(),
             profile.baud.unwrap_or(115200)
         )
+    } else if profile.is_tcp() {
+        format!("tcp {}", profile.tcp.as_deref().unwrap_or_default().trim())
     } else if profile.is_ssh() {
         format!("ssh {}", profile.ssh.as_deref().unwrap_or_default().trim())
     } else {
@@ -2609,6 +2624,9 @@ struct Pane {
     serial: Option<serial2::SerialPort>,
     serial_device: Option<String>,
     serial_baud: Option<u32>,
+    /// Raw TCP stream for TCP profiles (no pty).
+    tcp: Option<std::net::TcpStream>,
+    tcp_target: Option<String>,
     /// Title shown in the tab strip: the application's OSC 0/2 title when set,
     /// otherwise the shell's name.
     display_title: String,
@@ -2646,6 +2664,60 @@ fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(err) => {
                     eprintln!("aspi-k: serial read failed: {err}");
+                    break;
+                }
+            }
+        }
+        POLL_WAKE.notify();
+    });
+    rx
+}
+
+fn connect_tcp(target: &str) -> Result<std::net::TcpStream, String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let addrs: Vec<_> = target
+        .to_socket_addrs()
+        .map_err(|err| format!("could not resolve {target}: {err}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("{target} resolved to no addresses"));
+    }
+    let timeout = Duration::from_secs(3);
+    let mut last_error = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(stream) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Err(err) => last_error = Some(err),
+        }
+    }
+    Err(format!(
+        "could not connect to {target}: {}",
+        last_error
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| "unknown error".to_string())
+    ))
+}
+
+fn spawn_tcp_reader(mut stream: std::net::TcpStream) -> Receiver<Vec<u8>> {
+    use std::io::Read;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0_u8; 4096];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                    POLL_WAKE.notify();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    eprintln!("aspi-k: tcp read failed: {err}");
                     break;
                 }
             }
@@ -2721,6 +2793,8 @@ impl Pane {
             return Self {
                 pty: None,
                 serial,
+                tcp: None,
+                tcp_target: None,
                 rx,
                 term,
                 snapshot,
@@ -2733,6 +2807,66 @@ impl Pane {
                 ssh_target: None,
                 serial_device: Some(device),
                 serial_baud: Some(baud),
+                display_title,
+                base_title,
+                cursor_on: true,
+                last_blink: Instant::now(),
+                profile: profile_name.map(str::to_string),
+                spawn_cwd: None,
+                log_file: None,
+                log_path: None,
+                trigger_stream: TriggerStream::default(),
+                pending_startup,
+                startup_at: Instant::now(),
+            };
+        }
+        if command.is_none()
+            && let Some(target) = profile
+                .tcp
+                .as_deref()
+                .map(str::trim)
+                .filter(|target| !target.is_empty())
+                .map(str::to_string)
+        {
+            let (tcp, rx) = match connect_tcp(&target) {
+                Ok(stream) => match stream.try_clone() {
+                    Ok(reader) => (Some(stream), spawn_tcp_reader(reader)),
+                    Err(err) => {
+                        eprintln!("aspi-k: could not clone tcp reader for {target}: {err}");
+                        let (_tx, rx) = std::sync::mpsc::channel();
+                        (Some(stream), rx)
+                    }
+                },
+                Err(err) => {
+                    eprintln!("aspi-k: {err}");
+                    let (_tx, rx) = std::sync::mpsc::channel();
+                    (None, rx)
+                }
+            };
+            let mut term = Terminal::new(COLS, ROWS, config.scrollback);
+            term.set_palette(*palette);
+            term.set_min_contrast(config.font.minimum_contrast);
+            let snapshot = Arc::new(term.snapshot(palette));
+            let display_title = display_title(&format!("tcp {target}"));
+            let base_title = display_title.clone();
+            let pending_startup = profile.startup_commands.clone();
+            return Self {
+                pty: None,
+                serial: None,
+                tcp,
+                tcp_target: Some(target.clone()),
+                rx,
+                term,
+                snapshot,
+                layout: LayoutWatcher::new(),
+                cache: ShapedCache::new(),
+                rows: RowCache::new(),
+                exit: None,
+                shell: format!("tcp {target}"),
+                bell: false,
+                ssh_target: None,
+                serial_device: None,
+                serial_baud: None,
                 display_title,
                 base_title,
                 cursor_on: true,
@@ -2900,6 +3034,8 @@ impl Pane {
             serial: None,
             serial_device: None,
             serial_baud: None,
+            tcp: None,
+            tcp_target: None,
             display_title,
             base_title,
             cursor_on: true,
@@ -2918,6 +3054,9 @@ impl Pane {
     fn has_running_job(&self) -> bool {
         if self.exit.is_some() {
             return false;
+        }
+        if self.tcp.is_some() || self.serial.is_some() {
+            return true;
         }
         if let Some(command) = self.term.last_command()
             && command.output_end.is_none()
@@ -3033,6 +3172,7 @@ impl Pane {
                     }
                     self.pty = None;
                     self.serial = None;
+                    self.tcp = None;
                     if got_data {
                         self.refresh(palette);
                         self.flush_replies();
@@ -3236,6 +3376,10 @@ impl Pane {
             && let Err(err) = serial.write_all(bytes)
         {
             eprintln!("aspi-k: write to serial failed: {err}");
+        } else if let Some(tcp) = self.tcp.as_mut()
+            && let Err(err) = std::io::Write::write_all(tcp, bytes)
+        {
+            eprintln!("aspi-k: write to tcp failed: {err}");
         }
     }
 
@@ -6017,12 +6161,14 @@ impl TerminalApp {
         let shell = pane.shell.clone();
         let ssh = pane.ssh_target.clone();
         let serial = pane.serial_device.clone();
-        let is_remote = ssh.is_some() || serial.is_some();
+        let tcp = pane.tcp_target.clone();
+        let is_remote = ssh.is_some() || serial.is_some() || tcp.is_some();
         let profile = aspi_k_config::Profile {
             shell: if is_remote { None } else { Some(shell.clone()) },
             ssh,
             remote_command: None,
             serial,
+            tcp,
             baud: pane.serial_baud,
             forwards: Vec::new(),
             group: None,
@@ -7604,6 +7750,10 @@ impl TerminalApp {
                         label: "Startup cmds",
                         value: format_startup_commands_form(&profile.startup_commands),
                     },
+                    FormField {
+                        label: "TCP target",
+                        value: profile.tcp.clone().unwrap_or_default(),
+                    },
                 ],
             )
         } else {
@@ -7674,6 +7824,10 @@ impl TerminalApp {
                     },
                     FormField {
                         label: "Startup cmds",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "TCP target",
                         value: String::new(),
                     },
                 ],
@@ -7866,6 +8020,7 @@ impl TerminalApp {
                 let serial = value(7);
                 let group = value(10);
                 let jump = value(11);
+                let tcp = value(13);
                 let baud = if value(8).is_empty() {
                     None
                 } else {
@@ -7879,8 +8034,18 @@ impl TerminalApp {
                     Err("Profile name cannot be empty".to_string())
                 } else if ssh.chars().any(char::is_whitespace) {
                     Err("SSH target cannot contain whitespace".to_string())
-                } else if !ssh.is_empty() && !serial.is_empty() {
-                    Err("Set either SSH target or serial device, not both".to_string())
+                } else if !tcp.is_empty()
+                    && (tcp.chars().any(char::is_whitespace)
+                        || tcp.chars().any(char::is_control)
+                        || !tcp.contains(':'))
+                {
+                    Err("TCP target must be host:port without whitespace".to_string())
+                } else if usize::from(!ssh.is_empty())
+                    + usize::from(!serial.is_empty())
+                    + usize::from(!tcp.is_empty())
+                    > 1
+                {
+                    Err("Set only one of SSH target, serial device, or TCP target".to_string())
                 } else if remote_command.chars().any(char::is_control) {
                     Err("Remote command cannot contain control characters".to_string())
                 } else if original.as_deref() != Some(name.as_str())
@@ -7915,6 +8080,7 @@ impl TerminalApp {
                             } else {
                                 Some(serial)
                             },
+                            tcp: if tcp.is_empty() { None } else { Some(tcp) },
                             baud,
                             forwards,
                             group: if group.is_empty() { None } else { Some(group) },
@@ -8587,6 +8753,7 @@ impl TerminalApp {
                 if let Some(cwd) = &profile.cwd
                     && !profile.is_ssh()
                     && !profile.is_serial()
+                    && !profile.is_tcp()
                 {
                     summary.push_str(" · ");
                     summary.push_str(cwd);
@@ -13626,6 +13793,69 @@ mod keymap_tests {
         assert!(parse_triggers_form("x|explode").is_err());
         assert!(parse_triggers_form("x|notify|maybe").is_err());
         assert!(parse_triggers_form("|notify").is_err());
+    }
+
+    #[test]
+    fn tcp_profile_preview_validation_and_stream_io() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let profile = aspi_k_config::Profile {
+            tcp: Some("localhost:6379".into()),
+            ..Default::default()
+        };
+        assert_eq!(profile_command_preview(&profile), "tcp localhost:6379");
+        assert!(profile.is_tcp());
+
+        let mut fields: Vec<FormField> = (0..14)
+            .map(|_| FormField {
+                label: "f",
+                value: String::new(),
+            })
+            .collect();
+        fields[0].value = "raw".into();
+        fields[2].value = "user@host".into();
+        fields[13].value = "localhost:6379".into();
+        let form = ConfigForm {
+            kind: FormKind::Profile { original: None },
+            title: "Profile".into(),
+            fields,
+            active: 0,
+            error: None,
+        };
+        assert!(
+            form_warning(&form, &Config::default())
+                .unwrap()
+                .contains("only one")
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"ready!").unwrap();
+            let mut buf = [0_u8; 4];
+            stream.read_exact(&mut buf).unwrap();
+            let mut reply = buf.to_vec();
+            reply.extend_from_slice(b"ok");
+            stream.write_all(&reply).unwrap();
+        });
+        let mut stream = connect_tcp(&addr.to_string()).unwrap();
+        let reader = stream.try_clone().unwrap();
+        let rx = spawn_tcp_reader(reader);
+        stream.write_all(b"ping").unwrap();
+        let mut received = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while received.len() < 6 && Instant::now() < deadline {
+            if let Ok(chunk) = rx.try_recv() {
+                received.extend_from_slice(&chunk);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert!(received.starts_with(b"ready!"), "{received:?}");
+        server.join().unwrap();
+        assert!(connect_tcp("not-a-valid-target").is_err());
     }
 
     #[test]

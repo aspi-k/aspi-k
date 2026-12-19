@@ -287,6 +287,7 @@ impl Config {
                 &mut profile.ssh,
                 &mut profile.remote_command,
                 &mut profile.serial,
+                &mut profile.tcp,
                 &mut profile.group,
                 &mut profile.jump,
             ] {
@@ -356,6 +357,9 @@ pub struct Profile {
     /// Serial device path (e.g. `/dev/ttyUSB0` or `COM3`). When set this profile
     /// opens a raw serial port instead of a pty/ssh session.
     pub serial: Option<String>,
+    /// Raw TCP endpoint (`host:port`). When set this profile connects directly
+    /// over TCP instead of spawning a shell/ssh/serial session.
+    pub tcp: Option<String>,
     /// Baud rate for a serial profile (defaults to 115200).
     pub baud: Option<u32>,
     /// Optional SSH jump host (`-J [user@]host[:port]`) for this profile.
@@ -384,6 +388,14 @@ impl Profile {
         self.serial
             .as_deref()
             .is_some_and(|device| !device.trim().is_empty())
+    }
+
+    /// True when this profile connects to a raw TCP endpoint.
+    #[must_use]
+    pub fn is_tcp(&self) -> bool {
+        self.tcp
+            .as_deref()
+            .is_some_and(|target| !target.trim().is_empty())
     }
 
     /// True when this profile launches a remote SSH session via system `ssh`.
@@ -1207,6 +1219,22 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn tcp_profile_parses_and_detects() {
+        let mut cfg = parse(
+            "[profiles.raw]\ntcp = \"  localhost:6379  \"\n\n[profiles.empty]\ntcp = \"  \"\n",
+        )
+        .unwrap();
+        cfg.normalize();
+        let raw = &cfg.profiles["raw"];
+        assert_eq!(raw.tcp.as_deref(), Some("localhost:6379"));
+        assert!(raw.is_tcp());
+        assert!(!raw.is_ssh());
+        assert!(!raw.is_serial());
+        assert!(!cfg.profiles["empty"].is_tcp());
+        assert_eq!(cfg.profiles["empty"].tcp, None);
     }
 
     #[test]

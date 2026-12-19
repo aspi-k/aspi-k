@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Raw TCP profiles**: added `Profile.tcp = "host:port"` (trimmed/normalized,
+  `is_tcp()`), direct `TcpStream` pane with 3 s connect timeout/reader wakeups,
+  TCP write/drain handling, Profile form TCP target field (+ exclusivity/format
+  validation), preview/save-profile support and connect/reader tests.
 - **Tiling layout presets**: added palette commands to re-arrange all panes in
   the active tab into equal Columns, Rows, a 2-column grid, or Main + stack
   (spawns a second pane when applying Main + stack to a single pane), with

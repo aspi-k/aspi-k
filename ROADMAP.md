@@ -62,6 +62,7 @@ sequence, not schedule.
 | **AW. P2 mode 2027 grapheme clustering** | DECSET 2027 state + streaming UTF-8/grapheme segmentation, cluster cell storage/wide promotion, split-chunk handling, tests (emoji/ZWJ/flags/VS16/combining) |
 | **AX. P2 startup commands + broadcast** | Top-level/profile `startup_commands` (OSC 133 prompt/800 ms fallback), Profile form `\n` editing, broadcast input routing (keys/paste/IME/IPC), palette/key/indicator toggle, tests |
 | **AY. P2 tiling layout presets** | Columns, Rows, 2-column grid, Main + stack arrangements preserving pane ids/order; palette commands; Main+stack spawns missing pane; split-tree tests |
+| **AZ. P2 raw TCP profiles** | `Profile.tcp` host:port, direct TCP pane/connect timeout/reader/write/drain, Profile form + validation/preview/save, tests |
 
 ## Now — reassessed plan after rows O–AT
 
