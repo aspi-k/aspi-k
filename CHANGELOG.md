@@ -26,6 +26,11 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Follow-system light/dark themes**: added built-in `one-light` theme and
+  `[theme] follow_system`, `light`, `dark` config fields; window appearance
+  observer updates all panes live when the OS switches appearance; palette
+  command + Appearance toggle/status and Theme form fields (manual theme
+  selection turns follow-system off); config normalize/resolution tests.
 - **DECALN semantics**: `ESC # 8` now also homes the cursor, clears origin
   mode and resets scroll margins (in both the tap and emulator scroll region);
   added unit test and expanded gated esctest2 CI subset to 160 passing tests.

@@ -547,6 +547,33 @@ pub fn builtin() -> Vec<Theme> {
             palette: Palette::one_dark(),
         },
         Theme {
+            name: "one-light",
+            palette: Palette {
+                ansi: [
+                    Rgb::new(0x38, 0x3a, 0x42),
+                    Rgb::new(0xe4, 0x56, 0x49),
+                    Rgb::new(0x50, 0xa1, 0x4f),
+                    Rgb::new(0xc1, 0x84, 0x01),
+                    Rgb::new(0x40, 0x78, 0xf2),
+                    Rgb::new(0xa6, 0x26, 0xa4),
+                    Rgb::new(0x01, 0x84, 0xbc),
+                    Rgb::new(0xa0, 0xa1, 0xa7),
+                    Rgb::new(0x69, 0x6c, 0x77),
+                    Rgb::new(0xe4, 0x56, 0x49),
+                    Rgb::new(0x50, 0xa1, 0x4f),
+                    Rgb::new(0xc1, 0x84, 0x01),
+                    Rgb::new(0x40, 0x78, 0xf2),
+                    Rgb::new(0xa6, 0x26, 0xa4),
+                    Rgb::new(0x01, 0x84, 0xbc),
+                    Rgb::new(0xff, 0xff, 0xff),
+                ],
+                foreground: Rgb::new(0x38, 0x3a, 0x42),
+                background: Rgb::new(0xfa, 0xfa, 0xfa),
+                cursor: Rgb::new(0x52, 0x66, 0xff),
+                selection: Rgb::new(0xe5, 0xe5, 0xe6),
+            },
+        },
+        Theme {
             name: "dracula",
             palette: Palette {
                 ansi: [
@@ -682,6 +709,8 @@ mod tests {
     fn names_lists_all_builtins() {
         let names = names();
         assert!(names.contains(&"one-dark"));
+        assert!(names.contains(&"one-light"));
+        assert!(by_name("one-light").is_some());
         assert!(names.len() >= 3);
     }
 

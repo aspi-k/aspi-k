@@ -40,8 +40,8 @@ use gpui::{
     App, Bounds, Context, CursorStyle, Decorations, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Render, ResizeEdge, Role, SharedString, Subscription, Toggled, UTF16Selection,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, canvas,
-    div, prelude::*, px, rgb, size,
+    Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 
@@ -169,6 +169,14 @@ const MAX_BYTES_PER_TICK: usize = 256 * 1024;
 /// Grid size used for the very first frame, before layout has been measured.
 /// Set by the single-instance Unix-socket listener when `aspi-k --toggle` runs.
 static TOGGLE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a GPUI window appearance represents a dark system theme.
+fn appearance_is_dark(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
 
 /// Map an OSC 22 pointer shape name to a GPUI cursor style.
 fn pointer_cursor_for_shape(shape: Option<&str>) -> gpui::CursorStyle {
@@ -613,6 +621,10 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
                 if let Err(err) = aspi_k_themes::import(path) {
                     return Some(format!("theme import: {err}"));
                 }
+            }
+            match field(8).to_ascii_lowercase().as_str() {
+                "" | "true" | "1" | "yes" | "on" | "false" | "0" | "no" | "off" => {}
+                _ => return Some("follow system must be true or false".to_string()),
             }
             for (index, label) in [
                 (1, "foreground"),
@@ -2976,6 +2988,7 @@ enum Command {
     Split(split::Direction),
     ClosePane,
     Theme(String),
+    ToggleFollowSystemTheme,
     Settings,
 }
 
@@ -3358,6 +3371,10 @@ struct TerminalApp {
     sync_hold_since: Option<Instant>,
     /// Window focus in/out subscriptions for DEC mode 1004 reporting.
     focus_subs: Vec<Subscription>,
+    /// Last observed OS appearance (used for `[theme] follow_system`).
+    system_dark: bool,
+    /// Keeps the window appearance observer alive for this window.
+    _appearance_sub: Option<Subscription>,
 }
 
 /// Does a configured chord (`"ctrl-shift-t"`, `"alt-shift-up"`, `"ctrl-="`)
@@ -3461,22 +3478,23 @@ enum WindowMode {
 }
 
 impl TerminalApp {
-    fn new(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, WindowMode::Primary)
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(window, cx, WindowMode::Primary)
     }
 
     /// A fresh window: same config, no session restore or session ownership.
-    fn new_window(cx: &mut Context<Self>) -> Self {
-        Self::build(cx, WindowMode::NewWindow)
+    fn new_window(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(window, cx, WindowMode::NewWindow)
     }
 
     /// A secondary window restored from a saved per-window session file.
     fn restored_window(
+        window: &mut Window,
         cx: &mut Context<Self>,
         path: std::path::PathBuf,
         tabs: Vec<session::SessionNode>,
     ) -> Self {
-        Self::build(cx, WindowMode::Restored { path, tabs })
+        Self::build(window, cx, WindowMode::Restored { path, tabs })
     }
 
     /// Open another window with its own tabs, sharing config on disk.
@@ -3494,7 +3512,7 @@ impl TerminalApp {
                 icon: app_icon(),
                 ..Default::default()
             },
-            |_, cx| cx.new(TerminalApp::new_window),
+            |window, cx| cx.new(|cx| TerminalApp::new_window(window, cx)),
         );
         cx.spawn(async move |_this, cx| match opening.await {
             Ok(handle) => {
@@ -3512,7 +3530,7 @@ impl TerminalApp {
         }
     }
 
-    fn build(cx: &mut Context<Self>, mode: WindowMode) -> Self {
+    fn build(window: &mut Window, cx: &mut Context<Self>, mode: WindowMode) -> Self {
         let config_path = aspi_k_config::default_path();
         let (config, config_error) = match aspi_k_config::load(&config_path) {
             Ok(config) => (config, None),
@@ -3521,10 +3539,22 @@ impl TerminalApp {
                 (Config::default(), Some(format!("Config error: {err}")))
             }
         };
-        let palette = aspi_k_config::resolve_theme(&config).unwrap_or_else(|err| {
-            eprintln!("aspi-k: theme error, using one-dark: {err}");
-            Palette::one_dark()
-        });
+        let system_dark = appearance_is_dark(window.appearance());
+        let palette = aspi_k_config::resolve_theme_with_appearance(&config, system_dark)
+            .unwrap_or_else(|err| {
+                eprintln!("aspi-k: theme error, using one-dark: {err}");
+                Palette::one_dark()
+            });
+        let appearance_sub = Some(cx.observe_window_appearance(window, |app, window, cx| {
+            let dark = appearance_is_dark(window.appearance());
+            if app.system_dark == dark {
+                return;
+            }
+            app.system_dark = dark;
+            if app.config.theme.follow_system {
+                app.apply_live(cx);
+            }
+        }));
         let config_mtime = aspi_k_config::modified(&config_path);
         let launch = match &mode {
             WindowMode::Primary => LAUNCH_OPTIONS.get().cloned(),
@@ -3621,6 +3651,8 @@ impl TerminalApp {
             copy_mode: None,
             sync_hold_since: None,
             focus_subs: Vec::new(),
+            system_dark,
+            _appearance_sub: appearance_sub,
         };
 
         Self::spawn_poll_task(cx);
@@ -3884,7 +3916,8 @@ impl TerminalApp {
 
     /// Apply an already-parsed config (shared by hot reload and manual reload).
     fn apply_config(&mut self, config: Config, cx: &mut Context<Self>) {
-        let palette = match aspi_k_config::resolve_theme(&config) {
+        let palette = match aspi_k_config::resolve_theme_with_appearance(&config, self.system_dark)
+        {
             Ok(palette) => palette,
             Err(err) => {
                 eprintln!("aspi-k: theme error, keeping the current palette: {err}");
@@ -3988,7 +4021,9 @@ impl TerminalApp {
                 }
                 match aspi_k_config::load(&path) {
                     Ok(config) => {
-                        if let Err(err) = aspi_k_config::resolve_theme(&config) {
+                        if let Err(err) =
+                            aspi_k_config::resolve_theme_with_appearance(&config, self.system_dark)
+                        {
                             prompt.error = Some(format!("theme: {err}"));
                             self.config_io_prompt = Some(prompt);
                             cx.notify();
@@ -4706,6 +4741,17 @@ impl TerminalApp {
                 Command::Theme(theme.name.to_string()),
             ));
         }
+        items.push((
+            format!(
+                "Follow system light/dark theme: {}",
+                if self.config.theme.follow_system {
+                    "on"
+                } else {
+                    "off"
+                }
+            ),
+            Command::ToggleFollowSystemTheme,
+        ));
         if let Some(command) = self.active().term.last_command().cloned() {
             if !command.command.is_empty() {
                 items.push(("Copy last command".to_string(), Command::CopyLastCmd));
@@ -5078,9 +5124,11 @@ impl TerminalApp {
             Command::ClosePane => self.close_active_pane(cx),
             Command::Theme(name) => {
                 self.config.theme.name = name;
+                self.config.theme.follow_system = false;
                 self.persist_config();
                 self.apply_live(cx);
             }
+            Command::ToggleFollowSystemTheme => self.toggle_follow_system_theme(cx),
             Command::Settings => {
                 self.settings_open = true;
                 cx.notify();
@@ -5153,7 +5201,7 @@ impl TerminalApp {
 
     /// Rebuild the palette and hand it to every pane (same path as hot reload).
     fn apply_live(&mut self, cx: &mut Context<Self>) {
-        match aspi_k_config::resolve_theme(&self.config) {
+        match aspi_k_config::resolve_theme_with_appearance(&self.config, self.system_dark) {
             Ok(palette) => {
                 let _old = std::mem::replace(&mut self.palette, palette);
                 let palette = self.palette;
@@ -5200,6 +5248,13 @@ impl TerminalApp {
             .unwrap_or(0) as isize;
         let next = (current + delta).rem_euclid(names.len() as isize) as usize;
         self.config.theme.name = names[next].clone();
+        self.config.theme.follow_system = false;
+        self.persist_config();
+        self.apply_live(cx);
+    }
+
+    fn toggle_follow_system_theme(&mut self, cx: &mut Context<Self>) {
+        self.config.theme.follow_system = !self.config.theme.follow_system;
         self.persist_config();
         self.apply_live(cx);
     }
@@ -7019,6 +7074,22 @@ impl TerminalApp {
                         label: "ANSI 0-15",
                         value: ansi,
                     },
+                    FormField {
+                        label: "Light theme",
+                        value: self.config.theme.light.clone(),
+                    },
+                    FormField {
+                        label: "Dark theme",
+                        value: self.config.theme.dark.clone(),
+                    },
+                    FormField {
+                        label: "Follow system",
+                        value: if self.config.theme.follow_system {
+                            "true".to_string()
+                        } else {
+                            "false".to_string()
+                        },
+                    },
                 ],
                 active: active_field.min(5),
                 error: None,
@@ -7211,7 +7282,20 @@ impl TerminalApp {
                     selection: none_if_empty(value(4)),
                     ansi: parse_ansi_list(&value(5))?,
                 };
-                let palette = aspi_k_config::resolve_theme(&candidate)?;
+                let light = value(6);
+                if !light.is_empty() {
+                    candidate.theme.light = light;
+                }
+                let dark = value(7);
+                if !dark.is_empty() {
+                    candidate.theme.dark = dark;
+                }
+                candidate.theme.follow_system = matches!(
+                    value(8).to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes" | "on"
+                );
+                let palette =
+                    aspi_k_config::resolve_theme_with_appearance(&candidate, self.system_dark)?;
                 self.config = candidate;
                 Ok(Some(palette))
             }
@@ -8037,6 +8121,45 @@ impl TerminalApp {
                 cx,
                 Self::step_theme,
             ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child("Follow system light/dark")
+                    .child(
+                        div()
+                            .id("theme-follow-system")
+                            .role(Role::Button)
+                            .aria_label("Toggle follow system light/dark theme")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_follow_system_theme(cx);
+                            }))
+                            .child(if self.config.theme.follow_system {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(DIM))
+                    .child(SharedString::from(format!(
+                        "light: {} · dark: {}",
+                        self.config.theme.light, self.config.theme.dark
+                    ))),
+            )
             .child(
                 div()
                     .flex()
@@ -8923,7 +9046,7 @@ impl TerminalApp {
             .collect();
         let help = match form.kind {
             FormKind::Theme => {
-                "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16"
+                "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16 · Light/Dark + Follow system (true/false)"
             }
             FormKind::Profile { .. } => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target/remote command override shell"
@@ -11791,7 +11914,7 @@ fn main() {
                 icon: app_icon(),
                 ..Default::default()
             },
-            |_, cx| cx.new(TerminalApp::new),
+            |window, cx| cx.new(|cx| TerminalApp::new(window, cx)),
         );
 
         // Reopen saved secondary windows alongside the primary one.
@@ -11808,10 +11931,10 @@ fn main() {
                     icon: app_icon(),
                     ..Default::default()
                 },
-                move |_, cx| {
+                move |window, cx| {
                     let path = path.clone();
                     let tabs = tabs.clone();
-                    cx.new(|cx| TerminalApp::restored_window(cx, path, tabs))
+                    cx.new(|cx| TerminalApp::restored_window(window, cx, path, tabs))
                 },
             );
             cx.spawn(async move |_cx| {
@@ -12025,6 +12148,14 @@ mod tests {
         }
         // Dropping the pending waiter removes it from the shared list.
         assert!(signal.state.lock().unwrap().wakers.is_empty());
+    }
+
+    #[test]
+    fn appearance_is_dark_classifies_gpui_appearances() {
+        assert!(appearance_is_dark(WindowAppearance::Dark));
+        assert!(appearance_is_dark(WindowAppearance::VibrantDark));
+        assert!(!appearance_is_dark(WindowAppearance::Light));
+        assert!(!appearance_is_dark(WindowAppearance::VibrantLight));
     }
 
     #[test]
