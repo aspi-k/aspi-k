@@ -3,9 +3,9 @@
 This file is the authoritative public roadmap. Dates are deliberately absent —
 sequence, not schedule.
 
-> **v0.1.0 is released** (tarballs, `.deb`, `.AppImage`, `.dmg`). Current focus is
-> stability and dev workflow depth, not new graphics protocols. Sixel/Kitty
-> graphics are explicitly out of scope (see “Explicit non-goals” below).
+> **v0.2.0 is released** (tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
+> Feature scope is frozen; maintenance is bug fixes/regression tests only. Sixel/
+> Kitty graphics and the removed items below are explicitly out of scope.
 
 ## Done
 
@@ -64,6 +64,7 @@ sequence, not schedule.
 | **AY. P2 tiling layout presets** | Columns, Rows, 2-column grid, Main + stack arrangements preserving pane ids/order; palette commands; Main+stack spawns missing pane; split-tree tests |
 | **AZ. P2 raw TCP profiles** | `Profile.tcp` host:port, direct TCP pane/connect timeout/reader/write/drain, Profile form + validation/preview/save, tests |
 | **BA. Phase 1 validation record** | Local validation matrix executed/recorded in `docs/QUALITY.md`: tests, packaging/.deb/desktop/update smoke, Wayland+X11 GUI smoke, app PTY conformance, startup/TCP smoke, bench/idle measurements; skipped environment items documented; `smoke-apps.sh` adds vi/nano |
+| **BB. v0.2.0 release** | Version bump 0.2.0, changelog/AppStream/README/ROADMAP release metadata, tag + release assets/checksums/installer/.deb/.AppImage/.dmg verification |
 
 ## Final plan — scope locked after rows O–AZ
 

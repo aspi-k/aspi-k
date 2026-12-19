@@ -106,8 +106,8 @@ Manual package/release checks:
 ```bash
 # Debian package inspection
 packaging/build-deb.sh target/release/aspi-k 0.1.0 /tmp/aspi-k-pkg
-dpkg-deb -I /tmp/aspi-k-pkg/aspi-k_0.1.0_amd64.deb
-dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.1.0_amd64.deb
+dpkg-deb -I /tmp/aspi-k-pkg/aspi-k_0.2.0_amd64.deb
+dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.2.0_amd64.deb
 
 # Live update check against GitHub Releases
 target/release/aspi-k --check-updates
