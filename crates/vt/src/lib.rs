@@ -2104,6 +2104,42 @@ impl Terminal {
         });
     }
 
+    /// Preload saved plain-text output into scrollback, leaving the visible
+    /// screen clean for a fresh shell. Used to restore persisted history.
+    ///
+    /// Control characters are stripped so a corrupted/hand-edited history file
+    /// cannot inject terminal escape sequences.
+    pub fn restore_scrollback(&mut self, text: &str, max_lines: usize) {
+        if text.is_empty() || max_lines == 0 {
+            return;
+        }
+        let lines: Vec<String> = text
+            .lines()
+            .map(|line| {
+                line.chars()
+                    .filter(|ch| {
+                        *ch == '\t' || (!ch.is_control() && !('\u{80}'..='\u{9f}').contains(ch))
+                    })
+                    .collect::<String>()
+            })
+            .collect();
+        let mut end = lines.len();
+        while end > 0 && lines[end - 1].is_empty() {
+            end -= 1;
+        }
+        if end == 0 {
+            return;
+        }
+        let start = end.saturating_sub(max_lines);
+        for line in &lines[start..end] {
+            self.feed(line.as_bytes());
+            self.feed(b"\r\n");
+        }
+        // Clear the visible screen and home the cursor without clearing history.
+        self.feed(b"\x1b[2J\x1b[H");
+        let _ = self.take_damage();
+    }
+
     /// Resize the grid. Content reflows; the scrollback is preserved.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let cols = usize::from(cols.max(1));
@@ -4596,6 +4632,31 @@ mod scrollback_text_tests {
         assert_eq!(empty.scrollback_text(), "");
         empty.feed(b"   ");
         assert_eq!(empty.scrollback_text(), "");
+    }
+
+    #[test]
+    fn restored_scrollback_is_above_a_clean_screen_and_strips_controls() {
+        let mut t = Terminal::new(20, 3, 100);
+        t.restore_scrollback("old one\x1b[31m\nold two\nold three\n", 100);
+        assert!(
+            t.lines().iter().all(|line| line.is_empty()),
+            "restored history must not occupy the visible screen: {:?}",
+            t.lines()
+        );
+        assert!(t.history_size() >= 3);
+        t.feed(b"new prompt$ ");
+        let text = t.scrollback_text();
+        assert!(text.contains("old one[31m"), "{text:?}");
+        assert!(text.contains("old two"), "{text:?}");
+        assert!(text.contains("old three"), "{text:?}");
+        assert!(text.contains("new prompt$"), "{text:?}");
+        // Restoring again replaces nothing destructive; the old text is still
+        // available in scrollback and lines are capped by max_lines.
+        let mut capped = Terminal::new(20, 3, 2);
+        capped.restore_scrollback("line1\nline2\nline3\nline4\n", 2);
+        let text = capped.scrollback_text();
+        assert!(!text.contains("line1"), "cap should drop oldest: {text:?}");
+        assert!(text.contains("line3") && text.contains("line4"), "{text:?}");
     }
 }
 

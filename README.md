@@ -385,6 +385,7 @@ The current tree implements the following and covers it with the test suite
   (best effort on docks that support it); **OSC 22** mouse pointer shape maps to
   GPUI cursors.
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
+  cwd, optionally terminal scrollback history and active conda/venv environment),
   per-pane cwd), **named layouts** saved and loaded from the palette, a selectable
   default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each
   secondary window saves to `windows/window-N`, all windows plus their
@@ -431,6 +432,8 @@ shell = "/bin/zsh"                  # default shell when no profile overrides it
 clipboard_read = false              # allow programs to read the clipboard via OSC 52
 copy_on_select = false              # also copy mouse selections to the regular clipboard
 audible_bell = false                # system bell in addition to the visual tab indicator
+persist_scrollback = true           # save/restore terminal output history across restarts
+restore_shell_env = false           # restore active conda/venv env in restored panes (opt-in)
 default_profile = "dev"
 default_layout = "work"             # open this named layout at launch
                                     # (omit to restore the last session)
@@ -538,6 +541,8 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 
 - `config.toml` — settings, profiles, keymap
 - `session` — primary window layout + geometry, rewritten automatically
+- `scrollback/` — per-pane saved output history (owner-only permissions, capped,
+  controlled by `persist_scrollback`)
 - `windows/window-N` — saved layouts + geometry of secondary windows
 - `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines)
 

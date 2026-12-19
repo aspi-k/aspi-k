@@ -14,8 +14,142 @@
 //! Quoted strings use `\"` and `\\` escapes; `-` means "none".
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::split::Direction;
+
+/// Maximum bytes persisted per pane's scrollback. Older lines are trimmed from
+/// the front at a line boundary.
+pub const MAX_SCROLLBACK_BYTES: usize = 2 * 1024 * 1024;
+
+static NEXT_PANE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Generate a fresh stable pane id used to link persisted scrollback and shell
+/// state to a restored session leaf.
+#[must_use]
+pub fn new_pane_id() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let counter = NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed);
+    format!("p{}-{nanos}-{counter}", std::process::id())
+}
+
+/// Ids become file stems under the config directory; only accept our strict
+/// character set so a hand-edited session cannot escape the directory.
+#[must_use]
+pub fn valid_pane_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 96
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Trim persisted scrollback to the newest `MAX_SCROLLBACK_BYTES`, starting at a
+/// complete line and dropping the partial first line after truncation.
+#[must_use]
+pub fn truncate_scrollback_for_storage(text: &str) -> &str {
+    if text.len() <= MAX_SCROLLBACK_BYTES {
+        return text;
+    }
+    let mut start = text.len() - MAX_SCROLLBACK_BYTES;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    if let Some(newline) = text[start..].find('\n') {
+        start += newline + 1;
+    }
+    &text[start..]
+}
+
+/// Directory holding persisted pane scrollback files (next to config/session).
+#[must_use]
+pub fn scrollback_dir() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("scrollback")
+}
+
+fn prepare_private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+/// Write a pane's scrollback text atomically with owner-only permissions.
+///
+/// # Errors
+///
+/// Returns a message suitable for logging when the file cannot be written.
+pub fn save_scrollback_in(dir: &Path, id: &str, text: &str) -> Result<(), String> {
+    if !valid_pane_id(id) {
+        return Err(format!("invalid pane id {id:?}"));
+    }
+    let text = truncate_scrollback_for_storage(text);
+    if text.trim().is_empty() {
+        let _ = std::fs::remove_file(dir.join(id));
+        return Ok(());
+    }
+    prepare_private_dir(dir)?;
+    let path = dir.join(id);
+    let tmp = dir.join(format!(".{id}.tmp"));
+    {
+        #[cfg(unix)]
+        use std::io::Write as _;
+        #[cfg(unix)]
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options
+            .open(&tmp)
+            .map_err(|err| format!("could not write {}: {err}", tmp.display()))?;
+        file.write_all(text.as_bytes())
+            .map_err(|err| format!("could not write {}: {err}", tmp.display()))?;
+    }
+    std::fs::rename(&tmp, &path)
+        .map_err(|err| format!("could not replace {}: {err}", path.display()))
+}
+
+/// Read a pane's persisted scrollback, bounded to the storage limit.
+#[must_use]
+pub fn load_scrollback_in(dir: &Path, id: &str) -> Option<String> {
+    if !valid_pane_id(id) {
+        return None;
+    }
+    let path = dir.join(id);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > (MAX_SCROLLBACK_BYTES as u64) * 2 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(truncate_scrollback_for_storage(&text).to_string())
+}
+
+/// Remove every persisted scrollback file whose pane id is not in `keep`.
+pub fn cleanup_scrollbacks_in(dir: &Path, keep: &std::collections::BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        if !keep.contains(name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 /// Where the session is written between runs.
 #[must_use]
@@ -167,6 +301,12 @@ pub enum SessionNode {
     Leaf {
         profile: Option<String>,
         cwd: Option<String>,
+        /// Stable pane id linking persisted scrollback/shell state; omitted in
+        /// old session files and saved layouts.
+        pane_id: Option<String>,
+        /// Last observed conda/venv environment spec (restored only when
+        /// `restore_shell_env` is enabled).
+        shell_env: Option<String>,
     },
     /// A tab with a user-chosen title wrapping its pane/split tree.
     Titled {
@@ -179,6 +319,25 @@ pub enum SessionNode {
         first: Box<SessionNode>,
         second: Box<SessionNode>,
     },
+}
+
+impl SessionNode {
+    /// Clear runtime-only pane ids/shell state before writing a reusable layout.
+    pub fn strip_runtime_state(&mut self) {
+        match self {
+            SessionNode::Leaf {
+                pane_id, shell_env, ..
+            } => {
+                *pane_id = None;
+                *shell_env = None;
+            }
+            SessionNode::Titled { node, .. } => node.strip_runtime_state(),
+            SessionNode::Split { first, second, .. } => {
+                first.strip_runtime_state();
+                second.strip_runtime_state();
+            }
+        }
+    }
 }
 
 /// Serialise tabs to the session text format.
@@ -195,11 +354,22 @@ pub fn encode(tabs: &[SessionNode]) -> String {
 
 fn encode_node(node: &SessionNode, out: &mut String) {
     match node {
-        SessionNode::Leaf { profile, cwd } => {
+        SessionNode::Leaf {
+            profile,
+            cwd,
+            pane_id,
+            shell_env,
+        } => {
             out.push_str("(leaf ");
             encode_opt(profile.as_deref(), out);
             out.push(' ');
             encode_opt(cwd.as_deref(), out);
+            if pane_id.is_some() || shell_env.is_some() {
+                out.push(' ');
+                encode_opt(pane_id.as_deref(), out);
+                out.push(' ');
+                encode_opt(shell_env.as_deref(), out);
+            }
             out.push(')');
         }
         SessionNode::Titled { title, node } => {
@@ -315,10 +485,25 @@ fn parse_node<'a>(tokens: &mut impl Iterator<Item = &'a String>) -> Option<Sessi
         "leaf" => {
             let profile = parse_opt(tokens.next()?);
             let cwd = parse_opt(tokens.next()?);
-            if tokens.next()?.as_str() != ")" {
-                return None;
+            let mut pane_id = None;
+            let mut shell_env = None;
+            let mut next = tokens.next()?;
+            if next != ")" {
+                pane_id = parse_opt(next.as_str());
+                next = tokens.next()?;
+                if next != ")" {
+                    shell_env = parse_opt(next.as_str());
+                    if tokens.next()?.as_str() != ")" {
+                        return None;
+                    }
+                }
             }
-            Some(SessionNode::Leaf { profile, cwd })
+            Some(SessionNode::Leaf {
+                profile,
+                cwd,
+                pane_id,
+                shell_env,
+            })
         }
         "titled" => {
             let title = tokens.next()?.clone();
@@ -488,6 +673,8 @@ mod tests {
         SessionNode::Leaf {
             profile: profile.map(str::to_string),
             cwd: cwd.map(str::to_string),
+            pane_id: None,
+            shell_env: None,
         }
     }
 
@@ -509,6 +696,22 @@ mod tests {
         ];
         let text = encode(&tabs);
         assert_eq!(decode(&text), tabs);
+    }
+
+    #[test]
+    fn pane_state_round_trips_and_layout_strip_clears_it() {
+        let mut node = SessionNode::Leaf {
+            profile: Some("dev".into()),
+            cwd: Some("/tmp".into()),
+            pane_id: Some("p123-456-0".into()),
+            shell_env: Some("conda=inference;venv=".into()),
+        };
+        let tabs = vec![node.clone()];
+        let text = encode(&tabs);
+        assert!(text.contains("p123-456-0"), "{text}");
+        assert_eq!(decode(&text), tabs);
+        node.strip_runtime_state();
+        assert_eq!(node, leaf(Some("dev"), Some("/tmp")));
     }
 
     #[test]
@@ -579,6 +782,8 @@ mod layout_tests {
         SessionNode::Leaf {
             profile: profile.map(str::to_string),
             cwd: cwd.map(str::to_string),
+            pane_id: None,
+            shell_env: None,
         }
     }
 
@@ -594,15 +799,21 @@ mod layout_tests {
                         first: Box::new(SessionNode::Leaf {
                             profile: Some("dev".into()),
                             cwd: Some("/tmp".into()),
+                            pane_id: None,
+                            shell_env: None,
                         }),
                         second: Box::new(SessionNode::Leaf {
                             profile: None,
                             cwd: Some("/".into()),
+                            pane_id: None,
+                            shell_env: None,
                         }),
                     },
                     SessionNode::Leaf {
                         profile: None,
                         cwd: None,
+                        pane_id: None,
+                        shell_env: None,
                     },
                 ],
             ),
@@ -611,6 +822,8 @@ mod layout_tests {
                 vec![SessionNode::Leaf {
                     profile: None,
                     cwd: Some("/home/user".into()),
+                    pane_id: None,
+                    shell_env: None,
                 }],
             ),
         ];
@@ -663,5 +876,58 @@ mod layout_tests {
         assert_eq!(layouts.len(), 1);
         assert_eq!(layouts[0].0, "a");
         assert_eq!(layouts[0].1.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod scrollback_store_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-session-{name}-{}-{}",
+            std::process::id(),
+            NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn scrollback_round_trips_and_rejects_path_traversal() {
+        let dir = temp_dir("roundtrip");
+        assert!(valid_pane_id("p1-2-3"));
+        assert!(!valid_pane_id("../escape"));
+        let text = "old line\nsecond line\n";
+        save_scrollback_in(&dir, "p1-2-3", text).unwrap();
+        assert_eq!(load_scrollback_in(&dir, "p1-2-3").as_deref(), Some(text));
+        assert!(load_scrollback_in(&dir, "../escape").is_none());
+        assert!(save_scrollback_in(&dir, "../escape", "nope").is_err());
+        save_scrollback_in(&dir, "p1-2-3", "").unwrap();
+        assert!(load_scrollback_in(&dir, "p1-2-3").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_truncates_on_line_boundary_and_cleanup_keeps_current_panes() {
+        let dir = temp_dir("truncate");
+        let mut big = String::new();
+        while big.len() < MAX_SCROLLBACK_BYTES + 200 {
+            big.push_str("0123456789abcdef\n");
+        }
+        let kept = truncate_scrollback_for_storage(&big);
+        assert!(kept.len() <= MAX_SCROLLBACK_BYTES);
+        assert!(kept.starts_with("0123456789abcdef\n"));
+        assert!(kept.ends_with('\n'));
+
+        save_scrollback_in(&dir, "keep", "a\n").unwrap();
+        save_scrollback_in(&dir, "gone", "b\n").unwrap();
+        let mut keep = std::collections::BTreeSet::new();
+        keep.insert("keep".to_string());
+        cleanup_scrollbacks_in(&dir, &keep);
+        assert!(load_scrollback_in(&dir, "keep").is_some());
+        assert!(load_scrollback_in(&dir, "gone").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

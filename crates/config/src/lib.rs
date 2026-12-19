@@ -101,6 +101,12 @@ pub struct Config {
     pub copy_on_select: bool,
     /// Play an audible system bell in addition to the visual tab indicator.
     pub audible_bell: bool,
+    /// Persist each pane's terminal scrollback under the config directory and
+    /// restore it when the session opens again.
+    pub persist_scrollback: bool,
+    /// Restore the active conda/venv environment in restored panes by running
+    /// the matching activation command once the shell is ready.
+    pub restore_shell_env: bool,
     /// Regex triggers matched against terminal output lines.
     pub triggers: Vec<Trigger>,
     /// Commands sent to each new local shell once its prompt is ready (or after
@@ -125,6 +131,8 @@ impl Default for Config {
             clipboard_read: false,
             copy_on_select: false,
             audible_bell: false,
+            persist_scrollback: true,
+            restore_shell_env: false,
             triggers: Vec::new(),
             startup_commands: Vec::new(),
         }
@@ -1186,6 +1194,19 @@ mod tests {
     fn unknown_keys_are_an_error_not_silence() {
         let err = parse("font_size = 16").unwrap_err();
         assert!(err.contains("font_size"), "should name the key: {err}");
+    }
+
+    #[test]
+    fn persistence_and_shell_env_options_parse_with_defaults() {
+        let defaults = parse("").unwrap();
+        assert!(defaults.persist_scrollback);
+        assert!(!defaults.restore_shell_env);
+        let cfg = parse("persist_scrollback = false\nrestore_shell_env = true\n").unwrap();
+        assert!(!cfg.persist_scrollback);
+        assert!(cfg.restore_shell_env);
+        let serialized = toml::to_string(&cfg).unwrap();
+        assert!(serialized.contains("persist_scrollback = false"));
+        assert!(serialized.contains("restore_shell_env = true"));
     }
 
     #[test]
