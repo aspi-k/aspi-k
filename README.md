@@ -188,6 +188,9 @@ The current tree implements the following and covers it with the test suite
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
+- **Raw TCP profiles** — `[profiles.NAME] tcp = "host:port"` connects directly
+  over TCP with the same pane, logging, triggers, broadcast and session restore
+  behavior as shell/SSH/serial profiles; Profile form validates target/exclusivity.
 - **Tabs & splits** — tabs (new, close, cycle, `Alt+1..9`, drag-reorder, right-click
   menu), splits right/down with equal-size rebalancing and **draggable dividers**,
   pane focus navigation/maximize/swap with neighbours/grow/shrink/rotate split,
@@ -384,6 +387,9 @@ startup_commands = ["tmux new -A -s dev"]
 serial = "/dev/ttyUSB0"             # raw serial console profile
 baud = 115200
 group = "lab"                       # optional picker/settings group label
+
+[profiles.raw]
+tcp = "localhost:6379"              # raw TCP endpoint (host:port, 3s connect timeout)
 
 [profiles.prod]
 ssh = "deploy@example.com:2222"     # [user@]host[:port] via system ssh

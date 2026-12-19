@@ -39,7 +39,8 @@ Automated robustness coverage includes:
 - unicode ZWJ/flag/combining edge cases, combining marks/variation selectors
   preserved through snapshots/exports/shaping/accessibility, smart double/triple
   click selection spans, output trigger ANSI stripping/captures/cooldown/form
-  validation, layout preset arrangements, startup command form/config + broadcast routing helpers, mode 2027 grapheme clusters (emoji/ZWJ/flags/VS16/split UTF-8),
+  validation, raw TCP connect/reader/form tests, layout preset arrangements,
+  startup command form/config + broadcast routing helpers, mode 2027 grapheme clusters (emoji/ZWJ/flags/VS16/split UTF-8),
   OSC 66 metadata/cursor/block tests, OSC 1337 user
   vars/badge/attention, shell integration
   idempotence/zsh real-ZDOTDIR
