@@ -4256,6 +4256,21 @@ impl Tab {
     }
 }
 
+/// Scroll a specific pane (the one under the pointer) by `lines`; returns true
+/// when the pane actually scrolled. Mouse-reporting panes receive wheel events
+/// instead and are handled by the caller.
+fn scroll_pane_by(tab: &mut Tab, id: usize, lines: i32, palette: &Palette) -> bool {
+    let Some(pane) = tab.panes.get_mut(&id) else {
+        return false;
+    };
+    if lines == 0 || pane.term.mouse_reporting() != MouseReporting::Off {
+        return false;
+    }
+    pane.term.scroll(lines);
+    pane.refresh(palette);
+    true
+}
+
 // ---------------------------------------------------------------------------
 // TerminalApp — the window, the tabs, the chrome
 // ---------------------------------------------------------------------------
@@ -5715,11 +5730,17 @@ impl TerminalApp {
                         }
                     };
                     let palette = this.palette;
-                    let tab = this.active_mut();
-                    if tab.term.mouse_reporting() != MouseReporting::Off {
+                    let tab = this.active_tab_mut();
+                    let mouse_claimed = tab
+                        .panes
+                        .get(&id)
+                        .is_some_and(|pane| pane.term.mouse_reporting() != MouseReporting::Off);
+                    if mouse_claimed {
                         let button = if lines > 0 { 64 } else { 65 };
-                        if let Some((row, col)) = tab.cell_at(event.position) {
-                            tab.report_mouse(
+                        if let Some(pane) = tab.panes.get_mut(&id)
+                            && let Some((row, col)) = pane.cell_at(event.position)
+                        {
+                            pane.report_mouse(
                                 row,
                                 col,
                                 button,
@@ -5729,9 +5750,7 @@ impl TerminalApp {
                         }
                         return;
                     }
-                    if lines != 0 {
-                        tab.term.scroll(lines);
-                        tab.refresh(&palette);
+                    if scroll_pane_by(tab, id, lines, &palette) {
                         cx.notify();
                     }
                 }),
@@ -15026,5 +15045,51 @@ mod shell_env_tests {
         }
         assert!(fish.contains("ASPI_K_HISTORY_SESSION"));
         assert!(fish.contains("fish_history"));
+    }
+}
+
+#[cfg(test)]
+mod pane_scroll_tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_hovered_pane_does_not_scroll_focused_pane() {
+        let palette = Palette::one_dark();
+        let mut config = Config::default();
+        config.profiles.insert(
+            "work".to_string(),
+            aspi_k_config::Profile {
+                shell: Some("/bin/sh".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut tab = Tab::new_with_profile(&palette, &config, Some("work"));
+        let second = tab
+            .split(&palette, &config, split::Direction::Horizontal)
+            .expect("split");
+        assert_eq!(tab.focused, second, "new split takes focus");
+        for pane in tab.panes.values_mut() {
+            for i in 0..60 {
+                pane.term.feed(format!("line{i}\r\n").as_bytes());
+            }
+            let _ = pane.term.take_damage();
+        }
+        assert!(tab.pane(0).term.history_size() > 0);
+        assert!(tab.pane(second).term.history_size() > 0);
+
+        // Wheel/touchpad input over pane 0 must scroll pane 0, even though
+        // pane `second` is focused.
+        assert!(scroll_pane_by(&mut tab, 0, 3, &palette));
+        assert!(tab.pane(0).term.display_offset() > 0);
+        assert_eq!(
+            tab.pane(second).term.display_offset(),
+            0,
+            "focused pane must not scroll"
+        );
+        for pane in tab.panes.values_mut() {
+            if let Some(pty) = pane.pty.as_mut() {
+                let _ = pty.kill();
+            }
+        }
     }
 }
