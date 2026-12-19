@@ -26,6 +26,12 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Phase 1 validation**: executed and recorded the local validation matrix
+  (277 tests, packaging/desktop/.deb smoke, live update check, Wayland + X11 GUI
+  IPC/session smoke, transparency/blur startup, htop/less/vi/nano PTY
+  conformance, startup/TCP runtime smoke, idle CPU/RSS and headless benchmark
+  measurements); added `vi`/`nano` to `smoke-apps.sh` and documented
+  environment-skipped checks in `docs/QUALITY.md`.
 - **Raw TCP profiles**: added `Profile.tcp = "host:port"` (trimmed/normalized,
   `is_tcp()`), direct `TcpStream` pane with 3 s connect timeout/reader wakeups,
   TCP write/drain handling, Profile form TCP target field (+ exclusivity/format

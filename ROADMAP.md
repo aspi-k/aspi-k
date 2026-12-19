@@ -63,6 +63,7 @@ sequence, not schedule.
 | **AX. P2 startup commands + broadcast** | Top-level/profile `startup_commands` (OSC 133 prompt/800 ms fallback), Profile form `\n` editing, broadcast input routing (keys/paste/IME/IPC), palette/key/indicator toggle, tests |
 | **AY. P2 tiling layout presets** | Columns, Rows, 2-column grid, Main + stack arrangements preserving pane ids/order; palette commands; Main+stack spawns missing pane; split-tree tests |
 | **AZ. P2 raw TCP profiles** | `Profile.tcp` host:port, direct TCP pane/connect timeout/reader/write/drain, Profile form + validation/preview/save, tests |
+| **BA. Phase 1 validation record** | Local validation matrix executed/recorded in `docs/QUALITY.md`: tests, packaging/.deb/desktop/update smoke, Wayland+X11 GUI smoke, app PTY conformance, startup/TCP smoke, bench/idle measurements; skipped environment items documented; `smoke-apps.sh` adds vi/nano |
 
 ## Final plan — scope locked after rows O–AZ
 

@@ -25,8 +25,10 @@ run_app() {
 
 run_app htop $'q'
 run_app less $'q'
+run_app vi $':q!\r'
 run_app vim $':q!\r'
 run_app nvim $':q!\r'
+run_app nano $'\x18\r'
 # tmux without a server command starts a session; timeout kill is expected.
 run_app tmux $'exit\r'
 run_app fzf $'\x1b'
