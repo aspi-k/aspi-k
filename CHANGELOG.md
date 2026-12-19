@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Packaging checksums**: release packaging workflow now uploads per-asset
+  `.sha256` sidecars for `.deb`, `.AppImage` and `.dmg` assets (in addition to
+  existing tarball checksums).
+
 ## [0.2.0] - 2026-12-19
 
 - **Quality baseline (P0)**: expanded `aspi-k-vt` benchmark (scrollback search,
