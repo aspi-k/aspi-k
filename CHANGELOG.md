@@ -26,6 +26,13 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Wayland global hotkey portal**: on Wayland, the configured toggle hotkey is
+  registered through `org.freedesktop.portal.GlobalShortcuts` (`ashpd`, same
+  D-Bus connection as host-app registration `com.aspik.terminal`), with chord →
+  XDG trigger translation, background portal session/event listener and
+  compositor-shortcut fallback guidance; X11/macOS keep `global-hotkey`.
+  Added `docs/PLATFORM.md` documenting Wayland portal behavior and macOS
+  Secure Keyboard Entry/native menu/tray/dock evaluation outcomes.
 - **VT conformance**: implemented DECSTR soft reset (replayed as standard reset
   sequences because vte does not dispatch it) and DECRQCRA rectangle checksum
   replies; expanded gated `esctest2` CI subset to 124 passing tests and made CI

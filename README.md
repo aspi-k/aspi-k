@@ -386,7 +386,8 @@ Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`
 (visible font families), `ASPI_DUMP=1` (grid geometry), `ASPI_RESIZE_TEST=1`,
 tray/hotkey registration errors only printed with `ASPI_STATS=1`. Performance
 methodology and the quality/install smoke checklist live in
-[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) and [`docs/QUALITY.md`](docs/QUALITY.md);
+[`docs/PERFORMANCE.md`](docs/PERFORMANCE.md), [`docs/QUALITY.md`](docs/QUALITY.md)
+and [`docs/PLATFORM.md`](docs/PLATFORM.md);
 run `packaging/smoke.sh target/release/aspi-k` to smoke-test CLI/desktop/.deb;
 `packaging/smoke-gui.sh` (display required) exercises IPC and session restore,
 and `packaging/smoke-apps.sh` runs installed real apps through the headless PTY
@@ -496,14 +497,17 @@ cargo build --release -p aspi-k
 - **Linux (Wayland/X11)** — GPU paint via Vulkan/EGL and the compositor's
   Wayland/X11 backend. Tray uses StatusNotifierItem (needs a watcher such as
   KDE's tray, GNOME's AppIndicator extension, etc.); the global hotkey uses the
-  X11-only `global-hotkey` backend, so on Wayland bind a compositor shortcut to
-  `aspi-k --toggle` instead. Taskbar progress uses Unity `LauncherEntry` D-Bus
-  signals where supported. `.deb`/`.AppImage` install desktop entries/icons;
-  shell-installer users can run `aspi-k --install-desktop`.
+  XDG GlobalShortcuts portal on Wayland (with a desktop permission dialog and a
+  compositor-shortcut fallback) and `global-hotkey` on X11. Taskbar progress
+  uses Unity `LauncherEntry` D-Bus signals where supported. `.deb`/`.AppImage`
+  install desktop entries/icons; shell-installer users can run
+  `aspi-k --install-desktop`.
 - **macOS** — DMG ships a signed-ready `aspi-k.app` bundle with `.icns`
   (signing/notarisation hooks are wired but require Apple credentials/secrets).
-  Global hotkey works; tray/dock-progress and Secure Keyboard Entry are not
-  implemented yet. Auto-update targets macOS x86_64/arm64 releases.
+  Global hotkey works; Secure Keyboard Entry, native menu/tray and
+  dock-progress are evaluated but deferred (GPUI API gaps); see
+  [`docs/PLATFORM.md`](docs/PLATFORM.md). Auto-update targets macOS
+  x86_64/arm64 releases.
 - **Windows** — untested and not a release target; use WSL or another terminal.
 - **Update validation** — `aspi-k --check-updates` checks GitHub Releases for
   the platform asset and prints up-to-date or update-available; GUI palette

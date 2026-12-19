@@ -63,6 +63,11 @@ app on a real display and verify interactively in each program:
 - window resize edge/corner drag, maximize, fullscreen, minimize/restore
 - transparency/blur enabled and disabled
 - global hotkey/tray behavior on the target desktop environment
+  - Wayland: first bind should show the GlobalShortcuts portal dialog; denying
+    it should log a clear fallback message; `aspi-k --toggle` works via
+    compositor shortcut; test both X11 and native Wayland sessions
+  - macOS: global hotkey works; Secure Keyboard Entry/native menu/tray remain
+    evaluated/deferred per `docs/PLATFORM.md`
 
 ## Install/update smoke
 
