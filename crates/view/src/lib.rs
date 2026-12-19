@@ -151,8 +151,8 @@ pub fn row_runs(snapshot: &Snapshot, row: usize) -> Vec<RowRun> {
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct RowKey {
     text: String,
-    /// `(byte length, fg, bold, italic, underline, strike)` per run.
-    runs: Vec<(usize, u32, bool, bool, bool, bool)>,
+    /// `(byte length, fg, bold, italic, underline, strike, family)` per run.
+    runs: Vec<(usize, u32, bool, bool, bool, bool, String)>,
     font_size_bits: u32,
     ligatures: bool,
     features: Vec<(String, u32)>,
@@ -178,6 +178,7 @@ impl RowKey {
                         r.font.style == FontStyle::Italic,
                         r.underline.is_some(),
                         r.strikethrough.is_some(),
+                        r.font.family.to_string(),
                     )
                 })
                 .collect(),
@@ -506,6 +507,10 @@ pub struct TerminalView {
     element_id: Option<ElementId>,
     palette: Palette,
     font: Font,
+    /// Per-style family overrides (bold, italic, bold+italic).
+    bold_family: Option<gpui::SharedString>,
+    italic_family: Option<gpui::SharedString>,
+    bold_italic_family: Option<gpui::SharedString>,
     font_size: Pixels,
     ligatures: bool,
     transparent_background: bool,
@@ -542,6 +547,9 @@ impl TerminalView {
                 family: "DejaVu Sans Mono".into(),
                 ..Font::default()
             },
+            bold_family: None,
+            italic_family: None,
+            bold_italic_family: None,
             font_size: px(DEFAULT_FONT_SIZE),
             ligatures: true,
             transparent_background: false,
@@ -580,6 +588,26 @@ impl TerminalView {
     #[must_use]
     pub fn font_family(mut self, family: impl Into<gpui::SharedString>) -> Self {
         self.font.family = family.into();
+        self
+    }
+
+    /// Optional per-style family overrides: bold, italic, bold+italic. `None`
+    /// or empty falls back to the primary family (bold-italic falls back to the
+    /// corresponding bold/italic family first).
+    #[must_use]
+    pub fn font_style_families(
+        mut self,
+        bold: Option<String>,
+        italic: Option<String>,
+        bold_italic: Option<String>,
+    ) -> Self {
+        let convert = |name: Option<String>| {
+            name.filter(|value| !value.trim().is_empty())
+                .map(gpui::SharedString::from)
+        };
+        self.bold_family = convert(bold);
+        self.italic_family = convert(italic);
+        self.bold_italic_family = convert(bold_italic);
         self
     }
 
@@ -803,9 +831,21 @@ impl TerminalView {
         (cols, rows, (cell_w, line_h))
     }
 
-    /// The font for one run, with bold/italic applied.
+    /// The font for one run, with bold/italic and per-style family applied.
     fn run_font(&self, style: &CellStyle) -> Font {
+        let family = match (style.bold, style.italic) {
+            (true, true) => self
+                .bold_italic_family
+                .as_ref()
+                .or(self.bold_family.as_ref())
+                .or(self.italic_family.as_ref()),
+            (true, false) => self.bold_family.as_ref(),
+            (false, true) => self.italic_family.as_ref(),
+            (false, false) => None,
+        }
+        .unwrap_or(&self.font.family);
         Font {
+            family: family.clone(),
             weight: if style.bold {
                 FontWeight::BOLD
             } else {
@@ -904,12 +944,15 @@ impl Element for TerminalView {
         let cols = self.snapshot.cols;
         let rows = self.snapshot.rows;
         let config_key = format!(
-            "{}|{:?}|{}|{}|{:?}",
+            "{}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}",
             self.font.family,
             self.font.fallbacks,
             f32::from(self.font_size).to_bits(),
             self.ligatures,
-            self.font.features.tag_value_list()
+            self.font.features.tag_value_list(),
+            self.bold_family,
+            self.italic_family,
+            self.bold_italic_family,
         );
         self.row_cache.ensure(&config_key, cols, rows);
         let mut rows_built: u64 = 0;
@@ -1202,6 +1245,44 @@ mod tests {
         let mut term = Terminal::new(20, 4, 100);
         term.feed(bytes);
         term.snapshot(&Palette::one_dark())
+    }
+
+    #[test]
+    fn per_style_font_families_select_expected_fonts() {
+        let snap =
+            snapshot_with(b"plain \x1b[1mbold\x1b[0m \x1b[3mitalic\x1b[0m \x1b[1;3mboth\x1b[0m");
+        let view = TerminalView::new(Arc::new(snap), Palette::one_dark())
+            .font_family("Mono")
+            .font_style_families(
+                Some("Mono Bold".to_string()),
+                Some("Mono Italic".to_string()),
+                Some("Mono BI".to_string()),
+            );
+        let style = |bold, italic| CellStyle {
+            bold,
+            italic,
+            ..CellStyle::plain(&Palette::one_dark())
+        };
+        assert_eq!(view.run_font(&style(false, false)).family.as_ref(), "Mono");
+        assert_eq!(
+            view.run_font(&style(true, false)).family.as_ref(),
+            "Mono Bold"
+        );
+        assert_eq!(
+            view.run_font(&style(false, true)).family.as_ref(),
+            "Mono Italic"
+        );
+        assert_eq!(view.run_font(&style(true, true)).family.as_ref(), "Mono BI");
+        assert_eq!(view.run_font(&style(true, false)).weight, FontWeight::BOLD);
+        assert_eq!(view.run_font(&style(false, true)).style, FontStyle::Italic);
+
+        let fallback = TerminalView::new(Arc::new(snapshot_with(b"x")), Palette::one_dark())
+            .font_family("Mono")
+            .font_style_families(Some("Mono Bold".to_string()), None, None);
+        assert_eq!(
+            fallback.run_font(&style(true, true)).family.as_ref(),
+            "Mono Bold"
+        );
     }
 
     #[test]

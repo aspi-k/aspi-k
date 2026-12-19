@@ -108,6 +108,15 @@ impl Config {
             .filter(|feature| parse_font_feature(feature).is_some())
             .map(str::to_string)
             .collect();
+        let normalize_font_family = |value: Option<String>| {
+            value.and_then(|name| {
+                let name = name.trim();
+                (!name.is_empty()).then(|| name.to_string())
+            })
+        };
+        self.font.bold_family = normalize_font_family(self.font.bold_family.take());
+        self.font.italic_family = normalize_font_family(self.font.italic_family.take());
+        self.font.bold_italic_family = normalize_font_family(self.font.bold_italic_family.take());
         let name = self.theme.name.trim();
         self.theme.name = if name.is_empty() {
             "one-dark".to_string()
@@ -392,6 +401,13 @@ pub struct Font {
     pub fallbacks: Vec<String>,
     /// Extra OpenType feature overrides, e.g. `["+ss01", "-calt", "smpl=2"]`.
     pub features: Vec<String>,
+    /// Optional font family used for bold cells (falls back to `family`).
+    pub bold_family: Option<String>,
+    /// Optional font family used for italic cells (falls back to `family`).
+    pub italic_family: Option<String>,
+    /// Optional font family used for bold+italic cells (falls back to
+    /// `bold_family`/`italic_family`/`family`).
+    pub bold_italic_family: Option<String>,
 }
 
 impl Default for Font {
@@ -406,6 +422,9 @@ impl Default for Font {
                 "DejaVu Sans".to_string(),
             ],
             features: Vec::new(),
+            bold_family: None,
+            italic_family: None,
+            bold_italic_family: None,
         }
     }
 }
@@ -1011,6 +1030,24 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn per_style_font_families_parse_and_normalize() {
+        let mut cfg = parse(
+            "[font]\nfamily = \"Mono\"\nbold_family = \" Mono Bold \"\nitalic_family = \"\"\nbold_italic_family = \" Mono BI \"\n",
+        )
+        .unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.font.bold_family.as_deref(), Some("Mono Bold"));
+        assert_eq!(cfg.font.bold_italic_family.as_deref(), Some("Mono BI"));
+        assert_eq!(cfg.font.italic_family, None);
+        cfg.font.bold_family = Some("   ".into());
+        cfg.font.bold_italic_family = Some("\t".into());
+        cfg.normalize();
+        assert_eq!(cfg.font.bold_family, None);
+        assert_eq!(cfg.font.bold_italic_family, None);
+        assert_eq!(cfg.font.italic_family, None);
     }
 
     #[test]

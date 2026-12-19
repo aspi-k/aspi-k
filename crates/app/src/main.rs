@@ -4603,6 +4603,11 @@ impl TerminalApp {
                     .show_cursor(cursor_on)
                     .font_family(self.config.font.family.clone())
                     .font_fallbacks(self.config.font.fallbacks.clone())
+                    .font_style_families(
+                        self.config.font.bold_family.clone(),
+                        self.config.font.italic_family.clone(),
+                        self.config.font.bold_italic_family.clone(),
+                    )
                     .font_size(px(self.config.font.size * self.zoom))
                     .ligatures(self.config.font.ligatures)
                     .font_feature_list(
@@ -6991,6 +6996,23 @@ impl TerminalApp {
                         label: "Features",
                         value: self.config.font.features.join(", "),
                     },
+                    FormField {
+                        label: "Bold family",
+                        value: self.config.font.bold_family.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Italic family",
+                        value: self.config.font.italic_family.clone().unwrap_or_default(),
+                    },
+                    FormField {
+                        label: "Bold italic family",
+                        value: self
+                            .config
+                            .font
+                            .bold_italic_family
+                            .clone()
+                            .unwrap_or_default(),
+                    },
                 ],
                 active: 0,
                 error: None,
@@ -7268,6 +7290,13 @@ impl TerminalApp {
                     self.config.font.family = family;
                     self.config.font.fallbacks = fallbacks;
                     self.config.font.features = features;
+                    let optional = |value: String| {
+                        let value = value.trim();
+                        (!value.is_empty()).then(|| value.to_string())
+                    };
+                    self.config.font.bold_family = optional(value(3));
+                    self.config.font.italic_family = optional(value(4));
+                    self.config.font.bold_italic_family = optional(value(5));
                     Ok(None)
                 }
             }
@@ -9061,7 +9090,7 @@ impl TerminalApp {
                 "Hex colors (#rrggbb), empty clears override · Enter saves · Esc cancels"
             }
             FormKind::Font => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2 · Optional bold/italic family overrides"
             }
         };
         let mut body = div()
