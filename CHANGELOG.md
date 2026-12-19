@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Tiling layout presets**: added palette commands to re-arrange all panes in
+  the active tab into equal Columns, Rows, a 2-column grid, or Main + stack
+  (spawns a second pane when applying Main + stack to a single pane), with
+  split-tree unit tests.
 - **Startup commands + broadcast input**: added top-level and per-profile
   `startup_commands` (sent on first OSC 133 prompt or 800 ms fallback; Profile
   form `\n`-separated editor/validation), and session-only broadcast input mode

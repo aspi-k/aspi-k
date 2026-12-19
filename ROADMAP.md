@@ -61,6 +61,7 @@ sequence, not schedule.
 | **AV. P2 OSC 66 text sizing** | Metadata parse/validation, anchored scaled blocks, base-cell hiding + grid reservation, cursor advance, view scaled/aligned overlay painting, reset/scrollback handling, tests |
 | **AW. P2 mode 2027 grapheme clustering** | DECSET 2027 state + streaming UTF-8/grapheme segmentation, cluster cell storage/wide promotion, split-chunk handling, tests (emoji/ZWJ/flags/VS16/combining) |
 | **AX. P2 startup commands + broadcast** | Top-level/profile `startup_commands` (OSC 133 prompt/800 ms fallback), Profile form `\n` editing, broadcast input routing (keys/paste/IME/IPC), palette/key/indicator toggle, tests |
+| **AY. P2 tiling layout presets** | Columns, Rows, 2-column grid, Main + stack arrangements preserving pane ids/order; palette commands; Main+stack spawns missing pane; split-tree tests |
 
 ## Now — reassessed plan after rows O–AT
 

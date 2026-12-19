@@ -20,6 +20,41 @@ pub enum Direction {
     Vertical,
 }
 
+/// Built-in tiling arrangements for the panes of a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPreset {
+    /// All panes side by side in equal columns.
+    Columns,
+    /// All panes stacked in equal rows.
+    Rows,
+    /// Grid with two columns (last row may hold one pane).
+    GridTwoColumns,
+    /// First pane takes 60% on the left; remaining panes stack on the right.
+    MainStack,
+}
+
+impl LayoutPreset {
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Columns => "Columns",
+            Self::Rows => "Rows",
+            Self::GridTwoColumns => "2-column grid",
+            Self::MainStack => "Main + stack",
+        }
+    }
+
+    #[must_use]
+    pub fn all() -> [Self; 4] {
+        [
+            Self::Columns,
+            Self::Rows,
+            Self::GridTwoColumns,
+            Self::MainStack,
+        ]
+    }
+}
+
 /// A node in the pane tree.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
@@ -178,6 +213,18 @@ impl SplitTree {
     #[must_use]
     pub fn len(&self) -> usize {
         self.leaves().len()
+    }
+
+    /// Re-arrange all existing panes according to a built-in preset, keeping
+    /// their ids/content and visual order. Returns false when there are no
+    /// panes (or `MainStack` with a single pane, which needs two).
+    pub fn arrange(&mut self, preset: LayoutPreset) -> bool {
+        let leaves = self.leaves();
+        if leaves.is_empty() || (preset == LayoutPreset::MainStack && leaves.len() < 2) {
+            return false;
+        }
+        self.root = build_preset(preset, &leaves);
+        true
     }
 
     /// Whether `id` is in the tree.
@@ -388,6 +435,81 @@ fn remove_in(node: &mut Node, target: usize) -> bool {
                 return true;
             }
             remove_in(first, target) || remove_in(second, target)
+        }
+    }
+}
+
+fn equal_split_node(leaves: &[usize], direction: Direction) -> Node {
+    if leaves.len() == 1 {
+        return Node::Leaf(leaves[0]);
+    }
+    let mid = leaves.len() / 2;
+    let left = &leaves[..mid];
+    let right = &leaves[mid..];
+    Node::Split {
+        direction,
+        ratio: left.len() as f32 / leaves.len() as f32,
+        first: Box::new(equal_split_node(left, direction)),
+        second: Box::new(equal_split_node(right, direction)),
+    }
+}
+
+fn grid_rows(leaves: &[usize]) -> Vec<Node> {
+    leaves
+        .chunks(2)
+        .map(|chunk| {
+            if chunk.len() == 1 {
+                Node::Leaf(chunk[0])
+            } else {
+                Node::Split {
+                    direction: Direction::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(Node::Leaf(chunk[0])),
+                    second: Box::new(Node::Leaf(chunk[1])),
+                }
+            }
+        })
+        .collect()
+}
+
+fn stack_rows(rows: &[Node]) -> Node {
+    if rows.len() == 1 {
+        return rows[0].clone();
+    }
+    let mid = rows.len() / 2;
+    Node::Split {
+        direction: Direction::Vertical,
+        ratio: mid as f32 / rows.len() as f32,
+        first: Box::new(stack_rows(&rows[..mid])),
+        second: Box::new(stack_rows(&rows[mid..])),
+    }
+}
+
+fn build_preset(preset: LayoutPreset, leaves: &[usize]) -> Node {
+    match preset {
+        LayoutPreset::Columns => equal_split_node(leaves, Direction::Horizontal),
+        LayoutPreset::Rows => equal_split_node(leaves, Direction::Vertical),
+        LayoutPreset::GridTwoColumns => {
+            let rows = grid_rows(leaves);
+            stack_rows(&rows)
+        }
+        LayoutPreset::MainStack => {
+            let (main, rest) = leaves.split_first().expect("non-empty leaves");
+            if rest.len() == 1 {
+                Node::Split {
+                    direction: Direction::Horizontal,
+                    ratio: 0.6,
+                    first: Box::new(Node::Leaf(*main)),
+                    second: Box::new(Node::Leaf(rest[0])),
+                }
+            } else {
+                Node::Split {
+                    direction: Direction::Horizontal,
+                    ratio: 0.6,
+                    first: Box::new(Node::Leaf(*main)),
+                    second: Box::new(equal_split_node(rest, Direction::Vertical)),
+                }
+            }
         }
     }
 }
@@ -687,5 +809,109 @@ mod layout_action_tests {
             panic!("expected split")
         };
         assert!((ratio - 0.92).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod layout_preset_tests {
+    use super::*;
+
+    fn shares(node: &Node, size: f32, out: &mut Vec<(usize, f32)>) {
+        match node {
+            Node::Leaf(id) => out.push((*id, size)),
+            Node::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                let horizontal = *direction == Direction::Horizontal;
+                let _ = horizontal;
+                shares(first, size * ratio, out);
+                shares(second, size * (1.0 - ratio), out);
+            }
+        }
+    }
+
+    fn tree_with(n: usize) -> SplitTree {
+        let leaves: Vec<usize> = (0..n).collect();
+        let root = equal_split_node(&leaves, Direction::Horizontal);
+        SplitTree::from_root(root)
+    }
+
+    #[test]
+    fn columns_and_rows_arrange_equal_panes() {
+        let mut tree = tree_with(3);
+        assert!(tree.arrange(LayoutPreset::Columns));
+        assert_eq!(tree.leaves(), vec![0, 1, 2]);
+        let mut out = Vec::new();
+        shares(tree.root(), 1.0, &mut out);
+        assert_eq!(out.len(), 3);
+        for (_, share) in out {
+            assert!((share - 1.0 / 3.0).abs() < 0.01);
+        }
+        assert!(tree.arrange(LayoutPreset::Rows));
+        match tree.root() {
+            Node::Split { direction, .. } => assert_eq!(*direction, Direction::Vertical),
+            _ => panic!("rows should be a vertical split"),
+        }
+    }
+
+    #[test]
+    fn grid_two_columns_and_main_stack_keep_order() {
+        let mut tree = tree_with(5);
+        assert!(tree.arrange(LayoutPreset::GridTwoColumns));
+        assert_eq!(tree.leaves(), vec![0, 1, 2, 3, 4]);
+        let mut widths = Vec::new();
+        fn collect_widths(node: &Node, width: f32, out: &mut Vec<(usize, f32)>) {
+            match node {
+                Node::Leaf(id) => out.push((*id, width)),
+                Node::Split {
+                    direction: Direction::Horizontal,
+                    ratio,
+                    first,
+                    second,
+                } => {
+                    collect_widths(first, width * ratio, out);
+                    collect_widths(second, width * (1.0 - ratio), out);
+                }
+                Node::Split {
+                    direction: Direction::Vertical,
+                    first,
+                    second,
+                    ..
+                } => {
+                    collect_widths(first, width, out);
+                    collect_widths(second, width, out);
+                }
+            }
+        }
+        collect_widths(tree.root(), 1.0, &mut widths);
+        // Full rows have two half-width panes; a single-pane last row spans full width.
+        for (id, width) in &widths {
+            let expected = if *id == 4 { 1.0 } else { 0.5 };
+            assert!((width - expected).abs() < 0.01, "id {id} width {width}");
+        }
+
+        let mut stack = tree_with(3);
+        assert!(stack.arrange(LayoutPreset::MainStack));
+        let mut plain = Vec::new();
+        shares(stack.root(), 1.0, &mut plain);
+        // Leaf widths: main 0.6, two stack panes 0.2 each (total share includes
+        // vertical shares, so only check returned count/order here).
+        assert_eq!(stack.leaves(), vec![0, 1, 2]);
+        assert_eq!(plain.len(), 3);
+        assert!(matches!(
+            stack.root(),
+            Node::Split {
+                direction: Direction::Horizontal,
+                ratio,
+                ..
+            } if (ratio - 0.6).abs() < 0.001
+        ));
+
+        let mut single = tree_with(1);
+        assert!(!single.arrange(LayoutPreset::MainStack));
+        assert_eq!(LayoutPreset::all().len(), 4);
     }
 }

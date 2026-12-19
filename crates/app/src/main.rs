@@ -3508,6 +3508,7 @@ enum Command {
     EditTabColors,
     EditTriggers,
     ToggleBroadcast,
+    ApplyLayoutPreset(split::LayoutPreset),
     ToggleLogging,
     ExportScrollback,
     WindowMinimize,
@@ -4272,6 +4273,40 @@ impl TerminalApp {
         });
         if stats_enabled() {
             eprintln!("aspi-k broadcast: {}", self.broadcast);
+        }
+        cx.notify();
+    }
+
+    fn apply_layout_preset(&mut self, preset: split::LayoutPreset, cx: &mut Context<Self>) {
+        let palette = self.palette;
+        let config = self.config.clone();
+        let applied = {
+            let tab = self.active_tab_mut();
+            if preset == split::LayoutPreset::MainStack && tab.tree.len() == 1 {
+                let original = tab.focused;
+                let profile = tab.pane(original).profile.clone();
+                if let Some(new_id) = tab.tree.split(original, split::Direction::Horizontal) {
+                    tab.panes
+                        .insert(new_id, Pane::spawn(&palette, &config, profile.as_deref()));
+                    tab.focused = original;
+                }
+            }
+            let applied = tab.tree.arrange(preset);
+            if applied {
+                tab.maximized = None;
+            }
+            applied
+        };
+        if applied {
+            if stats_enabled() {
+                eprintln!("aspi-k layout preset: {}", preset.label());
+            }
+            self.notice = Some(format!("Applied layout: {}", preset.label()));
+        } else {
+            self.notice = Some(format!(
+                "Layout {} needs at least two panes",
+                preset.label()
+            ));
         }
         cx.notify();
     }
@@ -5486,6 +5521,12 @@ impl TerminalApp {
             ),
             Command::ToggleBroadcast,
         ));
+        for preset in split::LayoutPreset::all() {
+            items.push((
+                format!("Tiling layout: {}", preset.label()),
+                Command::ApplyLayoutPreset(preset),
+            ));
+        }
         if let Some(update) = &self.pending_update {
             items.push((
                 format!("Install update: {}", update.tag),
@@ -5720,6 +5761,7 @@ impl TerminalApp {
             Command::EditTabColors => self.open_tab_colors_form(cx),
             Command::EditTriggers => self.open_triggers_form(cx),
             Command::ToggleBroadcast => self.toggle_broadcast(cx),
+            Command::ApplyLayoutPreset(preset) => self.apply_layout_preset(preset, cx),
             Command::ToggleLogging => self.toggle_logging(cx),
             Command::ExportScrollback => {
                 self.open_config_io_prompt(ConfigIoKind::ScrollbackExport, cx);
