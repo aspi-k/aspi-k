@@ -10,6 +10,14 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Scrollback persistence**: terminal scrollback is saved per pane on graceful
+  exit (owner-only files under `<config>/scrollback/`, 2 MiB cap) and restored
+  above a clean visible screen on session restore. Controlled by
+  `persist_scrollback` (default true) with a Settings toggle; `clear_scrollback`
+  also clears the persisted file.
+- **Shell history on close**: local shells are now shut down gracefully (`exit`
+  at the prompt instead of dropping the PTY), and the bash integration flushes
+  history via `history -a` on every prompt so up-arrow history survives.
 - **Development state isolation**: added `scripts/dev.sh` (and documented
   `ASPI_CONFIG`) so `cargo run -p aspi-k` uses `~/.config/aspi-k-dev/` and no
   longer shares config, session, layouts or IPC socket with the installed app.

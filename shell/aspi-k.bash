@@ -13,6 +13,10 @@ __ASPI_K_BASH_INTEGRATED=1
 
 __aspi_k_precmd() {
     local ret=$?
+    # Flush new commands immediately so history survives an unclean exit.
+    if [[ -n "${HISTFILE:-}" ]]; then
+        history -a
+    fi
     printf '\033]133;D;%s\007' "$ret"
     printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$PWD"
 }

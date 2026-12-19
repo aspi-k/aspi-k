@@ -2684,6 +2684,10 @@ struct Pane {
     /// Commands queued until the shell prompt is ready (or fallback timer).
     pending_startup: Vec<String>,
     startup_at: Instant,
+    /// Stable pane id linking persisted scrollback and shell state.
+    session_id: String,
+    /// True for a local interactive shell where sending `exit` flushes history.
+    graceful_shell: bool,
 }
 
 fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
@@ -2776,7 +2780,18 @@ impl Pane {
         profile_name: Option<&str>,
         cwd: Option<&std::path::Path>,
     ) -> Self {
-        Self::spawn_at_command(palette, config, profile_name, cwd, None)
+        Self::spawn_at_command(palette, config, profile_name, cwd, None, None)
+    }
+
+    /// Restore a pane from a saved session leaf, reusing its persisted pane id.
+    fn spawn_restored(
+        palette: &Palette,
+        config: &Config,
+        profile_name: Option<&str>,
+        cwd: Option<&std::path::Path>,
+        pane_id: Option<&str>,
+    ) -> Self {
+        Self::spawn_at_command(palette, config, profile_name, cwd, None, pane_id)
     }
 
     fn spawn_launch(palette: &Palette, config: &Config, launch: &LaunchOptions) -> Self {
@@ -2786,6 +2801,7 @@ impl Pane {
             launch.profile.as_deref(),
             launch.cwd.as_deref(),
             launch.command.as_deref(),
+            None,
         )
     }
 
@@ -2795,8 +2811,18 @@ impl Pane {
         profile_name: Option<&str>,
         cwd: Option<&std::path::Path>,
         command: Option<&[String]>,
+        pane_id: Option<&str>,
     ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
+        let restored_id = pane_id
+            .filter(|id| session::valid_pane_id(id))
+            .map(str::to_string);
+        let session_id = restored_id.clone().unwrap_or_else(session::new_pane_id);
+        let persisted_scrollback = if config.persist_scrollback && restored_id.is_some() {
+            session::load_scrollback_in(&session::scrollback_dir(), &session_id)
+        } else {
+            None
+        };
         if command.is_none()
             && let Some(device) = profile
                 .serial
@@ -2824,6 +2850,9 @@ impl Pane {
             let mut term = Terminal::new(COLS, ROWS, config.scrollback);
             term.set_palette(*palette);
             term.set_min_contrast(config.font.minimum_contrast);
+            if let Some(text) = persisted_scrollback.as_deref() {
+                term.restore_scrollback(text, config.scrollback.max(1));
+            }
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&device);
             let base_title = display_title.clone();
@@ -2856,6 +2885,8 @@ impl Pane {
                 trigger_stream: TriggerStream::default(),
                 pending_startup,
                 startup_at: Instant::now(),
+                session_id: session_id.clone(),
+                graceful_shell: false,
             };
         }
         if command.is_none()
@@ -2884,6 +2915,9 @@ impl Pane {
             let mut term = Terminal::new(COLS, ROWS, config.scrollback);
             term.set_palette(*palette);
             term.set_min_contrast(config.font.minimum_contrast);
+            if let Some(text) = persisted_scrollback.as_deref() {
+                term.restore_scrollback(text, config.scrollback.max(1));
+            }
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&format!("tcp {target}"));
             let base_title = display_title.clone();
@@ -2916,6 +2950,8 @@ impl Pane {
                 trigger_stream: TriggerStream::default(),
                 pending_startup,
                 startup_at: Instant::now(),
+                session_id: session_id.clone(),
+                graceful_shell: false,
             };
         }
         let local_shell = profile
@@ -3052,10 +3088,14 @@ impl Pane {
         let mut term = Terminal::new(COLS, ROWS, config.scrollback);
         term.set_palette(*palette);
         term.set_min_contrast(config.font.minimum_contrast);
+        if let Some(text) = persisted_scrollback.as_deref() {
+            term.restore_scrollback(text, config.scrollback.max(1));
+        }
         let snapshot = Arc::new(term.snapshot(palette));
 
         let display_title = display_title(&initial_title);
         let base_title = display_title.clone();
+        let graceful_shell = command.is_none() && ssh_target.is_none();
 
         Self {
             pty,
@@ -3085,7 +3125,56 @@ impl Pane {
             trigger_stream: TriggerStream::default(),
             pending_startup,
             startup_at: Instant::now(),
+            session_id,
+            graceful_shell,
         }
+    }
+
+    /// Persist this pane's scrollback text next to the session.
+    fn save_scrollback(&self) {
+        if let Err(err) = session::save_scrollback_in(
+            &session::scrollback_dir(),
+            &self.session_id,
+            &self.term.scrollback_text(),
+        ) && stats_enabled()
+        {
+            eprintln!(
+                "aspi-k: could not save scrollback for {}: {err}",
+                self.session_id
+            );
+        }
+    }
+
+    /// Close the PTY cleanly: at a local shell prompt send `exit` so bash/zsh
+    /// flush history, wait briefly, then drop/kill whatever remains.
+    fn shutdown_gracefully(&mut self) {
+        if self.exit.is_none()
+            && self.graceful_shell
+            && self.pty.is_some()
+            && !self.has_running_job()
+        {
+            self.write(b"exit\r");
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < deadline {
+                let Some(pty) = self.pty.as_mut() else { break };
+                match pty.try_wait() {
+                    Ok(Some(exit)) => {
+                        self.exit = Some(exit);
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => break,
+                }
+            }
+        }
+        if let Some(mut pty) = self.pty.take() {
+            if self.exit.is_none() {
+                let _ = pty.kill();
+            }
+            drop(pty);
+        }
+        self.serial = None;
+        self.tcp = None;
     }
 
     /// Best-effort check for a running foreground/background job in this pane.
@@ -3864,14 +3953,20 @@ impl Tab {
             session::SessionNode::Titled { node, .. } => {
                 Self::build_session_node(node, palette, config, panes, next_id)
             }
-            session::SessionNode::Leaf { profile, cwd } => {
+            session::SessionNode::Leaf {
+                profile,
+                cwd,
+                pane_id,
+                shell_env: _,
+            } => {
                 let id = *next_id;
                 *next_id += 1;
-                let pane = Pane::spawn_at(
+                let pane = Pane::spawn_restored(
                     palette,
                     config,
                     profile.as_deref(),
                     cwd.as_deref().map(std::path::Path::new),
+                    pane_id.as_deref(),
                 );
                 panes.insert(id, pane);
                 split::Node::Leaf(id)
@@ -3920,6 +4015,8 @@ impl Tab {
                 session::SessionNode::Leaf {
                     profile: pane.profile.clone(),
                     cwd: pane.current_cwd(),
+                    pane_id: Some(pane.session_id.clone()),
+                    shell_env: None,
                 }
             }
             split::Node::Split {
@@ -4008,7 +4105,9 @@ impl Tab {
             self.maximized = None;
         }
         self.tree.remove(closing);
-        self.panes.remove(&closing);
+        if let Some(mut pane) = self.panes.remove(&closing) {
+            pane.shutdown_gracefully();
+        }
         self.focused = next;
         true
     }
@@ -4439,6 +4538,35 @@ impl TerminalApp {
         }
     }
 
+    /// Persist every pane's scrollback under the config directory.
+    fn save_scrollbacks(&self) {
+        if !self.config.persist_scrollback {
+            return;
+        }
+        for tab in &self.tabs {
+            for pane in tab.panes.values() {
+                pane.save_scrollback();
+            }
+        }
+    }
+
+    /// Panes currently owned by this window, for orphan scrollback cleanup.
+    fn pane_ids(&self) -> Vec<String> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.panes.values().map(|pane| pane.session_id.clone()))
+            .collect()
+    }
+
+    /// Close all PTYs cleanly; used on app quit and secondary-window close.
+    fn shutdown_all_panes(&mut self) {
+        for tab in &mut self.tabs {
+            for pane in tab.panes.values_mut() {
+                pane.shutdown_gracefully();
+            }
+        }
+    }
+
     fn active_tab(&self) -> &Tab {
         &self.tabs[self.active.min(self.tabs.len() - 1)]
     }
@@ -4610,6 +4738,7 @@ impl TerminalApp {
                                 if view.persist_session {
                                     cx.quit();
                                 } else {
+                                    view.shutdown_all_panes();
                                     let _ = std::fs::remove_file(&view.session_path);
                                     window.remove_window();
                                 }
@@ -6207,7 +6336,11 @@ impl TerminalApp {
     }
 
     fn save_layout_named(&mut self, name: &str, cx: &mut Context<Self>) {
-        let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
+        let mut nodes: Vec<session::SessionNode> =
+            self.tabs.iter().map(Tab::session_node).collect();
+        for node in &mut nodes {
+            node.strip_runtime_state();
+        }
         let path = session::layouts_path();
         let mut layouts = session::load_layouts(&path);
         if let Some(entry) = layouts.iter_mut().find(|(existing, _)| existing == name) {
@@ -6236,6 +6369,10 @@ impl TerminalApp {
         };
         if nodes.is_empty() {
             return;
+        }
+        let mut nodes = nodes;
+        for node in &mut nodes {
+            node.strip_runtime_state();
         }
         self.tabs = nodes
             .iter()
@@ -6616,6 +6753,12 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn toggle_persist_scrollback(&mut self, cx: &mut Context<Self>) {
+        self.config.persist_scrollback = !self.config.persist_scrollback;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn swap_focused_pane(&mut self, forward: bool, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         let focused = tab.focused;
@@ -6655,8 +6798,12 @@ impl TerminalApp {
 
     fn clear_scrollback(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette;
+        let persist = self.config.persist_scrollback;
         let tab = self.active_mut();
         tab.term.clear_scrollback();
+        if persist {
+            let _ = session::save_scrollback_in(&session::scrollback_dir(), &tab.session_id, "");
+        }
         tab.refresh(&palette);
         if stats_enabled() {
             eprintln!("aspi-k: cleared scrollback");
@@ -8519,6 +8666,46 @@ impl TerminalApp {
                                 this.toggle_audible_bell(cx);
                             }))
                             .child(if self.config.audible_bell {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Persist scrollback")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                "Restore terminal output history after reopening",
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("persist-scrollback-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Persist scrollback")
+                            .aria_toggled(Toggled::from(self.config.persist_scrollback))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_persist_scrollback(cx);
+                            }))
+                            .child(if self.config.persist_scrollback {
                                 "On"
                             } else {
                                 "Off"
@@ -10765,7 +10952,10 @@ impl TerminalApp {
         if self.closed_tabs.len() > 10 {
             self.closed_tabs.remove(0);
         }
-        self.tabs.remove(index);
+        let mut closed = self.tabs.remove(index);
+        for pane in closed.panes.values_mut() {
+            pane.shutdown_gracefully();
+        }
         if self.tabs.is_empty() {
             if self.persist_session {
                 // Last tab closed deliberately: start fresh next time.
@@ -12439,6 +12629,7 @@ impl Render for TerminalApp {
                                                 if this.persist_session {
                                                     cx.quit();
                                                 } else {
+                                                    this.shutdown_all_panes();
                                                     let _ =
                                                         std::fs::remove_file(&this.session_path);
                                                     window.remove_window();
@@ -13016,8 +13207,22 @@ fn main() {
                 .into_iter()
                 .filter_map(|handle| handle.downcast::<TerminalApp>())
                 .collect();
+            let mut keep = std::collections::BTreeSet::new();
+            let mut persist_scrollback = false;
             for handle in handles {
-                let _ = handle.update(cx, |view, _window, _cx| view.save_session());
+                let ids = handle
+                    .update(cx, |view, _window, _cx| {
+                        view.save_session();
+                        view.save_scrollbacks();
+                        persist_scrollback |= view.config.persist_scrollback;
+                        view.shutdown_all_panes();
+                        view.pane_ids()
+                    })
+                    .unwrap_or_default();
+                keep.extend(ids);
+            }
+            if persist_scrollback {
+                session::cleanup_scrollbacks_in(&session::scrollback_dir(), &keep);
             }
             async {}
         })
