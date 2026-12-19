@@ -11,6 +11,8 @@ via `git-cliff` and hand-curated before release.
 ## [Unreleased]
 
 - **aspi-k.com website**: added an Astro + Starlight static site under `website/`
+  with a `wrangler.jsonc` assets-only Worker config for Cloudflare Workers Builds
+  (as well as Pages instructions)
   with a landing page, synced feature/comparison/configuration/performance/
   quality/platform/architecture/roadmap/changelog docs, real v0.2.1 screenshot
   and OpenGraph card, favicon/logo assets, robots.txt/sitemap, security.txt,
