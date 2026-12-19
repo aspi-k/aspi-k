@@ -2690,6 +2690,92 @@ struct Pane {
     graceful_shell: bool,
 }
 
+/// Parsed active conda/venv state reported by shell integration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ShellEnvState {
+    conda: Option<String>,
+    venv: Option<String>,
+}
+
+fn valid_conda_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/'))
+}
+
+fn valid_venv_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 4096
+        && path
+            .chars()
+            .all(|ch| !ch.is_control() && !('\u{80}'..='\u{9f}').contains(&ch))
+}
+
+/// Parse `"conda=<name>;venv=<path>"` emitted by shell integration. Returns
+/// `Some(default)` for a valid empty state (environment deactivated).
+fn parse_shell_env_spec(spec: &str) -> Option<ShellEnvState> {
+    let (conda_part, venv_part) = spec.split_once(';')?;
+    let conda_raw = conda_part.strip_prefix("conda=")?;
+    let venv_raw = venv_part.strip_prefix("venv=")?;
+    if !conda_raw.is_empty() && !valid_conda_env_name(conda_raw) {
+        return None;
+    }
+    if !venv_raw.is_empty() && !valid_venv_path(venv_raw) {
+        return None;
+    }
+    Some(ShellEnvState {
+        conda: (!conda_raw.is_empty()).then(|| conda_raw.to_string()),
+        venv: (!venv_raw.is_empty()).then(|| venv_raw.to_string()),
+    })
+}
+
+/// Serialise validated shell env state for the session leaf.
+fn format_shell_env_spec(state: &ShellEnvState) -> Option<String> {
+    if state.conda.is_none() && state.venv.is_none() {
+        return None;
+    }
+    Some(format!(
+        "conda={};venv={}",
+        state.conda.as_deref().unwrap_or(""),
+        state.venv.as_deref().unwrap_or("")
+    ))
+}
+
+/// Build the startup command that re-activates the saved environment. Values
+/// are re-validated and shell-quoted because OSC 1337 can be emitted by any
+/// program running in the terminal, not just our shell integration.
+fn shell_env_activation_command(state: &ShellEnvState, shell_name: &str) -> Option<String> {
+    let fish = std::path::Path::new(shell_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "fish" || name == "fish.exe");
+    let quote = |value: &str| {
+        if fish {
+            fish_quote(value)
+        } else {
+            shell_quote(value)
+        }
+    };
+    if let Some(conda) = &state.conda {
+        if !valid_conda_env_name(conda) {
+            return None;
+        }
+        return Some(format!("conda activate {}", quote(conda)));
+    }
+    let venv = state.venv.as_ref()?;
+    if !valid_venv_path(venv) {
+        return None;
+    }
+    let script = if fish {
+        format!("{venv}/bin/activate.fish")
+    } else {
+        format!("{venv}/bin/activate")
+    };
+    Some(format!("source {}", quote(&script)))
+}
+
 fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -2780,18 +2866,20 @@ impl Pane {
         profile_name: Option<&str>,
         cwd: Option<&std::path::Path>,
     ) -> Self {
-        Self::spawn_at_command(palette, config, profile_name, cwd, None, None)
+        Self::spawn_at_command(palette, config, profile_name, cwd, None, None, None)
     }
 
-    /// Restore a pane from a saved session leaf, reusing its persisted pane id.
+    /// Restore a pane from a saved session leaf, reusing its persisted pane id
+    /// and optionally re-activating its conda/venv environment.
     fn spawn_restored(
         palette: &Palette,
         config: &Config,
         profile_name: Option<&str>,
         cwd: Option<&std::path::Path>,
         pane_id: Option<&str>,
+        shell_env: Option<&str>,
     ) -> Self {
-        Self::spawn_at_command(palette, config, profile_name, cwd, None, pane_id)
+        Self::spawn_at_command(palette, config, profile_name, cwd, None, pane_id, shell_env)
     }
 
     fn spawn_launch(palette: &Palette, config: &Config, launch: &LaunchOptions) -> Self {
@@ -2801,6 +2889,7 @@ impl Pane {
             launch.profile.as_deref(),
             launch.cwd.as_deref(),
             launch.command.as_deref(),
+            None,
             None,
         )
     }
@@ -2812,6 +2901,7 @@ impl Pane {
         cwd: Option<&std::path::Path>,
         command: Option<&[String]>,
         pane_id: Option<&str>,
+        shell_env: Option<&str>,
     ) -> Self {
         let profile = aspi_k_config::profile_named(config, profile_name);
         let restored_id = pane_id
@@ -2971,7 +3061,7 @@ impl Pane {
                 .map(str::to_string)
         };
 
-        let pending_startup = if command.is_some() {
+        let mut pending_startup = if command.is_some() {
             Vec::new()
         } else if !profile.startup_commands.is_empty() {
             profile.startup_commands.clone()
@@ -2980,6 +3070,14 @@ impl Pane {
         } else {
             Vec::new()
         };
+        if config.restore_shell_env
+            && command.is_none()
+            && ssh_target.is_none()
+            && let Some(state) = shell_env.and_then(parse_shell_env_spec)
+            && let Some(activation) = shell_env_activation_command(&state, &shell_name)
+        {
+            pending_startup.insert(0, activation);
+        }
         let (program, mut args, initial_title) =
             if let Some(command) = command.filter(|cmd| !cmd.is_empty()) {
                 let program = command[0].clone();
@@ -3128,6 +3226,12 @@ impl Pane {
             session_id,
             graceful_shell,
         }
+    }
+
+    /// Last observed conda/venv environment spec, validated for session storage.
+    fn shell_env_state(&self) -> Option<String> {
+        let raw = self.term.user_var("aspi_shell_env")?;
+        format_shell_env_spec(&parse_shell_env_spec(raw)?)
     }
 
     /// Persist this pane's scrollback text next to the session.
@@ -3957,7 +4061,7 @@ impl Tab {
                 profile,
                 cwd,
                 pane_id,
-                shell_env: _,
+                shell_env,
             } => {
                 let id = *next_id;
                 *next_id += 1;
@@ -3967,6 +4071,7 @@ impl Tab {
                     profile.as_deref(),
                     cwd.as_deref().map(std::path::Path::new),
                     pane_id.as_deref(),
+                    shell_env.as_deref(),
                 );
                 panes.insert(id, pane);
                 split::Node::Leaf(id)
@@ -4016,7 +4121,7 @@ impl Tab {
                     profile: pane.profile.clone(),
                     cwd: pane.current_cwd(),
                     pane_id: Some(pane.session_id.clone()),
-                    shell_env: None,
+                    shell_env: pane.shell_env_state(),
                 }
             }
             split::Node::Split {
@@ -6759,6 +6864,12 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn toggle_restore_shell_env(&mut self, cx: &mut Context<Self>) {
+        self.config.restore_shell_env = !self.config.restore_shell_env;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn swap_focused_pane(&mut self, forward: bool, cx: &mut Context<Self>) {
         let tab = self.active_tab_mut();
         let focused = tab.focused;
@@ -8706,6 +8817,46 @@ impl TerminalApp {
                                 this.toggle_persist_scrollback(cx);
                             }))
                             .child(if self.config.persist_scrollback {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Restore shell environment")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                "Re-activate conda/venv in restored panes (opt-in)",
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("restore-shell-env-toggle")
+                            .role(Role::Switch)
+                            .aria_label("Restore shell environment")
+                            .aria_toggled(Toggled::from(self.config.restore_shell_env))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_restore_shell_env(cx);
+                            }))
+                            .child(if self.config.restore_shell_env {
                                 "On"
                             } else {
                                 "Off"
@@ -14702,5 +14853,64 @@ mod divider_drag_tests {
         assert_eq!(tree.leaves_under(&[]), Some(vec![0, one, two]));
         assert_eq!(tree.leaves_under(&[true]), Some(vec![one, two]));
         assert_eq!(tree.leaves_under(&[false]), None);
+    }
+}
+
+#[cfg(test)]
+mod shell_env_tests {
+    use super::*;
+
+    #[test]
+    fn shell_env_spec_round_trips_and_rejects_invalid_values() {
+        let state = parse_shell_env_spec("conda=inference;venv=").unwrap();
+        assert_eq!(state.conda.as_deref(), Some("inference"));
+        assert_eq!(
+            format_shell_env_spec(&state).as_deref(),
+            Some("conda=inference;venv=")
+        );
+        let venv = parse_shell_env_spec("conda=;venv=/home/me/env").unwrap();
+        assert_eq!(venv.venv.as_deref(), Some("/home/me/env"));
+        let empty = parse_shell_env_spec("conda=;venv=").unwrap();
+        assert_eq!(format_shell_env_spec(&empty), None);
+        assert!(parse_shell_env_spec("conda=bad name;venv=").is_none());
+        assert!(parse_shell_env_spec("conda=x;venv=relative").is_none());
+        assert!(parse_shell_env_spec("conda=x;venv=/tmp/bad\npath").is_none());
+        assert!(parse_shell_env_spec("garbage").is_none());
+    }
+
+    #[test]
+    fn shell_env_activation_commands_are_quoted_and_safe() {
+        let conda = ShellEnvState {
+            conda: Some("inference".into()),
+            venv: None,
+        };
+        assert_eq!(
+            shell_env_activation_command(&conda, "/bin/bash").as_deref(),
+            Some("conda activate 'inference'")
+        );
+        let venv = ShellEnvState {
+            conda: None,
+            venv: Some("/home/me/my env".into()),
+        };
+        assert_eq!(
+            shell_env_activation_command(&venv, "/bin/bash").as_deref(),
+            Some("source '/home/me/my env/bin/activate'")
+        );
+        assert_eq!(
+            shell_env_activation_command(&venv, "/usr/bin/fish").as_deref(),
+            Some("source '/home/me/my env/bin/activate.fish'")
+        );
+        let injection = ShellEnvState {
+            conda: Some("x';rm -rf /".into()),
+            venv: None,
+        };
+        assert!(shell_env_activation_command(&injection, "/bin/bash").is_none());
+    }
+
+    #[test]
+    fn shell_integration_scripts_report_shell_env() {
+        assert!(include_str!("../../../shell/aspi-k.bash").contains("aspi_shell_env"));
+        assert!(include_str!("../../../shell/aspi-k.zsh").contains("aspi_shell_env"));
+        assert!(include_str!("../../../shell/aspi-k.fish").contains("aspi_shell_env"));
     }
 }

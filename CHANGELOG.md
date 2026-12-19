@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Opt-in shell environment restore**: shell integration now reports the active
+  conda/venv environment (`CONDA_DEFAULT_ENV`/`VIRTUAL_ENV`) via OSC 1337 user
+  vars; session leaves store the validated state and, with
+  `restore_shell_env = true` (Settings toggle), restored local shells run
+  `conda activate <env>` or `source <venv>/bin/activate` before startup commands.
+  Values are allow-list validated and shell-quoted so terminal output cannot
+  inject commands. Bash/zsh/fish integrations updated; tests added.
 - **Scrollback persistence**: terminal scrollback is saved per pane on graceful
   exit (owner-only files under `<config>/scrollback/`, 2 MiB cap) and restored
   above a clean visible screen on session restore. Controlled by

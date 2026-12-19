@@ -11,6 +11,25 @@ if [[ -n "${__ASPI_K_BASH_INTEGRATED:-}" ]]; then
 fi
 __ASPI_K_BASH_INTEGRATED=1
 
+__aspi_k_emit_shell_env() {
+    local conda="${CONDA_DEFAULT_ENV:-}"
+    local venv="${VIRTUAL_ENV:-}"
+    local state="${conda}|${venv}"
+    if [[ "$state" == "${__ASPI_K_SHELL_ENV_STATE:-}" ]]; then
+        return
+    fi
+    if [[ -z "${__ASPI_K_SHELL_ENV_STATE:-}" && -z "$conda" && -z "$venv" ]]; then
+        __ASPI_K_SHELL_ENV_STATE="$state"
+        return
+    fi
+    __ASPI_K_SHELL_ENV_STATE="$state"
+    local encoded
+    encoded=$(printf '%s' "conda=${conda};venv=${venv}" | base64 2>/dev/null | tr -d '\r\n')
+    if [[ -n "$encoded" ]]; then
+        printf '\033]1337;SetUserVar=aspi_shell_env=%s\007' "$encoded"
+    fi
+}
+
 __aspi_k_precmd() {
     local ret=$?
     # Flush new commands immediately so history survives an unclean exit.
@@ -19,6 +38,7 @@ __aspi_k_precmd() {
     fi
     printf '\033]133;D;%s\007' "$ret"
     printf '\033]7;file://%s%s\007' "${HOSTNAME:-localhost}" "$PWD"
+    __aspi_k_emit_shell_env
 }
 
 __aspi_k_install() {
