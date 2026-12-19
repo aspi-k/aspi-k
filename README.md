@@ -155,7 +155,11 @@ The current tree implements the following and covers it with the test suite
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
-  **Output triggers**: regex `[[triggers]]` matched against ANSI-stripped
+  **Scriptable startup + broadcast**: top-level/per-profile `startup_commands`
+  sent once the shell integrates a prompt (OSC 133) or after an 800 ms fallback;
+  session-only **broadcast input** mode routes keyboard/paste/IME to every pane
+  in the active tab, toggled via palette/`toggle_broadcast` key/clickable
+  `BROADCAST` tab-strip indicator. **Output triggers**: regex `[[triggers]]` matched against ANSI-stripped
   terminal output (bounded per-pane line stream, 2 s per-trigger cooldown) with
   `notify`/`bell`/`attention` actions and `$0`..`$9` capture interpolation;
   editable from Settings → General or palette, with regex/form validation.
@@ -365,11 +369,14 @@ title = "Build"
 body = "$0"                        # $0..$9 capture interpolation
 enabled = true
 
+# startup_commands = ["echo ready"]    # sent after prompt appears (local/ssh profiles)
+
 [profiles.dev]
 shell = "/bin/zsh"
 args = ["-l"]
 cwd = "~/projects"
 env = { EDITOR = "nvim" }
+startup_commands = ["tmux new -A -s dev"]
 
 [profiles.board]
 serial = "/dev/ttyUSB0"             # raw serial console profile

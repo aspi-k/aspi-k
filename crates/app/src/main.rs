@@ -902,6 +902,25 @@ fn parse_symbol_map_form(text: &str) -> Result<std::collections::BTreeMap<String
     Ok(map)
 }
 
+/// Parse the Profile form's startup-commands field (`\n`-separated).
+fn parse_startup_commands_form(raw: &str) -> Vec<String> {
+    raw.replace("\\n", "\n")
+        .lines()
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+        .take(32)
+        .map(|command| command.chars().take(1024).collect())
+        .collect()
+}
+
+fn format_startup_commands_form(commands: &[String]) -> String {
+    commands
+        .iter()
+        .map(|command| command.replace('\n', "\\n"))
+        .collect::<Vec<_>>()
+        .join("\\n")
+}
+
 /// Parse the Triggers form field: entries separated by `;`, each structured as
 /// `pattern|action|enabled|title|body` (action/bool/title/body optional).
 fn parse_triggers_form(text: &str) -> Result<Vec<Trigger>, String> {
@@ -2606,6 +2625,9 @@ struct Pane {
     log_path: Option<std::path::PathBuf>,
     /// ANSI-stripped line stream for output triggers.
     trigger_stream: TriggerStream,
+    /// Commands queued until the shell prompt is ready (or fallback timer).
+    pending_startup: Vec<String>,
+    startup_at: Instant,
 }
 
 fn spawn_serial_reader(port: serial2::SerialPort) -> Receiver<Vec<u8>> {
@@ -2695,6 +2717,7 @@ impl Pane {
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&device);
             let base_title = display_title.clone();
+            let pending_startup = profile.startup_commands.clone();
             return Self {
                 pty: None,
                 serial,
@@ -2719,6 +2742,8 @@ impl Pane {
                 log_file: None,
                 log_path: None,
                 trigger_stream: TriggerStream::default(),
+                pending_startup,
+                startup_at: Instant::now(),
             };
         }
         let local_shell = profile
@@ -2738,6 +2763,15 @@ impl Pane {
                 .map(str::to_string)
         };
 
+        let pending_startup = if command.is_some() {
+            Vec::new()
+        } else if !profile.startup_commands.is_empty() {
+            profile.startup_commands.clone()
+        } else if ssh_target.is_none() {
+            config.startup_commands.clone()
+        } else {
+            Vec::new()
+        };
         let (program, mut args, initial_title) =
             if let Some(command) = command.filter(|cmd| !cmd.is_empty()) {
                 let program = command[0].clone();
@@ -2875,6 +2909,8 @@ impl Pane {
             log_file: None,
             log_path: None,
             trigger_stream: TriggerStream::default(),
+            pending_startup,
+            startup_at: Instant::now(),
         }
     }
 
@@ -3011,9 +3047,31 @@ impl Pane {
             self.refresh(palette);
             self.flush_replies();
         }
+        self.maybe_send_startup();
 
         let title_changed = self.sync_title();
         (true, got_data || title_changed, events)
+    }
+
+    /// Send queued startup commands once a shell-integration prompt appears, or
+    /// after an 800 ms fallback for shells without integration.
+    fn maybe_send_startup(&mut self) {
+        if self.pending_startup.is_empty() {
+            return;
+        }
+        let prompt_seen = !self.term.prompt_lines().is_empty();
+        if !prompt_seen && self.startup_at.elapsed() < Duration::from_millis(800) {
+            return;
+        }
+        let commands = std::mem::take(&mut self.pending_startup);
+        for command in commands {
+            if stats_enabled() {
+                eprintln!("aspi-k startup: {command:?}");
+            }
+            let mut bytes = command.into_bytes();
+            bytes.push(b'\r');
+            self.write(&bytes);
+        }
     }
 
     /// Forward replies queued by the emulator for the child. Only called when
@@ -3449,6 +3507,7 @@ enum Command {
     CycleTabBarPosition,
     EditTabColors,
     EditTriggers,
+    ToggleBroadcast,
     ToggleLogging,
     ExportScrollback,
     WindowMinimize,
@@ -3814,6 +3873,8 @@ struct TerminalApp {
     keys: std::collections::BTreeMap<String, String>,
     /// Compiled output triggers from the current config.
     compiled_triggers: Arc<Vec<CompiledTrigger>>,
+    /// When set, keyboard/paste/IME input goes to every pane in the active tab.
+    broadcast: bool,
     /// Left button is dragging the scrollbar thumb/track.
     scrollbar_drag: bool,
     /// Index of the tab being dragged to a new position, if any.
@@ -4111,6 +4172,7 @@ impl TerminalApp {
             search_history: Vec::new(),
             keys,
             compiled_triggers,
+            broadcast: false,
             scrollbar_drag: false,
             tab_drag: None,
             tab_dragged: false,
@@ -4173,6 +4235,45 @@ impl TerminalApp {
 
     fn active_mut(&mut self) -> &mut Pane {
         self.active_tab_mut().focused_mut()
+    }
+
+    fn write_input(&mut self, bytes: &[u8]) {
+        if self.broadcast {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                for pane in tab.panes.values_mut() {
+                    pane.write(bytes);
+                }
+            }
+        } else {
+            self.active_mut().write(bytes);
+        }
+    }
+
+    fn write_text_input(&mut self, text: &str) {
+        if self.broadcast {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                for pane in tab.panes.values_mut() {
+                    let prepared = pane.term.prepare_paste(text);
+                    pane.write(prepared.as_bytes());
+                }
+            }
+        } else {
+            let prepared = self.active().term.prepare_paste(text);
+            self.active_mut().write(prepared.as_bytes());
+        }
+    }
+
+    fn toggle_broadcast(&mut self, cx: &mut Context<Self>) {
+        self.broadcast = !self.broadcast;
+        self.notice = Some(if self.broadcast {
+            "Broadcast input ON — typing goes to all panes in this tab".to_string()
+        } else {
+            "Broadcast input OFF".to_string()
+        });
+        if stats_enabled() {
+            eprintln!("aspi-k broadcast: {}", self.broadcast);
+        }
+        cx.notify();
     }
 
     /// One task drives everything for every tab: drain, resize, blink.
@@ -5378,6 +5479,13 @@ impl TerminalApp {
         ));
         items.push(("Edit tab bar colors…".to_string(), Command::EditTabColors));
         items.push(("Edit output triggers…".to_string(), Command::EditTriggers));
+        items.push((
+            format!(
+                "Broadcast input to all panes in tab: {}",
+                if self.broadcast { "on" } else { "off" }
+            ),
+            Command::ToggleBroadcast,
+        ));
         if let Some(update) = &self.pending_update {
             items.push((
                 format!("Install update: {}", update.tag),
@@ -5611,6 +5719,7 @@ impl TerminalApp {
             Command::CycleTabBarPosition => self.cycle_tab_position(cx),
             Command::EditTabColors => self.open_tab_colors_form(cx),
             Command::EditTriggers => self.open_triggers_form(cx),
+            Command::ToggleBroadcast => self.toggle_broadcast(cx),
             Command::ToggleLogging => self.toggle_logging(cx),
             Command::ExportScrollback => {
                 self.open_config_io_prompt(ConfigIoKind::ScrollbackExport, cx);
@@ -5879,6 +5988,7 @@ impl TerminalApp {
             args: Vec::new(),
             cwd: if is_remote { None } else { pane.current_cwd() },
             env: std::collections::BTreeMap::new(),
+            startup_commands: Vec::new(),
         };
         let summary = profile_command_preview(&profile);
         self.config.profiles.insert(name.to_string(), profile);
@@ -6850,7 +6960,7 @@ impl TerminalApp {
                 }
                 "send-text" => match arg.and_then(ipc_b64_decode) {
                     Some(bytes) => {
-                        self.active_mut().write(&bytes);
+                        self.write_input(&bytes);
                         self.last_input = Instant::now();
                         cx.notify();
                         "ok\n".to_string()
@@ -6991,8 +7101,7 @@ impl TerminalApp {
     }
 
     fn paste_text_now(&mut self, text: &str, cx: &mut Context<Self>) {
-        let prepared = self.active().term.prepare_paste(text);
-        self.active_mut().write(prepared.as_bytes());
+        self.write_text_input(text);
         self.last_input = Instant::now();
         cx.notify();
     }
@@ -7449,6 +7558,10 @@ impl TerminalApp {
                         label: "Jump host",
                         value: profile.jump.clone().unwrap_or_default(),
                     },
+                    FormField {
+                        label: "Startup cmds",
+                        value: format_startup_commands_form(&profile.startup_commands),
+                    },
                 ],
             )
         } else {
@@ -7515,6 +7628,10 @@ impl TerminalApp {
                     },
                     FormField {
                         label: "Jump host",
+                        value: String::new(),
+                    },
+                    FormField {
+                        label: "Startup cmds",
                         value: String::new(),
                     },
                 ],
@@ -7763,6 +7880,7 @@ impl TerminalApp {
                             args,
                             cwd: if cwd.is_empty() { None } else { Some(cwd) },
                             env,
+                            startup_commands: parse_startup_commands_form(&value(12)),
                         },
                     );
                     self.config.normalize();
@@ -9712,7 +9830,7 @@ impl TerminalApp {
                 "Tab/↑↓ switch field · Enter validates & saves · Esc cancels · ANSI: 16 comma-separated #rrggbb · Import: kitty/alacritty/iTerm2/Windows Terminal/base16 · Light/Dark + Follow system (true/false)"
             }
             FormKind::Profile { .. } => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · SSH target/remote command override shell"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Args support quotes · Env: KEY=VALUE, KEY2=VALUE2 · Startup cmds separated by literal \\n · SSH target/remote command override shell"
             }
             FormKind::Transfer { .. } => {
                 "Tab/↑↓ switch field · Enter runs transfer in background · Esc cancels · Local supports quoted multiple paths/dirs (uploaded into remote dir) · Remote dir downloads into local dir · ~ expands"
@@ -10028,6 +10146,7 @@ impl TerminalApp {
             "new_tab" => self.open_tab(cx),
             "link_hints" => self.open_hints(cx),
             "copy_mode" => self.open_copy_mode(cx),
+            "toggle_broadcast" => self.toggle_broadcast(cx),
             "reopen_tab" => self.reopen_closed_tab(cx),
             "rename_tab" => {
                 let index = self.active;
@@ -11156,7 +11275,7 @@ impl TerminalApp {
         };
         self.typed += 1;
         self.last_input = Instant::now();
-        self.active_mut().write(&bytes);
+        self.write_input(&bytes);
     }
 
     /// Translate a keystroke into the bytes a terminal expects.
@@ -11519,7 +11638,7 @@ impl TerminalApp {
             return;
         }
         if let Some(bytes) = Self::encode_key_with_mode(&event.keystroke, flags, 3) {
-            self.active_mut().write(&bytes);
+            self.write_input(&bytes);
             cx.notify();
         }
     }
@@ -11757,6 +11876,23 @@ impl TerminalApp {
                     }))
                     .child("+"),
             )
+            .when(self.broadcast, |strip| {
+                strip.child(
+                    div()
+                        .id("broadcast-indicator")
+                        .role(Role::Button)
+                        .aria_label("Broadcast input is on; click to disable")
+                        .cursor(CursorStyle::PointingHand)
+                        .px_1()
+                        .rounded(px(3.0))
+                        .bg(rgb(0x005c_2626))
+                        .text_color(rgb(0x00ff_d0d0))
+                        .child("BROADCAST")
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            this.toggle_broadcast(cx);
+                        })),
+                )
+            })
     }
 }
 
@@ -12727,8 +12863,7 @@ impl EntityInputHandler for TerminalApp {
         if stats_enabled() {
             eprintln!("aspi-k ime: commit {text:?}");
         }
-        let prepared = self.active().term.prepare_paste(text);
-        self.active_mut().write(prepared.as_bytes());
+        self.write_text_input(text);
         self.last_input = Instant::now();
     }
 
@@ -13418,6 +13553,18 @@ mod keymap_tests {
                 ..Trigger::default()
             }])
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn startup_commands_form_round_trips_escaped_newlines() {
+        let commands = vec!["echo one".to_string(), "ls -la".to_string()];
+        let formatted = format_startup_commands_form(&commands);
+        assert_eq!(formatted, "echo one\\nls -la");
+        assert_eq!(parse_startup_commands_form(&formatted), commands);
+        assert_eq!(
+            parse_startup_commands_form(" echo a \\n \\n ls\nwhoami "),
+            vec!["echo a", "ls", "whoami"]
         );
     }
 
