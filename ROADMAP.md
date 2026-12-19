@@ -51,6 +51,7 @@ sequence, not schedule.
 | **AL. P1 combining marks preserved** | `StyledCell` carries zero-width chars; combining marks/variation selectors preserved in lines/snapshot/export/OSC 133 text/shaping/accessibility with VT/view tests |
 | **AM. P1 shell-integration audit** | Idempotent bash/zsh/fish scripts, zsh real-ZDOTDIR wrapper semantics, XDG-aware remote buff hooks/fish config, bash runtime idempotence + wrapper tests |
 | **AN. P1 DECALN semantics** | DECALN homes cursor, clears origin and resets scroll margins; unit test; gated esctest2 subset expanded to 160 passing tests |
+| **AO. P2 follow-system themes** | Built-in `one-light`, `[theme] follow_system/light/dark`, window appearance observer live palette switch, palette/Apperance/Theme-form controls, config tests |
 
 ## Now — reassessed plan after rows O–AK
 

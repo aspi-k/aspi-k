@@ -176,8 +176,9 @@ The current tree implements the following and covers it with the test suite
   reload config / open config, layouts or session folders / copy config, layouts or session paths / export / import config, layouts and profiles, copy visible screen or current line
   screen, reset terminal, font
   picker, window minimize/maximize/fullscreen actions.
-- **Config & appearance** — `config.toml` with hot reload, four built-in themes,
-  hex overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
+- **Config & appearance** — `config.toml` with hot reload, five built-in themes
+  (incl. `one-light`), optional follow-system light/dark switching, hex
+  overrides, theme importers for **kitty `.conf`**, **alacritty `[colors]`**,
   **iTerm2 `.colorschemes`**, **Windows Terminal JSON**, and **base16**,
   configurable keymap with duplicate-chord warnings, profiles (shell, **SSH**
   target + optional remote command, or **serial** device/baud, plus args with
@@ -319,7 +320,10 @@ compact = false                     # tighter tab bar padding/width
 # inactive_color = "#1a2432"
 
 [theme]
-name = "one-dark"                   # one-dark | dracula | solarized-dark | gruvbox-dark
+name = "one-dark"                   # one-dark | one-light | dracula | solarized-dark | gruvbox-dark
+follow_system = false               # true: pick `light`/`dark` from OS appearance
+light = "one-light"                 # theme used when follow_system = true and OS is light
+dark = "one-dark"                   # theme used when follow_system = true and OS is dark
 # import = "~/schemes/tokyo.conf"   # optional kitty .conf, alacritty [colors],
                                     # iTerm2 .colorschemes, Windows Terminal JSON, or base16
 

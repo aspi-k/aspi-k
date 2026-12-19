@@ -108,6 +108,24 @@ impl Config {
             .filter(|feature| parse_font_feature(feature).is_some())
             .map(str::to_string)
             .collect();
+        let name = self.theme.name.trim();
+        self.theme.name = if name.is_empty() {
+            "one-dark".to_string()
+        } else {
+            name.to_string()
+        };
+        let light = self.theme.light.trim();
+        self.theme.light = if light.is_empty() {
+            "one-light".to_string()
+        } else {
+            light.to_string()
+        };
+        let dark = self.theme.dark.trim();
+        self.theme.dark = if dark.is_empty() {
+            "one-dark".to_string()
+        } else {
+            dark.to_string()
+        };
         self.scrollback = self.scrollback.min(100_000);
         self.window.opacity = if self.window.opacity.is_finite() {
             self.window.opacity.clamp(0.2, 1.0)
@@ -422,6 +440,13 @@ impl Default for WindowStyle {
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     pub name: String,
+    /// Follow the OS light/dark appearance, choosing [`Theme::light`] or
+    /// [`Theme::dark`] instead of [`Theme::name`].
+    pub follow_system: bool,
+    /// Theme used when following the system and it reports a light appearance.
+    pub light: String,
+    /// Theme used when following the system and it reports a dark appearance.
+    pub dark: String,
     /// Path to a kitty `.conf` or alacritty `[colors]` file imported on top of
     /// the named theme. Inline `[theme.overrides]` still win over it.
     pub import: Option<String>,
@@ -432,6 +457,9 @@ impl Default for Theme {
     fn default() -> Self {
         Self {
             name: "one-dark".to_string(),
+            follow_system: false,
+            light: "one-light".to_string(),
+            dark: "one-dark".to_string(),
             import: None,
             overrides: ThemeOverrides::default(),
         }
@@ -722,8 +750,31 @@ fn expand_home(path: &str) -> String {
 ///
 /// Returns a message naming the invalid override value.
 pub fn resolve_theme(config: &Config) -> Result<aspi_k_vt::Palette, String> {
+    resolve_theme_named(config, &config.theme.name)
+}
+
+/// Resolve the configured theme for an OS appearance (`system_dark = true` for
+/// dark). When `theme.follow_system` is set, uses `theme.dark`/`theme.light`;
+/// otherwise behaves like [`resolve_theme`].
+pub fn resolve_theme_with_appearance(
+    config: &Config,
+    system_dark: bool,
+) -> Result<aspi_k_vt::Palette, String> {
+    let name = if config.theme.follow_system {
+        if system_dark {
+            config.theme.dark.as_str()
+        } else {
+            config.theme.light.as_str()
+        }
+    } else {
+        config.theme.name.as_str()
+    };
+    resolve_theme_named(config, name)
+}
+
+fn resolve_theme_named(config: &Config, theme_name: &str) -> Result<aspi_k_vt::Palette, String> {
     let mut palette =
-        aspi_k_themes::by_name(&config.theme.name).unwrap_or_else(aspi_k_vt::Palette::one_dark);
+        aspi_k_themes::by_name(theme_name).unwrap_or_else(aspi_k_vt::Palette::one_dark);
 
     if let Some(path) = &config.theme.import {
         let expanded = expand_home(path);
@@ -960,6 +1011,44 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn follow_system_theme_switches_light_and_dark() {
+        let cfg =
+            parse("[theme]\nfollow_system = true\nlight = \"one-light\"\ndark = \"dracula\"\n")
+                .unwrap();
+        let light = resolve_theme_with_appearance(&cfg, false).unwrap();
+        let dark = resolve_theme_with_appearance(&cfg, true).unwrap();
+        assert_eq!(
+            light.background,
+            aspi_k_themes::by_name("one-light").unwrap().background
+        );
+        assert_eq!(
+            dark.background,
+            aspi_k_themes::by_name("dracula").unwrap().background
+        );
+        assert_eq!(
+            resolve_theme(&cfg).unwrap().background,
+            aspi_k_themes::by_name("one-dark").unwrap().background
+        );
+        // Manual mode ignores light/dark even when set.
+        let manual = parse("[theme]\nname = \"gruvbox-dark\"\nfollow_system = false\n").unwrap();
+        assert_eq!(
+            resolve_theme_with_appearance(&manual, false)
+                .unwrap()
+                .background,
+            aspi_k_themes::by_name("gruvbox-dark").unwrap().background
+        );
+    }
+
+    #[test]
+    fn empty_theme_names_normalize_to_defaults() {
+        let mut cfg = parse("[theme]\nname = \" \"\nlight = \"\"\ndark = \"  \"\n").unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.theme.name, "one-dark");
+        assert_eq!(cfg.theme.light, "one-light");
+        assert_eq!(cfg.theme.dark, "one-dark");
     }
 
     #[test]
