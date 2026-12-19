@@ -2104,25 +2104,74 @@ impl Terminal {
         });
     }
 
-    /// Preload saved plain-text output into scrollback, leaving the visible
-    /// screen clean for a fresh shell. Used to restore persisted history.
-    ///
-    /// Control characters are stripped so a corrupted/hand-edited history file
-    /// cannot inject terminal escape sequences.
+    /// Keep only printable text, tabs and complete SGR (`CSI ... m`) colour
+    /// sequences. Other control/escape sequences are stripped, so a corrupted
+    /// or hand-edited scrollback file cannot inject terminal actions.
+    fn sanitize_scrollback_line(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' {
+                match chars.peek() {
+                    Some('[') => {
+                        chars.next();
+                        let mut seq = String::from("\x1b[");
+                        let mut ended = false;
+                        let mut valid = true;
+                        for next in chars.by_ref() {
+                            if next.is_ascii_digit() || next == ';' {
+                                if seq.len() >= 60 {
+                                    valid = false;
+                                    break;
+                                }
+                                seq.push(next);
+                            } else if next == 'm' {
+                                seq.push(next);
+                                ended = true;
+                                break;
+                            } else {
+                                valid = false;
+                                break;
+                            }
+                        }
+                        if valid && ended {
+                            out.push_str(&seq);
+                        }
+                    }
+                    Some(']') => {
+                        // Drop an OSC payload (terminated by BEL or ST, bounded).
+                        chars.next();
+                        let mut skipped = 0;
+                        while let Some(next) = chars.next() {
+                            skipped += 1;
+                            if next == '\x07' || skipped > 1024 {
+                                break;
+                            }
+                            if next == '\x1b' && chars.peek() == Some(&'\\') {
+                                chars.next();
+                                break;
+                            }
+                        }
+                    }
+                    Some(_) => {
+                        chars.next();
+                    }
+                    None => {}
+                }
+            } else if ch == '\t' || (!ch.is_control() && !('\u{80}'..='\u{9f}').contains(&ch)) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    /// Preload saved output into scrollback, leaving the visible screen clean
+    /// for a fresh shell. Plain text and SGR colour sequences are supported.
     pub fn restore_scrollback(&mut self, text: &str, max_lines: usize) {
         if text.is_empty() || max_lines == 0 {
             return;
         }
-        let lines: Vec<String> = text
-            .lines()
-            .map(|line| {
-                line.chars()
-                    .filter(|ch| {
-                        *ch == '\t' || (!ch.is_control() && !('\u{80}'..='\u{9f}').contains(ch))
-                    })
-                    .collect::<String>()
-            })
-            .collect();
+        let lines: Vec<String> = text.lines().map(Self::sanitize_scrollback_line).collect();
         let mut end = lines.len();
         while end > 0 && lines[end - 1].is_empty() {
             end -= 1;
@@ -2685,6 +2734,96 @@ impl Terminal {
             lines.push(text.trim_end_matches(' ').to_string());
         }
         let _ = history;
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        let joined = lines.join("\n");
+        if joined.is_empty() {
+            joined
+        } else {
+            format!("{joined}\n")
+        }
+    }
+
+    /// Full buffer text with safe SGR colour/style sequences preserved, for
+    /// restoring scrollback with its original appearance. Plain cells emit no
+    /// escape codes, so restored default text follows the current theme.
+    #[must_use]
+    pub fn scrollback_styled_text(&self, palette: &Palette) -> String {
+        let plain = Style::plain(palette);
+        let sgr = |style: &Style| -> String {
+            if *style == plain {
+                return "\x1b[0m".to_string();
+            }
+            let mut params: Vec<String> = vec!["0".to_string()];
+            if style.bold {
+                params.push("1".to_string());
+            }
+            if style.dim {
+                params.push("2".to_string());
+            }
+            if style.italic {
+                params.push("3".to_string());
+            }
+            if style.underline {
+                params.push("4".to_string());
+            }
+            if style.hidden {
+                params.push("8".to_string());
+            }
+            if style.strikethrough {
+                params.push("9".to_string());
+            }
+            if style.fg != plain.fg {
+                params.push(format!("38;2;{};{};{}", style.fg.r, style.fg.g, style.fg.b));
+            }
+            if style.bg != plain.bg {
+                params.push(format!("48;2;{};{};{}", style.bg.r, style.bg.g, style.bg.b));
+            }
+            format!("\x1b[{}m", params.join(";"))
+        };
+
+        let top = self.term.grid().topmost_line().0;
+        let bottom = self.term.grid().bottommost_line().0;
+        let mut lines = Vec::new();
+        for line in top..=bottom {
+            let row = &self.term.grid()[Line(line)];
+            let mut cells: Vec<(char, Option<Arc<str>>, Style)> = Vec::new();
+            for col in 0..self.cols {
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let styled = self.styled(cell, palette);
+                cells.push((styled.ch, styled.zero_width, styled.style));
+            }
+            while cells
+                .last()
+                .is_some_and(|(ch, zero_width, _)| *ch == ' ' && zero_width.is_none())
+            {
+                cells.pop();
+            }
+            if cells.is_empty() {
+                lines.push(String::new());
+                continue;
+            }
+            let mut out = String::new();
+            let mut current = plain;
+            for (ch, zero_width, style) in cells {
+                if style != current {
+                    out.push_str(&sgr(&style));
+                    current = style;
+                }
+                out.push(ch);
+                if let Some(zero_width) = zero_width {
+                    out.push_str(&zero_width);
+                }
+            }
+            if current != plain {
+                out.push_str("\x1b[0m");
+            }
+            lines.push(out);
+        }
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
@@ -4637,16 +4776,22 @@ mod scrollback_text_tests {
     #[test]
     fn restored_scrollback_is_above_a_clean_screen_and_strips_controls() {
         let mut t = Terminal::new(20, 3, 100);
-        t.restore_scrollback("old one\x1b[31m\nold two\nold three\n", 100);
+        // Only SGR survives; OSC title/clear-screen injections are stripped.
+        t.restore_scrollback(
+            "old one\x1b[31m\x1b]0;pwned\x07\x1b[2J\nold two\nold three\n",
+            100,
+        );
         assert!(
             t.lines().iter().all(|line| line.is_empty()),
             "restored history must not occupy the visible screen: {:?}",
             t.lines()
         );
+        assert_eq!(t.title(), None, "OSC injection must be stripped");
         assert!(t.history_size() >= 3);
         t.feed(b"new prompt$ ");
         let text = t.scrollback_text();
-        assert!(text.contains("old one[31m"), "{text:?}");
+        assert!(text.contains("old one"), "{text:?}");
+        assert!(!text.contains("pwned"), "{text:?}");
         assert!(text.contains("old two"), "{text:?}");
         assert!(text.contains("old three"), "{text:?}");
         assert!(text.contains("new prompt$"), "{text:?}");
@@ -4657,6 +4802,37 @@ mod scrollback_text_tests {
         let text = capped.scrollback_text();
         assert!(!text.contains("line1"), "cap should drop oldest: {text:?}");
         assert!(text.contains("line3") && text.contains("line4"), "{text:?}");
+    }
+
+    #[test]
+    fn styled_scrollback_round_trips_colours() {
+        let palette = Palette::one_dark();
+        let mut t = Terminal::new(40, 3, 100);
+        t.feed(b"\x1b[32mgreen\x1b[0m \x1b[34mblue\x1b[0m \x1b[1;31mredbold\x1b[0m\r\n");
+        let saved = t.scrollback_styled_text(&palette);
+        assert!(saved.contains("\x1b["), "expected SGR in {saved:?}");
+        assert!(
+            saved.contains("green") && saved.contains("blue"),
+            "{saved:?}"
+        );
+
+        let mut restored = Terminal::new(40, 3, 100);
+        restored.restore_scrollback(&saved, 100);
+        restored.feed(b"prompt");
+        let history = restored.history_size();
+        assert!(history >= 1);
+        restored.scroll_to_offset(history);
+        let snap = restored.snapshot(&palette);
+        let row = snap.row_text(0);
+        assert!(row.starts_with("green"), "row was {row:?}");
+        let green = snap.cell(0, 0).unwrap();
+        let blue = snap.cell(0, 6).unwrap();
+        let red = snap.cell(0, 11).unwrap();
+        assert_ne!(green.style.fg, palette.foreground);
+        assert_ne!(blue.style.fg, palette.foreground);
+        assert_ne!(green.style.fg, blue.style.fg);
+        assert!(red.style.bold);
+        assert!(restored.scrollback_text().contains("green blue redbold"));
     }
 }
 

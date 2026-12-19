@@ -107,6 +107,9 @@ pub struct Config {
     /// Restore the active conda/venv environment in restored panes by running
     /// the matching activation command once the shell is ready.
     pub restore_shell_env: bool,
+    /// Give each pane its own shell history file (instead of sharing
+    /// `~/.bash_history`/`~/.zsh_history` across panes).
+    pub separate_pane_history: bool,
     /// Regex triggers matched against terminal output lines.
     pub triggers: Vec<Trigger>,
     /// Commands sent to each new local shell once its prompt is ready (or after
@@ -133,6 +136,7 @@ impl Default for Config {
             audible_bell: false,
             persist_scrollback: true,
             restore_shell_env: false,
+            separate_pane_history: true,
             triggers: Vec::new(),
             startup_commands: Vec::new(),
         }
@@ -1201,12 +1205,17 @@ mod tests {
         let defaults = parse("").unwrap();
         assert!(defaults.persist_scrollback);
         assert!(!defaults.restore_shell_env);
-        let cfg = parse("persist_scrollback = false\nrestore_shell_env = true\n").unwrap();
+        let cfg = parse(
+            "persist_scrollback = false\nrestore_shell_env = true\nseparate_pane_history = false\n",
+        )
+        .unwrap();
         assert!(!cfg.persist_scrollback);
         assert!(cfg.restore_shell_env);
+        assert!(!cfg.separate_pane_history);
         let serialized = toml::to_string(&cfg).unwrap();
         assert!(serialized.contains("persist_scrollback = false"));
         assert!(serialized.contains("restore_shell_env = true"));
+        assert!(serialized.contains("separate_pane_history = false"));
     }
 
     #[test]

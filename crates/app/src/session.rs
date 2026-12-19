@@ -63,6 +63,12 @@ pub fn truncate_scrollback_for_storage(text: &str) -> &str {
     &text[start..]
 }
 
+/// Directory holding per-pane shell history files (next to config/session).
+#[must_use]
+pub fn history_dir() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("history")
+}
+
 /// Directory holding persisted pane scrollback files (next to config/session).
 #[must_use]
 pub fn scrollback_dir() -> PathBuf {
@@ -146,6 +152,75 @@ pub fn cleanup_scrollbacks_in(dir: &Path, keep: &std::collections::BTreeSet<Stri
             continue;
         }
         if !keep.contains(name) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    use std::io::Write as _;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(path)
+        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    #[cfg(unix)]
+    file.write_all(bytes)
+        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    #[cfg(not(unix))]
+    {
+        use std::io::Write as _;
+        file.write_all(bytes)
+            .map_err(|err| format!("could not write {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Prepare a private per-pane shell history file. New files are seeded once
+/// from `seed` (the user's existing shell history) when present.
+///
+/// # Errors
+///
+/// Returns a message when the directory/file cannot be created.
+pub fn prepare_history_file_in(
+    dir: &Path,
+    id: &str,
+    extension: &str,
+    seed: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if !valid_pane_id(id) || extension.is_empty() || extension.contains(['/', '\\']) {
+        return Err(format!("invalid history id {id:?}"));
+    }
+    prepare_private_dir(dir)?;
+    let path = dir.join(format!("{id}.{extension}"));
+    if !path.exists() {
+        let seed_bytes = seed.and_then(|seed| std::fs::read(seed).ok());
+        write_private_file(&path, seed_bytes.as_deref().unwrap_or(&[]))?;
+    }
+    Ok(path)
+}
+
+/// Remove per-pane history files whose pane id is not in `keep`.
+pub fn cleanup_history_in(dir: &Path, keep: &std::collections::BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let id = name.split('.').next().unwrap_or(name);
+        if !keep.contains(id) {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -906,6 +981,32 @@ mod scrollback_store_tests {
         assert!(save_scrollback_in(&dir, "../escape", "nope").is_err());
         save_scrollback_in(&dir, "p1-2-3", "").unwrap();
         assert!(load_scrollback_in(&dir, "p1-2-3").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_pane_history_seeds_once_and_cleans_up() {
+        let dir = temp_dir("history");
+        let seed = dir.join("seed_history");
+        std::fs::write(&seed, "old command\n").unwrap();
+        let hist_dir = dir.join("hist");
+        let path =
+            prepare_history_file_in(&hist_dir, "pane-1", "bash_history", Some(&seed)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old command\n");
+        std::fs::write(&path, "pane command\n").unwrap();
+        // Re-preparing an existing file must not overwrite it with the seed.
+        let again =
+            prepare_history_file_in(&hist_dir, "pane-1", "bash_history", Some(&seed)).unwrap();
+        assert_eq!(again, path);
+        assert_eq!(std::fs::read_to_string(&again).unwrap(), "pane command\n");
+        let empty = prepare_history_file_in(&hist_dir, "pane-2", "zsh_history", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&empty).unwrap(), "");
+        assert!(prepare_history_file_in(&hist_dir, "../bad", "bash_history", None).is_err());
+        let mut keep = std::collections::BTreeSet::new();
+        keep.insert("pane-1".to_string());
+        cleanup_history_in(&hist_dir, &keep);
+        assert!(path.exists());
+        assert!(!empty.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -71,8 +71,9 @@ app on a real display and verify interactively in each program:
   4-pane nested layout while output is streaming and verify the panes resize
   in place (no duplicated/frozen pane or ghost frame) and the PTY grid updates
 - persistence: run commands in shells, close the window, reopen and verify both
-  scrollback history and bash up-arrow history survive; enable
-  `restore_shell_env` and verify a restored pane re-activates its conda/venv env
+  colored scrollback history and bash up-arrow history survive; verify separate
+  panes keep separate up-arrow histories; enable `restore_shell_env` and verify
+  a restored pane re-activates its conda/venv env
 
 ## Window/compositor matrix (manual)
 

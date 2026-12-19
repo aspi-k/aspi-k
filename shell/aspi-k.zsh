@@ -8,6 +8,11 @@ if [[ -o interactive ]]; then
     fi
     typeset -g __ASPI_K_ZSH_INTEGRATED=1
 
+    # Per-pane history requested by the app (overrides any ~/.zshrc HISTFILE).
+    if [[ -n "${ASPI_K_HISTORY_FILE:-}" ]]; then
+        HISTFILE="$ASPI_K_HISTORY_FILE"
+    fi
+
     autoload -Uz add-zsh-hook
 
     __aspi_k_emit_shell_env() {
