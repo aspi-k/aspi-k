@@ -363,8 +363,16 @@ The current tree implements the following and covers it with the test suite
 - **Auto-update** — palette **Check for updates (GitHub)** queries the latest
   release and matches the platform asset; **Install update: <tag>** downloads
   the release tarball via `curl`, verifies SHA-256 (release digest or `.sha256`
-  sidecar), extracts it and atomically replaces the running binary. Supports
-  Linux x86_64 and macOS x86_64/arm64.
+  sidecar), extracts it and installs the binary. User-writable installs (shell
+  installer/tarball/AppImage) are replaced in place; non-writable installs
+  (`.deb` under `/usr/bin`, read-only mounts) update a user-local copy at
+  `~/.local/aspi-k/bin/aspi-k` with a `VERSION` marker (plus a
+  `~/.local/bin/aspi-k` symlink when available), and the next launch of
+  `/usr/bin/aspi-k` re-execs the newer user-local copy automatically. System
+  package metadata (desktop entry, AppStream, apt database) stays with the
+  installed package until `apt` is updated; 0.2.0's updater predates this
+  fallback, so the first release with it must be installed manually once.
+  Supports Linux x86_64 and macOS x86_64/arm64.
 - **Global hotkey & tray** — `[window] hotkey = "ctrl+Backquote"` registers an
   OS global hotkey (global-hotkey syntax; Linux X11, macOS) that toggles the
   window; Linux also registers a StatusNotifierItem tray icon whose activation
@@ -702,6 +710,9 @@ cargo build --release -p aspi-k
 - **Update validation** — `aspi-k --check-updates` checks GitHub Releases for
   the platform asset and prints up-to-date or update-available; GUI palette
   **Check for updates** / **Install update** performs the full verified flow.
+  `.deb` installs use the `~/.local/aspi-k` user-local fallback for in-app
+  updates; the system package itself is upgraded with `sudo apt install
+  ./aspi-k_<version>_amd64.deb`.
 
 ## Roadmap
 

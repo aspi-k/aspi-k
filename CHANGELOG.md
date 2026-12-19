@@ -10,6 +10,15 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **User-local update fallback for system installs**: when the running binary's
+  directory is not writable (e.g. `.deb` at `/usr/bin/aspi-k`), **Install update**
+  now downloads/verifies the release and installs it to `~/.local/aspi-k/bin/aspi-k`
+  with a `VERSION` marker, plus a `~/.local/bin/aspi-k` symlink when possible.
+  Non-writable system launchers (desktop entry `/usr/bin/aspi-k`, `/usr/bin/buff`
+  preserving argv0) re-exec the newer user-local binary on launch, while an
+  `apt`-upgraded system binary of equal/newer version takes over again. Writable
+  installs (shell installer/tarball/AppImage) keep replacing in place. Unit tests
+  and non-writable-directory re-exec simulation verified.
 - **Settings layout across all pages**: settings panel is now responsive and
   fills most of the window (up to 780px wide / 660px tall, with a taller scroll
   area). Profile rows and Layout rows use flexible/truncated text with

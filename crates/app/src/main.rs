@@ -1316,7 +1316,217 @@ fn find_file_named(root: &std::path::Path, name: &str) -> Option<std::path::Path
     dirs.into_iter().find_map(|dir| find_file_named(&dir, name))
 }
 
-/// Download, verify (SHA-256), extract and atomically replace the running binary.
+/// Home directory used for the user-local update fallback.
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+/// Root of the user-local aspi-k copy (`~/.local/aspi-k`). Used when the
+/// running executable is not writable by the current user (e.g. a .deb install
+/// under `/usr/bin`).
+fn user_local_install_root() -> Option<std::path::PathBuf> {
+    home_dir().map(|home| home.join(".local").join("aspi-k"))
+}
+
+fn user_local_binary_path(root: &std::path::Path) -> std::path::PathBuf {
+    let name = if cfg!(windows) {
+        "aspi-k.exe"
+    } else {
+        "aspi-k"
+    };
+    root.join("bin").join(name)
+}
+
+fn user_local_version_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("VERSION")
+}
+
+/// Whether a new file can be created in the directory containing `path`.
+/// Used to decide between replacing the running binary in place (user-local
+/// shell installer, AppImage etc.) and installing into `~/.local/aspi-k`.
+fn executable_dir_is_writable(path: &std::path::Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let probe = parent.join(format!(".aspi-k-write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Decide whether a launch from `current` should hand over to an updated
+/// user-local binary. Returns `None` when the current binary is already the
+/// user-local copy, the installed user-local copy is missing, or its version
+/// is not newer than `current_version` (so an `apt` upgrade can take over).
+fn user_local_reexec_binary(
+    root: &std::path::Path,
+    current: &std::path::Path,
+    current_version: &str,
+) -> Option<std::path::PathBuf> {
+    let root_norm = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let current_norm = std::fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
+    if current_norm.starts_with(&root_norm) {
+        return None;
+    }
+    let tag = std::fs::read_to_string(user_local_version_path(root)).ok()?;
+    if !version_is_newer(tag.trim(), current_version) {
+        return None;
+    }
+    let binary = user_local_binary_path(root);
+    binary.is_file().then_some(binary)
+}
+
+/// If the running binary is a non-writable system install and a newer
+/// user-local update exists, replace this process with that binary. This makes
+/// a `.deb`'s desktop entry / `/usr/bin/aspi-k` launch the latest user-local
+/// copy without root.
+#[cfg(unix)]
+fn maybe_reexec_user_local() {
+    if std::env::var_os("ASPI_K_REEXEC").is_some() {
+        return;
+    }
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    // Dev builds (`target/...`) and user-writable installs should run
+    // themselves, not be hijacked by an updated installed copy.
+    if executable_dir_is_writable(&current) {
+        return;
+    }
+    let Some(root) = user_local_install_root() else {
+        return;
+    };
+    let Some(binary) = user_local_reexec_binary(&root, &current, env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    let invoked_as_buff = std::env::args_os().next().is_some_and(|arg0| {
+        std::path::Path::new(&arg0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("buff")
+    });
+    let mut command = std::process::Command::new(&binary);
+    command.args(std::env::args_os().skip(1));
+    command.env("ASPI_K_REEXEC", "1");
+    if invoked_as_buff {
+        command.env("ASPI_K_INVOKED_AS_BUFF", "1");
+    }
+    use std::os::unix::process::CommandExt;
+    let err = command.exec();
+    eprintln!(
+        "aspi-k: could not start updated binary {}: {err}",
+        binary.display()
+    );
+}
+
+#[cfg(not(unix))]
+fn maybe_reexec_user_local() {}
+
+/// Replace `current` atomically with `binary` in the same directory.
+fn replace_executable_at(
+    current: &std::path::Path,
+    binary: &std::path::Path,
+) -> Result<(), String> {
+    let staged = current.with_file_name(format!(".aspi-k-update-{}", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    std::fs::copy(binary, &staged)
+        .map_err(|err| format!("could not stage update at {}: {err}", staged.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("could not chmod staged update: {err}"))?;
+    }
+    std::fs::rename(&staged, current).map_err(|err| {
+        let _ = std::fs::remove_file(&staged);
+        format!("could not replace {}: {err}", current.display())
+    })
+}
+
+/// Install an extracted release binary into the user-local directory, write
+/// its version marker and update a `~/.local/bin/aspi-k` symlink when possible.
+fn install_to_user_local(
+    root: &std::path::Path,
+    binary: &std::path::Path,
+    tag: &str,
+) -> Result<std::path::PathBuf, String> {
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&bin_dir)
+        .map_err(|err| format!("could not create {}: {err}", bin_dir.display()))?;
+    let dest = user_local_binary_path(root);
+    let staged = bin_dir.join(format!(".aspi-k-update-{}", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    std::fs::copy(binary, &staged)
+        .map_err(|err| format!("could not stage update at {}: {err}", staged.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+            .map_err(|err| format!("could not chmod staged update: {err}"))?;
+    }
+    std::fs::rename(&staged, &dest).map_err(|err| {
+        let _ = std::fs::remove_file(&staged);
+        format!("could not replace {}: {err}", dest.display())
+    })?;
+    let version_tmp = root.join(format!(".VERSION-{}", std::process::id()));
+    std::fs::write(&version_tmp, format!("{}\n", tag.trim()))
+        .map_err(|err| format!("could not write {}: {err}", version_tmp.display()))?;
+    std::fs::rename(&version_tmp, user_local_version_path(root)).map_err(|err| {
+        let _ = std::fs::remove_file(&version_tmp);
+        format!("could not write version marker: {err}")
+    })?;
+    Ok(dest)
+}
+
+/// Update the convenience `~/.local/bin/aspi-k` symlink after a user-local
+/// install (never overwrites an unrelated real file).
+fn update_user_bin_link(dest: &std::path::Path) {
+    if let Some(home) = home_dir() {
+        install_user_bin_link_at(&home.join(".local").join("bin"), dest);
+    }
+}
+
+/// Create/update `local_bin/aspi-k -> dest` unless a real file already exists
+/// there (never overwrite an unrelated user file).
+fn install_user_bin_link_at(local_bin: &std::path::Path, dest: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        let link = local_bin.join("aspi-k");
+        let existing = std::fs::symlink_metadata(&link).ok();
+        let is_symlink = existing
+            .as_ref()
+            .is_some_and(|meta| meta.file_type().is_symlink());
+        if existing.is_some() && !is_symlink {
+            return;
+        }
+        if std::fs::create_dir_all(local_bin).is_err() {
+            return;
+        }
+        if is_symlink {
+            let _ = std::fs::remove_file(&link);
+        }
+        let _ = std::os::unix::fs::symlink(dest, &link);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (local_bin, dest);
+    }
+}
+
+/// Download, verify (SHA-256), extract and atomically install the release
+/// binary. Uses the running binary's directory when writable, otherwise the
+/// user-local `~/.local/aspi-k` copy (system `.deb` installs).
 fn install_update(info: &UpdateInfo) -> Result<String, String> {
     let tmp = std::env::temp_dir().join(format!("aspi-k-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1362,21 +1572,21 @@ fn install_update(info: &UpdateInfo) -> Result<String, String> {
             .ok_or_else(|| "release archive has no aspi-k binary".to_string())?;
         let current = std::env::current_exe()
             .map_err(|err| format!("could not locate running executable: {err}"))?;
-        let staged = current.with_file_name(format!(".aspi-k-update-{}", std::process::id()));
-        let _ = std::fs::remove_file(&staged);
-        std::fs::copy(&binary, &staged)
-            .map_err(|err| format!("could not stage update at {}: {err}", staged.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
-                .map_err(|err| format!("could not chmod staged update: {err}"))?;
+        if executable_dir_is_writable(&current) {
+            replace_executable_at(&current, &binary)?;
+            Ok(format!("Installed {} — restart aspi-k to use it", info.tag))
+        } else {
+            let root = user_local_install_root().ok_or_else(|| {
+                "could not determine ~/.local/aspi-k for the user-local update".to_string()
+            })?;
+            let dest = install_to_user_local(&root, &binary, &info.tag)?;
+            update_user_bin_link(&dest);
+            Ok(format!(
+                "Installed {} to {} (system package untouched) — restart aspi-k; the launcher will use the updated copy automatically",
+                info.tag.trim(),
+                dest.display()
+            ))
         }
-        std::fs::rename(&staged, &current).map_err(|err| {
-            let _ = std::fs::remove_file(&staged);
-            format!("could not replace {}: {err}", current.display())
-        })?;
-        Ok(format!("Installed {} — restart aspi-k to use it", info.tag))
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     result
@@ -13290,14 +13500,19 @@ fn print_help() {
 }
 
 fn main() {
+    // If this is a non-writable system binary (e.g. .deb under /usr/bin) and a
+    // newer user-local update is installed, hand over to that binary before
+    // parsing flags or touching the window system.
+    maybe_reexec_user_local();
     // Handle CLI flags before touching the GPU/window system.
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let invoked_as_buff = std::env::args().next().is_some_and(|arg0| {
-        std::path::Path::new(&arg0)
-            .file_name()
-            .and_then(|name| name.to_str())
-            == Some("buff")
-    });
+    let invoked_as_buff = std::env::var_os("ASPI_K_INVOKED_AS_BUFF").is_some()
+        || std::env::args().next().is_some_and(|arg0| {
+            std::path::Path::new(&arg0)
+                .file_name()
+                .and_then(|name| name.to_str())
+                == Some("buff")
+        });
     if invoked_as_buff || raw.first().map(String::as_str) == Some("buff") {
         let rest: Vec<String> = if invoked_as_buff {
             raw
@@ -15126,5 +15341,112 @@ mod pane_scroll_tests {
                 let _ = pty.kill();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod user_local_update_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-update-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn user_local_reexec_selects_only_newer_copy_and_never_loops() {
+        let dir = temp_dir("reexec");
+        let root = dir.join("local");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let local_bin = user_local_binary_path(&root);
+        std::fs::write(&local_bin, b"binary").unwrap();
+        std::fs::write(user_local_version_path(&root), "v0.3.1\n").unwrap();
+        let system_bin = dir.join("system").join("aspi-k");
+        std::fs::create_dir_all(system_bin.parent().unwrap()).unwrap();
+        std::fs::write(&system_bin, b"binary").unwrap();
+
+        assert_eq!(
+            user_local_reexec_binary(&root, &system_bin, "0.3.0"),
+            Some(local_bin.clone())
+        );
+        assert_eq!(
+            user_local_reexec_binary(&root, &system_bin, "0.3.1"),
+            None,
+            "same version must let the system binary run"
+        );
+        assert_eq!(
+            user_local_reexec_binary(&root, &system_bin, "0.4.0"),
+            None,
+            "system update must take over"
+        );
+        assert_eq!(
+            user_local_reexec_binary(&root, &local_bin, "0.3.0"),
+            None,
+            "already running the user-local copy must not re-exec"
+        );
+        std::fs::remove_file(user_local_version_path(&root)).unwrap();
+        assert_eq!(user_local_reexec_binary(&root, &system_bin, "0.3.0"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_to_user_local_replaces_binary_and_writes_version() {
+        let dir = temp_dir("install");
+        let root = dir.join("aspi-k-local");
+        let new_binary = dir.join("downloaded-aspi-k");
+        std::fs::write(&new_binary, b"new-binary").unwrap();
+        let dest = install_to_user_local(&root, &new_binary, "v0.3.1").unwrap();
+        assert_eq!(dest, user_local_binary_path(&root));
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-binary");
+        assert_eq!(
+            std::fs::read_to_string(user_local_version_path(&root)).unwrap(),
+            "v0.3.1\n"
+        );
+        // A later update replaces the same stable path and marker.
+        std::fs::write(&new_binary, b"newer-binary").unwrap();
+        install_to_user_local(&root, &new_binary, "v0.3.2").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"newer-binary");
+        assert_eq!(
+            std::fs::read_to_string(user_local_version_path(&root)).unwrap(),
+            "v0.3.2\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executable_dir_probe_and_bin_link_behaviour() {
+        let dir = temp_dir("probe");
+        let exe = dir.join("aspi-k");
+        std::fs::write(&exe, b"binary").unwrap();
+        assert!(executable_dir_is_writable(&exe));
+
+        #[cfg(unix)]
+        {
+            let local_bin = dir.join("local-bin");
+            let dest = dir.join("real-aspi-k");
+            std::fs::write(&dest, b"binary").unwrap();
+            install_user_bin_link_at(&local_bin, &dest);
+            let link = local_bin.join("aspi-k");
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(std::fs::read_link(&link).unwrap(), dest);
+            // A real file is never overwritten.
+            std::fs::remove_file(&link).unwrap();
+            std::fs::write(&link, b"keep-me").unwrap();
+            install_user_bin_link_at(&local_bin, &dest);
+            assert_eq!(std::fs::read(&link).unwrap(), b"keep-me");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
