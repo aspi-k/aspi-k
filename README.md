@@ -155,7 +155,9 @@ The current tree implements the following and covers it with the test suite
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
-  **Scriptable startup + broadcast**: top-level/per-profile `startup_commands`
+  **Tiling layout presets**: palette commands arrange existing panes into equal
+  Columns, Rows, a 2-column grid, or Main + stack (spawns a second pane when
+  needed). **Scriptable startup + broadcast**: top-level/per-profile `startup_commands`
   sent once the shell integrates a prompt (OSC 133) or after an 800 ms fallback;
   session-only **broadcast input** mode routes keyboard/paste/IME to every pane
   in the active tab, toggled via palette/`toggle_broadcast` key/clickable
