@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Per-style font families**: added optional `[font] bold_family`,
+  `italic_family`, `bold_italic_family`; view selects them per cell style (with
+  bold-italic fallback chain, shaping cache keyed by family) and Font form
+  exposes the fields; config normalize tests.
 - **Follow-system light/dark themes**: added built-in `one-light` theme and
   `[theme] follow_system`, `light`, `dark` config fields; window appearance
   observer updates all panes live when the OS switches appearance; palette
