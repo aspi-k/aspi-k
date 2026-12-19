@@ -3,6 +3,11 @@
 # Emits OSC 7 (cwd), OSC 133 prompt marks (A/B/C/D) and exit codes.
 
 if [[ -o interactive ]]; then
+    if [[ -n "${__ASPI_K_ZSH_INTEGRATED:-}" ]]; then
+        return
+    fi
+    typeset -g __ASPI_K_ZSH_INTEGRATED=1
+
     autoload -Uz add-zsh-hook
 
     __aspi_k_precmd() {

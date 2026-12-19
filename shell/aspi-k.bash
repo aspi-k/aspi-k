@@ -6,6 +6,11 @@ if [[ $- != *i* ]]; then
     return
 fi
 
+if [[ -n "${__ASPI_K_BASH_INTEGRATED:-}" ]]; then
+    return
+fi
+__ASPI_K_BASH_INTEGRATED=1
+
 __aspi_k_precmd() {
     local ret=$?
     printf '\033]133;D;%s\007' "$ret"

@@ -26,6 +26,13 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Shell integration audit**: bash/zsh/fish integration scripts are now
+  idempotent when sourced twice; zsh `ZDOTDIR` wrappers expose the real
+  `ZDOTDIR` while sourcing user config files and restore the wrapper afterward;
+  remote `buff` bootstrap/status/uninstall resolve
+  `${XDG_CONFIG_HOME:-$HOME/.config}` consistently (including fish config) and
+  fish prompt wrapping handles a missing original prompt. Added bash runtime
+  idempotence test and wrapper content tests.
 - **Combining marks preserved**: `StyledCell` now carries attached zero-width
   characters (`Option<Arc<str>>`); combining marks and variation selectors are
   kept through `lines()`, `row_text()`, scrollback export, OSC 133 command
