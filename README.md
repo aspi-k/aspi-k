@@ -42,12 +42,70 @@ milliseconds without shipping a browser runtime.
 - **Correct.** A real VT emulator built on `alacritty_terminal`, with snapshot and
   OSC tests in CI, a headless `vttest` smoke runner, an `esctest2` subset in CI, a
   `cargo fuzz` target and a growing conformance matrix.
-- **Batteries included.** Tabs, splits, profiles (shell/SSH/serial), SSH tunnels,
-  single-file transfers over `ssh`, themes and importers, layouts, sessions,
-  settings UI, command palette, global hotkey/tray and self-update — without a
-  JavaScript/WASM plugin runtime.
+- **Batteries included.** Tabs, splits and layout presets, profiles (shell/SSH/
+  serial/raw TCP), SSH jump hosts/tunnels/connection tests, recursive file
+  transfers, output triggers, themes and importers, font controls, layouts and
+  session restore, settings UI, command palette, global hotkey/tray and
+  self-update — without a JavaScript/WASM plugin runtime.
 - **Yours.** No account, no telemetry, no cloud dependency; plain `config.toml`
   plus a settings panel for discoverability.
+
+## What's new in v0.2.0
+
+This release focuses on everyday terminal comfort, reliability and the remote
+workflows developers actually use — without turning the app into a browser.
+
+- **Easier text selection & copy/paste** — double-click smartly selects URLs,
+  paths, email addresses or words; triple-click selects a line; a keyboard copy
+  mode (`Ctrl+Shift+B`) lets you navigate and copy without a mouse.
+- **Better tabs, panes & workspaces** — one-click layout presets (columns, rows,
+  2-column grid, main + stack), saved layouts/session restore, per-tab session
+  logging and scrollback export.
+- **Faster typing across panes** — optional broadcast input sends what you type
+  to every pane in the current tab (great for updating several servers or
+  running the same command in multiple shells), with a clear red indicator.
+- **Starting work automatically** — profiles can run startup commands when the
+  shell is ready (for example, attach a tmux session or `cd` into a project).
+- **Remote connections made easier** — built-in SSH jump-host support, tunnel
+  retry, connection testing, recursive uploads/downloads using system `ssh`,
+  plus serial and raw TCP connection profiles.
+- **Notifications that help** — configurable output triggers can show a desktop
+  notification, ring the bell or request window attention when a build finishes,
+  an error appears, or any pattern you choose shows up in terminal output.
+- **Appearance that fits you** — automatic light/dark switching following the OS,
+  five built-in themes, custom fonts for bold/italic text, Nerd Font symbol
+  mapping, OpenType feature toggles, and a minimum-contrast option for better
+  readability.
+- **Modern terminal compatibility** — better emoji/ZWJ handling (mode 2027),
+  large/small text blocks (OSC 66), richer iTerm2 compatibility (variables,
+  badges and attention requests), improved kitty keyboard support, and fixes
+  for combining marks and scroll-region behavior.
+- **Lower idle cost & more reliable releases** — idle CPU was roughly halved,
+  the test suite grew to 278 tests, Wayland global hotkey support uses the
+  standard desktop portal, packages carry AppStream metadata/checksums, and
+  update checks now compare version numbers correctly.
+- **Clear scope** — v0.2.0 is English-only and deliberately does not include
+  bidi/RTL, native SFTP/key vault, Telnet negotiation, ZMODEM, a native
+  multiplexer, macOS native menu/tray/dock hooks, inline images or Windows.
+  See [What's not included](#not-included-in-v020) below.
+
+For the complete technical change list see the
+[`v0.2.0` changelog](https://github.com/aspi-k/aspi-k/blob/main/CHANGELOG.md#020---2026-12-19).
+
+## At a glance
+
+| I want to… | aspi-k gives you |
+|---|---|
+| Run shells, SSH, serial or raw TCP sessions | Tabs/splits with shell, SSH (jump hosts, tunnels, connection test), serial and raw TCP profiles |
+| Copy output without fighting the mouse | Drag selection, smart double-click/triple-click, keyboard copy mode, link/path hints, PRIMARY selection and middle-click paste |
+| Organize lots of work | Tabs, splits, draggable dividers, layout presets, named layouts, session/window restore, tab colours/positions |
+| Connect and move files remotely | System `ssh` (honours `~/.ssh/config`/agent), tunnels, recursive tar uploads/downloads, `buff` remote shell helpers |
+| Get notified when something happens | Regex output triggers → desktop notification, bell or attention; OSC notifications/badges |
+| Work with many servers at once | Broadcast input to all panes in the active tab; startup commands per profile |
+| Make it look and read right | Built-in themes + importers, follow OS light/dark, per-style fonts, Nerd Font symbol maps, OpenType features, minimum contrast |
+| Use modern terminal apps | Kitty keyboard protocol, emoji/ZWJ clustering mode 2027, OSC 66 text sizing, iTerm2 OSC 1337, truecolor, hyperlinks, mouse protocols |
+| Automate it | CLI launch flags, Unix-socket IPC commands, plain `config.toml` hot reload, startup commands, output triggers, `buff` CLI |
+| Install and update easily | Linux `.deb`/`.AppImage`/tarball, macOS DMG/tarballs, shell installer, per-user desktop integration, verified self-update |
 
 ## How aspi-k compares
 
@@ -92,7 +150,7 @@ only to compare orders of magnitude.
 
 | Terminal | Stack | Platforms | Rendering | Idle RAM (est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
 |---|---|---|---|---|---|---|---|---|---|
-| **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits | ✅ shell, SSH, serial; tunnels; ssh file transfers | `config.toml` + settings panel | ❌ no plugin runtime (CLI/IPC + `buff` helper only) |
+| **aspi-k v0.2.0** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~80–150 MB | ~25–40 MB | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
 | Alacritty | Rust + OpenGL | Linux, macOS, Windows, BSD | GPU (OpenGL) | ~30–70 MB | ~15–30 MB | ❌ external multiplexer | shell via config/CLI | text config only | ❌ |
 | xterm | C / X11 | Linux, macOS (XQuartz), BSD | CPU (X11/Xft) | ~5–20 MB | ~2–5 MB | ❌ multiple windows | shell only | X resources / CLI | ❌ |
 | kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
@@ -112,6 +170,29 @@ only to compare orders of magnitude.
 package sizes differ from unpacked sizes (the `.deb` is much smaller compressed
 than the installed binary + assets).
 
+### Capability comparison by category
+
+The table above covers the big-picture positioning; this one highlights the
+v0.2.0 capabilities where aspi-k differentiates. It groups peers by category
+rather than scoring every terminal individually — use the individual project
+docs for exact current details.
+
+| Capability | **aspi-k v0.2.0** | GPU minimalists (Alacritty, foot, Rio) | Power tools (kitty, WezTerm, Ghostty) | Desktop terminals (Konsole, GNOME Terminal, iTerm2, Terminal.app) | Electron terminals (Tabby, Hyper) |
+|---|---|---|---|---|---|
+| Tabs, splits, layout presets, saved layouts | ✅ built in | ❌ usually via tmux/WM | ✅ tabs/splits; presets vary | ✅/~ tabs/splits; presets vary | ✅ tabs/splits |
+| Shell, SSH, serial and raw TCP profiles | ✅ all built in | ❌ shell/CLI only | ~ shell/SSH/domains; serial in WezTerm | ~ shell/SSH; serial varies | ✅ shell/SSH/serial/telnet (Tabby) |
+| SSH jump hosts, tunnel retry, connection test, recursive file transfers | ✅ built in via system ssh | ❌ | ~ SSH/domains; not all built in | ~ via SSH config/CLI/plugins | ✅ built in (Tabby) |
+| Smart double-click/triple-click selection, keyboard copy mode, link hints | ✅ | ❌/~ basic selection | ~ selection; copy modes vary | ~ selection | ~ basic selection |
+| Output triggers (notification/bell/attention), desktop notifications, badges | ✅ regex triggers + OSC notifications/badges | ❌/~ terminal OSC only | ~ notifications; triggers vary | ~ notifications; iTerm2 has triggers | ~ notifications/plugins |
+| Theme/font controls: follow OS light/dark, per-style families, Nerd Font symbol maps, OpenType features, minimum contrast | ✅ all built in | ~ basic theme/font config | ✅ extensive theme/font config | ✅/~ GUI/custom config | ✅/~ GUI/config |
+| Kitty keyboard, emoji/ZWJ mode 2027, OSC 66 text sizing, iTerm2 OSC 1337 | ✅ (mode 2027 opt-in; OSC 66 multi-cell editing approximate) | ❌ often minimal | ✅ kitty; ~ WezTerm/Ghostty | ❌/~ varies | ❌/~ varies |
+| Scripting/automation without a plugin runtime | ✅ `config.toml`, CLI/IPC, startup commands, broadcast, triggers, `buff` | ~ config/CLI | ✅ config/Lua/kittens (plugin/runtime features) | ~ config/CLI/AppleScript/Python (iTerm2) | ✅ JS plugins |
+| No embedded browser runtime / small native binary | ✅ | ✅ | ✅ | ✅/~ | ❌ Electron/Chromium |
+
+Legend: ✅ built in · ~ partial/via external tool/config/plugin · ❌ not built in.
+This matrix is a rough guide as of v0.2.0 and reflects each project's default
+distribution; plugins and external tools can close many gaps for other terminals.
+
 ### Choosing between them
 
 - Want the smallest, fastest single-terminal renderer? **Alacritty**, **foot** or
@@ -130,7 +211,11 @@ plugin/JS runtime, cloud sync, AI assistant, or sixel/kitty inline graphics
 (explicitly excluded as a non-goal), and the macOS builds are not notarised yet.
 See [Roadmap](#roadmap) for the current priorities.
 
-## What works today
+## Detailed feature & protocol reference
+
+This section is the technical reference for power users and terminal
+application developers. The plain-language overview is above; full release
+details are in [`CHANGELOG.md`](CHANGELOG.md).
 
 The current tree implements the following and covers it with the test suite
 (v0.2.0):
@@ -213,20 +298,20 @@ The current tree implements the following and covers it with the test suite
   shell-style quoting, cwd, env, forwarding specs and groups),
   "save current shell as profile" (captures shell, SSH target or serial device).
 - **Settings panel** — tabbed editor (General / Profiles / Appearance / Layouts /
-  Keys): theme/font size/family/fallbacks, theme import and colour overrides with
-  validation, palette preview swatches, monospace font family picker, profile
-  CRUD (shell, SSH target, serial device/baud, forwards, group, args, cwd, env,
-  default, duplicate, delete) with ↑/↓ profile reordering and Export / Import
-  profiles, saved layouts list
-  with Load / Default / Rename / Delete / Save-as / Export / Import, keybinding
+  Keys): theme/font size/family/fallbacks, follow-system theme toggle, theme
+  import and colour overrides with validation, palette preview swatches,
+  monospace font family picker, minimum contrast, symbol maps, OpenType
+  features, per-style bold/italic families, output triggers editor, profile CRUD
+  (shell, SSH target, serial device/baud, raw TCP target, forwards, jump host,
+  group, args, cwd, env, startup commands, default, duplicate, delete) with ↑/↓
+  profile reordering and Export / Import profiles, saved layouts list with Load /
+  Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
-  profile/layout, clipboard-read / ligatures / window-opacity / window-blur
-  controls, live form validation warnings (duplicate profile name, bad
-  env/args/ANSI/hex, missing or unparsable theme import, empty font family),
-  open config file/folder, export/import configuration to/from a path, reset
-  configuration to defaults (confirmed), layout overwrite confirmation, config
-  error display, copy-on-select / audible-bell toggles, tab bar
-  position/compact/colour controls; writes through to `config.toml`.
+  profile/layout, clipboard-read / ligatures / copy-on-select / audible-bell /
+  window-opacity / window-blur controls, live form validation warnings, open
+  config file/folder, export/import config, reset to defaults, copy-on-select /
+  audible-bell toggles and tab bar position/compact/colour controls; writes
+  through to `config.toml`.
 - **Serial profiles** — `serial = "/dev/ttyUSB0"`, `baud = 115200` in a profile
   opens a raw serial console in a tab (default 115200; `baud` clamped on load).
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
@@ -305,15 +390,27 @@ The current tree implements the following and covers it with the test suite
 **SSH** profiles launch system `ssh` (so `~/.ssh/config`, agents, keys and
 known_hosts work) and can run an optional `remote_command` (e.g. `tmux attach`);
 port forwarding uses background `ssh -N` and remote file copy streams over `ssh`.
-Serial profiles open `/dev/tty*`/COM-style devices directly. **Not in v0.2.0 (removed/documented scope):** native `russh`/SFTP/key vault,
-Telnet protocol negotiation, bidi/RTL (English-only target), ZMODEM, native
-multiplexer/remote domains, macOS native menu/tray/dock badge/Secure Keyboard
-Entry (GPUI AppKit API gap), and Windows. Full `esctest2` coverage is not
-claimed (a gated 160-test subset plus `vttest` run in CI); OSC 66 multi-cell
-editing semantics are approximate, GPUI Linux strips physical keypad `kp_`
-prefixes, and emoji/ZWJ clustering requires mode 2027. Signed/notarised macOS
-builds need Apple credentials.
-Inline graphics (Sixel/Kitty) are an explicit non-goal.
+Serial profiles open `/dev/tty*`/COM-style devices directly.
+
+### Not included in v0.2.0
+
+- Native `russh`/SFTP file browser/key vault — use system `ssh` + `buff` (already
+  supports `~/.ssh/config`, agents, jump hosts, tunnels and transfers).
+- Telnet protocol negotiation — raw TCP profiles are supported instead.
+- Bidi/RTL text reordering — aspi-k is targeting English.
+- ZMODEM transfer integration — use `buff transfer`/`scp`/`rsync` or run `sz`/`rz`
+  manually inside a terminal.
+- Native multiplexer/remote session domains — use `tmux`/`zellij`/`screen`.
+- macOS native menu bar/tray/dock badge/Secure Keyboard Entry — documented in
+  [`docs/PLATFORM.md`](docs/PLATFORM.md); GPUI 0.3 lacks these AppKit hooks.
+- Windows support/installers.
+- Inline graphics (Sixel/Kitty/iTerm2), plugin runtimes, cloud sync, AI/accounts.
+
+Known technical limitations: the CI `esctest2` suite is a gated 160-test subset
+(not the full suite); OSC 66 multi-cell editing/cursor-block semantics are
+approximate; GPUI on Linux strips physical keypad `kp_` prefixes; emoji/ZWJ
+clustering requires mode 2027; signed/notarised macOS builds require Apple
+credentials (current DMGs are unsigned).
 
 ## Configuration
 
