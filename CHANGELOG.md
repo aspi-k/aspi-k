@@ -26,6 +26,12 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Startup commands + broadcast input**: added top-level and per-profile
+  `startup_commands` (sent on first OSC 133 prompt or 800 ms fallback; Profile
+  form `\n`-separated editor/validation), and session-only broadcast input mode
+  routing keyboard/paste/IME/IPC send-text to all panes in the active tab with
+  palette action, `toggle_broadcast` key action, and clickable tab-strip
+  `BROADCAST` indicator; tests and local startup smoke.
 - **Mode 2027 grapheme clustering**: added DECSET 2027 state (reset on
   RIS/DECSTR, queryable via `Terminal::grapheme_clustering`); when active,
   printable text goes through a streaming UTF-8 decoder + Unicode grapheme

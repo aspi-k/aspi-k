@@ -103,6 +103,9 @@ pub struct Config {
     pub audible_bell: bool,
     /// Regex triggers matched against terminal output lines.
     pub triggers: Vec<Trigger>,
+    /// Commands sent to each new local shell once its prompt is ready (or after
+    /// a short fallback delay).
+    pub startup_commands: Vec<String>,
 }
 
 impl Default for Config {
@@ -123,6 +126,7 @@ impl Default for Config {
             copy_on_select: false,
             audible_bell: false,
             triggers: Vec::new(),
+            startup_commands: Vec::new(),
         }
     }
 }
@@ -275,6 +279,8 @@ impl Config {
             triggers.push(trigger);
         }
         self.triggers = triggers;
+        self.startup_commands =
+            normalize_startup_commands(std::mem::take(&mut self.startup_commands));
         for profile in self.profiles.values_mut() {
             for slot in [
                 &mut profile.shell,
@@ -307,6 +313,8 @@ impl Config {
                 .filter(|spec| !spec.is_empty())
                 .map(str::to_string)
                 .collect();
+            profile.startup_commands =
+                normalize_startup_commands(std::mem::take(&mut profile.startup_commands));
         }
         let mut seen = std::collections::BTreeSet::new();
         let mut order = Vec::new();
@@ -363,6 +371,10 @@ pub struct Profile {
     pub cwd: Option<String>,
     /// Extra environment variables; the parent environment is inherited.
     pub env: BTreeMap<String, String>,
+    /// Commands sent once the shell/remote prompt is ready (after OSC 133 or a
+    /// short fallback delay). Empty inherits top-level `startup_commands` for
+    /// local shells.
+    pub startup_commands: Vec<String>,
 }
 
 impl Profile {
@@ -450,6 +462,16 @@ impl Default for TabsStyle {
             inactive_color: None,
         }
     }
+}
+
+fn normalize_startup_commands(commands: Vec<String>) -> Vec<String> {
+    commands
+        .into_iter()
+        .map(|command| command.trim().to_string())
+        .filter(|command| !command.is_empty())
+        .take(32)
+        .map(|command| truncate_config_text(&command, 1024))
+        .collect()
 }
 
 fn truncate_config_text(text: &str, max: usize) -> String {
@@ -672,6 +694,7 @@ pub fn default_keys() -> BTreeMap<String, String> {
         ("search", "ctrl-shift-f"),
         ("link_hints", "ctrl-shift-h"),
         ("copy_mode", "ctrl-shift-b"),
+        ("toggle_broadcast", ""),
         ("command_palette", "ctrl-shift-space"),
         ("zoom_in", "ctrl-="),
         ("zoom_out", "ctrl--"),
@@ -1184,6 +1207,18 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn startup_commands_parse_for_config_and_profiles() {
+        let mut cfg = parse(
+            "startup_commands = [\"  echo top  \", \"\", \"ls\"]\n\n[profiles.work]\nstartup_commands = [\"tmux attach\", \"  \"]\n",
+        )
+        .unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.startup_commands, vec!["echo top", "ls"]);
+        assert_eq!(cfg.profiles["work"].startup_commands, vec!["tmux attach"]);
+        assert!(default_keys().contains_key("toggle_broadcast"));
     }
 
     #[test]
