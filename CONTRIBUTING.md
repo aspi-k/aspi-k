@@ -42,6 +42,21 @@ cargo test --workspace --locked
 > **GPU requirement.** GPUI needs Metal on macOS and Vulkan (or a working XWayland)
 > on Linux. Headless CI runs `vt`-only tests; `view` tests need a display.
 
+## Website
+
+The public site at [aspi-k.com](https://aspi-k.com) lives in [`website/`](website/)
+(Astro + Starlight, deployed on Cloudflare Pages). The root Markdown docs are the
+source of truth; `website/scripts/sync-docs.mjs` imports them at build time.
+
+```bash
+npm --prefix website ci
+npm --prefix website run dev     # local preview
+npm --prefix website run build   # sync docs + build + internal link check
+```
+
+See [`website/README.md`](website/README.md) for the Cloudflare Pages and Email
+Routing setup.
+
 ## House rules
 
 1. **`vt` and `pty` must never depend on GPUI**, directly or transitively. This is
