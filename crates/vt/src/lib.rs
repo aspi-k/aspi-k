@@ -503,6 +503,12 @@ pub struct Terminal {
     last_exit: Option<i32>,
     cwd: Option<String>,
     progress: Option<Progress>,
+    /// iTerm2 OSC 1337 user variables (`SetUserVar`).
+    user_vars: std::collections::BTreeMap<String, String>,
+    /// iTerm2 OSC 1337 badge format (`SetBadgeFormat`).
+    badge: Option<String>,
+    /// Pending OSC 1337 `RequestAttention` request.
+    attention_requested: bool,
     clipboard_stores: Vec<String>,
     clipboard_loads: Vec<u8>,
     commands: Vec<CommandBlock>,
@@ -624,6 +630,9 @@ impl Terminal {
             last_exit: None,
             cwd: None,
             progress: None,
+            user_vars: std::collections::BTreeMap::new(),
+            badge: None,
+            attention_requested: false,
             clipboard_stores: Vec::new(),
             clipboard_loads: Vec::new(),
             commands: Vec::new(),
@@ -1195,6 +1204,40 @@ impl Terminal {
                     }
                 }
             }
+        } else if let Some(rest) = payload.strip_prefix("1337;") {
+            if let Some(rest) = rest.strip_prefix("SetUserVar=")
+                && let Some((name, encoded)) = rest.split_once('=')
+            {
+                let name = name.trim();
+                if !name.is_empty()
+                    && name.len() <= 64
+                    && let Some(bytes) = base64_decode(encoded.trim())
+                {
+                    if !self.user_vars.contains_key(name)
+                        && self.user_vars.len() >= 64
+                        && let Some(oldest) = self.user_vars.keys().next().cloned()
+                    {
+                        self.user_vars.remove(&oldest);
+                    }
+                    let value = String::from_utf8_lossy(&bytes).into_owned();
+                    self.user_vars
+                        .insert(name.to_string(), truncate_chars(&value, 1024));
+                }
+            } else if let Some(encoded) = rest.strip_prefix("SetBadgeFormat=") {
+                if let Some(bytes) = base64_decode(encoded.trim()) {
+                    let text = truncate_chars(&String::from_utf8_lossy(&bytes), 256);
+                    self.badge = (!text.is_empty()).then_some(text);
+                }
+            } else if let Some(path) = rest.strip_prefix("CurrentDir=") {
+                let path = path.trim();
+                if !path.is_empty() && path.len() <= MAX_CWD_BYTES {
+                    self.cwd = Some(path.to_string());
+                }
+            } else if let Some(mode) = rest.strip_prefix("RequestAttention=")
+                && matches!(mode.trim(), "yes" | "once")
+            {
+                self.attention_requested = true;
+            }
         } else if let Some(rest) = payload.strip_prefix("133;") {
             if rest.starts_with('A') {
                 self.prompts.push(cursor.0);
@@ -1347,6 +1390,31 @@ impl Terminal {
     #[must_use]
     pub fn prompt_lines(&self) -> &[i32] {
         &self.prompts
+    }
+
+    /// iTerm2 user variables set via OSC 1337 `SetUserVar`.
+    #[must_use]
+    pub fn user_vars(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.user_vars
+    }
+
+    /// A single OSC 1337 user variable.
+    #[must_use]
+    pub fn user_var(&self, name: &str) -> Option<&str> {
+        self.user_vars.get(name).map(String::as_str)
+    }
+
+    /// Current OSC 1337 badge text (with `\(session.userVar.NAME)` expanded).
+    #[must_use]
+    pub fn badge(&self) -> Option<String> {
+        self.badge
+            .as_ref()
+            .map(|raw| expand_badge(raw, &self.user_vars))
+    }
+
+    /// True once if the application requested window attention via OSC 1337.
+    pub fn take_attention_request(&mut self) -> bool {
+        std::mem::take(&mut self.attention_requested)
     }
 
     /// Exit code from the last OSC 133;D report, if the shell emits one.
@@ -1512,6 +1580,9 @@ impl Terminal {
         self.last_exit = None;
         self.cwd = None;
         self.progress = None;
+        self.user_vars.clear();
+        self.badge = None;
+        self.attention_requested = false;
         self.command_start = None;
         self.commands.clear();
         self.clipboard_stores.clear();
@@ -2515,6 +2586,34 @@ fn indexed_color(index: u8, palette: &Palette) -> Rgb {
             Rgb::new(g, g, g)
         }
     }
+}
+
+/// Expand iTerm2 badge interpolation for user variables.
+fn expand_badge(raw: &str, vars: &std::collections::BTreeMap<String, String>) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(pos) = rest.find("\\(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        let Some(end) = after.find(')') else {
+            out.push_str("\\(");
+            rest = after;
+            break;
+        };
+        let expr = &after[..end];
+        if let Some(name) = expr.strip_prefix("session.userVar.")
+            && let Some(value) = vars.get(name)
+        {
+            out.push_str(value);
+        } else {
+            out.push_str("\\(");
+            out.push_str(expr);
+            out.push(')');
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Keep at most `max` characters, preserving valid UTF-8.
@@ -4288,5 +4387,48 @@ mod select_range_tests {
         t.select_range((1, 5), (0, 6));
         assert_eq!(t.selection_text().as_deref(), Some("world\nsecond"));
         assert_eq!(t.selection_bounds(), Some(((0, 6), (1, 5))));
+    }
+}
+
+#[cfg(test)]
+mod osc1337_tests {
+    use super::*;
+
+    fn osc(rest: &str) -> String {
+        format!("\x1b]1337;{rest}\x07")
+    }
+
+    #[test]
+    fn user_vars_badge_cwd_and_attention_round_trip_and_reset() {
+        let mut t = Terminal::new(20, 4, 10);
+        let foo = base64_encode(b"alpha");
+        let bar = base64_encode(b"beta");
+        t.feed(osc(&format!("SetUserVar=foo={foo}")).as_bytes());
+        t.feed(osc(&format!("SetUserVar=foo={bar}")).as_bytes());
+        assert_eq!(t.user_var("foo"), Some("beta"));
+        assert_eq!(t.user_vars().len(), 1);
+
+        let badge = base64_encode(br"dev \(session.userVar.foo)");
+        t.feed(osc(&format!("SetBadgeFormat={badge}")).as_bytes());
+        assert_eq!(t.badge().as_deref(), Some("dev beta"));
+
+        t.feed(osc("CurrentDir=/tmp/project").as_bytes());
+        assert_eq!(t.cwd(), Some("/tmp/project"));
+        t.feed(osc("RequestAttention=yes").as_bytes());
+        assert!(t.take_attention_request());
+        assert!(!t.take_attention_request());
+
+        // Invalid base64 and empty badge clear/ignore cleanly.
+        t.feed(osc("SetBadgeFormat=!!!not-base64!!!").as_bytes());
+        assert_eq!(t.badge().as_deref(), Some("dev beta"));
+        let empty = base64_encode(b"");
+        t.feed(osc(&format!("SetBadgeFormat={empty}")).as_bytes());
+        assert_eq!(t.badge(), None);
+
+        t.feed(osc("RequestAttention=yes").as_bytes());
+        t.reset();
+        assert_eq!(t.badge(), None);
+        assert!(t.user_vars().is_empty());
+        assert!(!t.take_attention_request());
     }
 }

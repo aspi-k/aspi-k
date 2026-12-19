@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **OSC 1337 iTerm2 integration**: parses `SetUserVar` (base64 values, bounded
+  map), `SetBadgeFormat` (base64, user-var interpolation, tab-strip badge chip
+  with sanitisation), `CurrentDir`, and `RequestAttention` (requests window
+  attention without audible bell); reset clears state; VT and display tests.
 - **Smart selection**: double-click now selects URLs/paths/emails/IPs/words
   smartly (delimiter/trailing-punctuation aware), triple-click selects the line
   to its last non-blank cell; added `Terminal::select_range` for inclusive

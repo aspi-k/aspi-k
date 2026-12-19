@@ -379,6 +379,21 @@ fn display_title(raw: &str) -> String {
     out
 }
 
+/// Sanitize/truncate an OSC 1337 badge for the tab strip.
+fn display_badge(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= 18 {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(17).collect();
+    out.push('…');
+    out
+}
+
 /// Split an SSH destination `[user@]host[:port]` into the argument handed to
 /// `ssh` and an optional port (`-p`). Handles bracketed IPv6 literals.
 fn parse_ssh_target(target: &str) -> (String, Option<String>) {
@@ -3938,6 +3953,11 @@ impl TerminalApp {
                                 if app.config.audible_bell {
                                     play_audible_bell();
                                 }
+                                ATTENTION_REQUESTED
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                            if pane.term.take_attention_request() {
+                                changed = true;
                                 ATTENTION_REQUESTED
                                     .store(true, std::sync::atomic::Ordering::SeqCst);
                             }
@@ -11089,6 +11109,12 @@ impl TerminalApp {
                 let progress = self.tabs[index].focused().term.progress();
                 let bell = self.tabs[index].focused().bell;
                 let logging = self.tabs[index].focused().log_file.is_some();
+                let badge = self.tabs[index]
+                    .focused()
+                    .term
+                    .badge()
+                    .map(|raw| display_badge(&raw))
+                    .filter(|text| !text.is_empty());
                 div()
                     .id(SharedString::from(format!("tab-{index}")))
                     .role(Role::Tab)
@@ -11204,6 +11230,17 @@ impl TerminalApp {
                                 .bg(rgb(0x004a_1f24))
                                 .text_color(rgb(0x00ff_b4b4))
                                 .child("REC"),
+                        )
+                    })
+                    .when_some(badge, |tab, badge| {
+                        tab.child(
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .rounded(px(3.0))
+                                .bg(rgb(0x002a_3f52))
+                                .text_color(rgb(0x0084_c9f0))
+                                .child(SharedString::from(badge)),
                         )
                     })
                     .when_some(progress, |tab, progress| {
@@ -12880,6 +12917,16 @@ mod keymap_tests {
             kitty("f35", 1, 1).as_deref(),
             Some(b"\x1b[57398u".as_slice())
         );
+    }
+
+    #[test]
+    fn badge_display_sanitizes_and_truncates() {
+        assert_eq!(display_badge("  dev\n  box "), "dev box");
+        assert_eq!(
+            display_badge("abcdefghijklmnopqrstuv"),
+            "abcdefghijklmnopq…"
+        );
+        assert_eq!(display_badge("   "), "");
     }
 
     #[test]

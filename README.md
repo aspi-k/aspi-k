@@ -145,7 +145,9 @@ The current tree implements the following and covers it with the test suite
   alternate keys, associated text, keypad/media functional keys, compose/
   dead-key text handling), combining marks/variation selectors preserved in
   snapshots, shaping and exports, **OSC 52 clipboard** (writes always; reads
-  opt-in via `clipboard_read`), **OSC 133 command blocks** (command text,
+  opt-in via `clipboard_read`), **OSC 1337 iTerm2 integration** (SetUserVar,
+  SetBadgeFormat with `\(session.userVar.NAME)` expansion, CurrentDir and
+  RequestAttention), **OSC 133 command blocks** (command text,
   prompt/output anchors, exit code; palette can copy last command/output or
   scroll to output), SGR underline variants (single/double/curly/dotted/dashed)
   and strikethrough rendering, **ligature toggle** (`[font] ligatures`), **visual bell**
