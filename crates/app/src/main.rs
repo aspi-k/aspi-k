@@ -1379,6 +1379,41 @@ fn install_update(info: &UpdateInfo) -> Result<String, String> {
     result
 }
 
+fn parse_version_parts(value: &str) -> (Vec<u64>, bool) {
+    let trimmed = value.trim().trim_start_matches(['v', 'V']);
+    let (core, suffix) = trimmed
+        .split_once('+')
+        .map_or((trimmed, ""), |(core, build)| (core, build));
+    let _ = suffix;
+    let (core, prerelease) = core.split_once('-').unwrap_or((core, ""));
+    let parts = core
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect();
+    (parts, !prerelease.is_empty())
+}
+
+/// True when `latest` is a newer semantic version than `current` (numeric
+/// comparison; release beats prerelease of the same core version).
+fn version_is_newer(latest: &str, current: &str) -> bool {
+    let (a, a_pre) = parse_version_parts(latest);
+    let (b, b_pre) = parse_version_parts(current);
+    let len = a.len().max(b.len());
+    for index in 0..len {
+        match a
+            .get(index)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&b.get(index).copied().unwrap_or(0))
+        {
+            std::cmp::Ordering::Greater => return true,
+            std::cmp::Ordering::Less => return false,
+            std::cmp::Ordering::Equal => {}
+        }
+    }
+    !a_pre && b_pre
+}
+
 /// Parse `tag_name` from a GitHub release JSON response.
 #[cfg(test)]
 fn latest_release_tag(json: &str) -> Result<String, String> {
@@ -6857,11 +6892,10 @@ impl TerminalApp {
                 let url = "https://api.github.com/repos/aspi-k/aspi-k/releases/latest";
                 let body = run_capture("curl", &["-fsSL", "--max-time", "10", url])?;
                 let info = parse_release_for_asset(&String::from_utf8_lossy(&body), &asset_name)?;
-                let latest = info.tag.trim_start_matches(['v', 'V']);
-                if latest == env!("CARGO_PKG_VERSION") {
-                    Ok(None)
-                } else {
+                if version_is_newer(&info.tag, env!("CARGO_PKG_VERSION")) {
                     Ok(Some(info))
+                } else {
+                    Ok(None)
                 }
             })();
             let _ = tx.send(UpdateOutcome::Checked(result));
@@ -12854,12 +12888,11 @@ fn main() {
             .and_then(|body| parse_release_for_asset(&String::from_utf8_lossy(&body), &asset_name));
         match result {
             Ok(info) => {
-                let latest = info.tag.trim_start_matches(['v', 'V']);
                 let current = env!("CARGO_PKG_VERSION");
-                if latest == current {
-                    println!("aspi-k {current} is up to date");
-                } else {
+                if version_is_newer(&info.tag, current) {
                     println!("update available: {} (current v{current})", info.tag);
+                } else {
+                    println!("aspi-k {current} is up to date");
                 }
             }
             Err(err) => {
@@ -13513,6 +13546,17 @@ mod keymap_tests {
             .unwrap(),
             vec!["-o", "BatchMode=yes", "-p", "2222", "u@h"]
         );
+    }
+
+    #[test]
+    fn version_comparison_handles_newer_equal_older_and_prerelease() {
+        assert!(version_is_newer("v0.2.0", "0.1.0"));
+        assert!(version_is_newer("0.10.0", "0.9.9"));
+        assert!(!version_is_newer("v0.1.0", "0.2.0"));
+        assert!(!version_is_newer("0.2.0", "0.2.0"));
+        assert!(version_is_newer("v0.2.0", "0.2.0-rc.1"));
+        assert!(!version_is_newer("v0.2.0-rc.1", "0.2.0"));
+        assert!(!version_is_newer("0.2.0", "0.2.0+build"));
     }
 
     #[test]

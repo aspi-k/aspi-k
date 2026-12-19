@@ -17,8 +17,8 @@ Tabs · splits · profiles · themes · layouts — without shipping a browser.
 
 > ## Status
 >
-> **v0.1.0 is released** — see [What works today](#what-works-today) and the
-> [GitHub release](https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0)
+> **v0.2.0 is released** — see [What works today](#what-works-today) and the
+> [GitHub release](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0)
 > (Linux/macOS tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
 > The project is still early-stage: expect rough edges and missing advanced
 > emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) or pick up a
@@ -133,7 +133,7 @@ See [Roadmap](#roadmap) for the current priorities.
 ## What works today
 
 The current tree implements the following and covers it with the test suite
-(features added after v0.1.0 ship in the next release):
+(v0.2.0):
 
 - **Terminal core** — `alacritty_terminal`-backed grid and scrollback, selection
   (including select-all across scrollback, double-click smart selection of
@@ -305,12 +305,14 @@ The current tree implements the following and covers it with the test suite
 **SSH** profiles launch system `ssh` (so `~/.ssh/config`, agents, keys and
 known_hosts work) and can run an optional `remote_command` (e.g. `tmux attach`);
 port forwarding uses background `ssh -N` and remote file copy streams over `ssh`.
-Serial profiles open `/dev/tty*`/COM-style devices directly. **Not yet:** a native
-`russh`/SFTP protocol stack with an embedded file browser and key vault, full
-`esctest` suite coverage (a curated `esctest2` subset plus the `vttest` smoke
-runner are in CI), full ZWJ/grapheme emoji clustering (ZWJ sequences currently
-render as separate emoji cells), signed/notarised macOS builds, and Windows
-support/testing.
+Serial profiles open `/dev/tty*`/COM-style devices directly. **Not in v0.2.0 (removed/documented scope):** native `russh`/SFTP/key vault,
+Telnet protocol negotiation, bidi/RTL (English-only target), ZMODEM, native
+multiplexer/remote domains, macOS native menu/tray/dock badge/Secure Keyboard
+Entry (GPUI AppKit API gap), and Windows. Full `esctest2` coverage is not
+claimed (a gated 160-test subset plus `vttest` run in CI); OSC 66 multi-cell
+editing semantics are approximate, GPUI Linux strips physical keypad `kp_`
+prefixes, and emoji/ZWJ clustering requires mode 2027. Signed/notarised macOS
+builds need Apple credentials.
 Inline graphics (Sixel/Kitty) are an explicit non-goal.
 
 ## Configuration
@@ -519,7 +521,7 @@ try tabs, splits, profiles, themes, settings and sessions._
 Release builds are produced by `cargo-dist` from a `v*` tag and published on
 [GitHub Releases](https://github.com/aspi-k/aspi-k/releases); the `Release
 packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets (see
-[v0.1.0](https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0)). Linux needs
+[v0.2.0](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0)). Linux needs
 Vulkan/EGL plus Wayland or X11 libraries installed by your distribution.
 
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
@@ -535,7 +537,7 @@ useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 Version and source link are also shown in the settings panel (General → About).
 
 ```bash
-# Linux x86_64 / macOS arm64 or x86_64 (v0.1.0)
+# Linux x86_64 / macOS arm64 or x86_64 (v0.2.0)
 curl --proto '=https' --tlsv1.2 -LsSf \
   https://github.com/aspi-k/aspi-k/releases/latest/download/aspi-k-installer.sh | sh
 ```
@@ -582,7 +584,7 @@ cargo build --release -p aspi-k
 | **M4** — splits, palette, settings, session restore | ✅ |
 | **M4b** — packaging + **v0.1.0** | ✅ released (tarballs, deb, AppImage, dmg) |
 | **M5** — SSH, serial, hotkey/tray | ✅ system-ssh profiles/tunnels + `buff` remote setup/transfers, serial via `serial2`, toggle/hotkey/tray |
-| **Post-v0.1.0 focus** | ✅ features through rows O–AZ shipped; **scope frozen** — final phase is manual validation + v0.2.0 release; bidi/RTL, native SFTP, Telnet negotiation, macOS AppKit UI, ZMODEM, native mux and cosmetics removed from scope |
+| **v0.2.0** | 🚀 released: post-v0.1.0 features through rows O–AZ, Phase 1 validation recorded, final scope frozen (bidi/RTL, native SFTP, Telnet negotiation, macOS AppKit UI, ZMODEM, native mux, cosmetics removed) |
 | **Explicit non-goals** | ❌ Sixel/Kitty inline graphics/animations, plugin/JS/Python runtime, cloud sync, AI, Windows parity |
 
 Full detail, including what is explicitly *out* of scope: [`ARCHITECTURE.md`](ARCHITECTURE.md)

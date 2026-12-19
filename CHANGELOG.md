@@ -10,6 +10,8 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 - **Quality baseline (P0)**: expanded `aspi-k-vt` benchmark (scrollback search,
   export, select-all and large paste), added hostile-output/scrollback stress
   tests, bounded notification fragments/title/body, OSC 8 URI, OSC 7 cwd and
@@ -26,6 +28,9 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Update version comparison**: update checks now compare semantic version
+  numbers (newer/equal/older, prerelease vs release) instead of plain string
+  inequality, so a newer local build is not told an older release is an update.
 - **Phase 1 validation**: executed and recorded the local validation matrix
   (277 tests, packaging/desktop/.deb smoke, live update check, Wayland + X11 GUI
   IPC/session smoke, transparency/blur startup, htop/less/vi/nano PTY
@@ -529,5 +534,6 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0

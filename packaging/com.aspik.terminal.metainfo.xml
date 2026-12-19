@@ -38,6 +38,11 @@
     <binary>buff</binary>
   </provides>
   <releases>
+    <release version="0.2.0" date="2026-12-19">
+      <description>
+        <p>Second release: event-driven idle wake and expanded performance baseline; validated packaging and Wayland GlobalShortcuts hotkey; conformance and control-sequence fixes; combining-mark/grapheme handling (mode 2027) and OSC 66 text sizing; per-style fonts, symbol maps, minimum contrast and follow-system themes; smart selection, OSC 1337, output triggers, startup commands, broadcast input, layout presets, raw TCP profiles and stronger test/CI gates.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-16">
       <description>
         <p>First public release with tabs, splits, profiles, SSH, serial, themes, layouts, copy mode, shell integration and packaging.</p>
