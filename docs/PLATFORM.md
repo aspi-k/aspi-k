@@ -37,12 +37,34 @@ Uses StatusNotifierItem over the session D-Bus (`zbus`). It requires a watcher
 such as KDE's tray or the GNOME AppIndicator extension; without one the tray is
 unavailable and aspi-k logs the error only under `ASPI_STATS=1`.
 
-### Packaging
+### Packaging & desktop integration
 
 `.deb` and AppImage include desktop entry, AppStream metadata
 (`com.aspik.terminal.metainfo.xml`), hicolor icons from 16 to 1024 px, shell
-integration scripts and the `buff` alias. See `docs/QUALITY.md` for smoke
+integration scripts and the `buff` alias. See [`QUALITY.md`](QUALITY.md) for smoke
 commands.
+
+Packaging icons: hicolor PNGs 16–1024px are installed by the deb and inside the
+AppImage (root icon + `.DirIcon` + hicolor tree); the DMG builds a real
+`aspi-k.app` bundle with a generated `.icns` plus a volume icon. Windows are
+tagged with app id `aspi-k` (Wayland/X11 grouping, `StartupWMClass`), X11 windows
+embed `packaging/aspi-k-256.png` as their window icon, and the Linux tray exposes
+both `IconName=aspi-k` and embedded ARGB `IconPixmap`s (32/64/256px) so it works
+even when running from an unpacked tarball.
+
+Packaging: `packaging/build-deb.sh` installs the binary + `buff` alias, desktop
+entry, AppStream metadata (`com.aspik.terminal.metainfo.xml`), icons, docs,
+shell integration scripts and runs desktop/icon cache hooks via
+`postinst`/`postrm`; `packaging/build-appimage.sh` includes the same alias;
+`packaging/build-dmg.sh` builds a real `aspi-k.app` bundle (Info.plist + generated
+icns when `sips`/`iconutil` are available, plus a `buff` symlink) inside the DMG.
+
+### Rendering & taskbar progress
+
+GPU paint uses Vulkan/EGL through the compositor's Wayland/X11 backend. Taskbar
+progress uses Unity `LauncherEntry` D-Bus signals where supported. `.deb` and
+AppImage install desktop entries/icons; shell-installer users can run
+`aspi-k --install-desktop`.
 
 ## macOS
 
@@ -71,3 +93,19 @@ commands.
 
 Not implemented; Windows parity is an explicit non-goal. Unix-only IPC,
 StatusNotifierItem and desktop integration code is compiled out on Windows.
+
+## Updates
+
+- `aspi-k --check-updates` checks GitHub Releases for the platform asset and
+  prints up-to-date or update-available; GUI palette **Check for updates** /
+  **Install update** performs the verified flow.
+- Writable installs (shell installer, tarball, dev builds) replace the running
+  binary in place after SHA-256 verification.
+- Non-writable installs (`.deb` under `/usr/bin`, read-only mounts) install the
+  verified binary to `~/.local/aspi-k/bin/aspi-k` with a `VERSION` marker and a
+  `~/.local/bin/aspi-k` symlink when available. System launchers re-exec the
+  newer user-local copy; an `apt`-updated system binary of equal/newer version
+  takes over again.
+- The system package itself is upgraded with `sudo apt install
+  ./aspi-k_<version>_amd64.deb`. Version 0.2.0's updater predates the fallback,
+  so users coming from 0.2.0 install 0.2.1 manually once.

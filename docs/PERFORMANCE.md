@@ -31,14 +31,14 @@ shared-runner noise is larger than typical regressions.
 Release build on the development host (single run; indicative only):
 
 ```text
-feed:      ~36 MiB/s
-snapshot:  ~0.10 ms/frame
-dirty snapshot: ~0.10 ms/frame
+feed:      32.0 MiB in 575.17ms = 55.7 MiB/s
+snapshot:  100 frames in 7.79ms = 0.08 ms/frame
+dirty snapshot: 100 frames in 8.15ms = 0.08 ms/frame
 scrollback: 10000 lines
-search:    ~10.5 ms (9,939 matches)
-export:    ~13 ms (592.4 KiB)
-select all: ~10 ms (592.4 KiB)
-paste:     ~1.6 ms (976.6 KiB)
+search:    9939 matches in 8.34ms = 8.34 ms
+export:    592.4 KiB in 9.59ms = 9.59 ms
+select all: 592.4 KiB in 8.12ms = 8.12 ms
+paste:     976.6 KiB in 1.02ms = 1.02 ms
 ```
 
 ## GUI idle and latency checks
@@ -77,14 +77,21 @@ Measurements to capture for a baseline: idle CPU %, RSS, wakeups/s, output
 latency after idle, input-to-echo latency while idle, and frame time under
 large output (`cat`/`yes`/`cargo build`).
 
-### Current validation measurement (2026-12-19)
+### Current validation measurement — v0.2.1 (2026-12-19)
 
-Release build, one shell pane, 4 s warm-up + 10 s window: **4 CPU ticks/10 s
-(~0.4% CPU), 133 voluntary context switches/10 s, ~112 MB RSS**. Headless
-benchmark: feed ~52 MiB/s, full/dirty snapshot ~0.06 ms/frame, scrollback
-search ~10.8 ms, export ~12.3 ms, select-all ~13.9 ms, ~1 MiB paste ~1.3 ms.
+Release build `aspi-k 0.2.1`, Linux x86_64 GNOME Wayland, one idle local shell
+pane, 4 s warm-up + 10 s sample window: **3 CPU ticks/10 s (~0.3% CPU of one
+core), 134 voluntary context switches/10 s, 112,620 KB RSS (~110 MiB)**.
+Headless v0.2.1 benchmark: feed 55.7 MiB/s, full/dirty snapshot 0.08 ms/frame,
+scrollback 10,000 lines, search 9,939 matches in 8.34 ms, export 592.4 KiB in
+9.59 ms, select-all 592.4 KiB in 8.12 ms, ~1 MiB paste in 1.02 ms.
 
-### Earlier idle measurement
+For comparison, an isolated Xvfb software-rendering run of the same v0.2.1
+binary (no DRI3/GPU) measured ~2.1% CPU and ~181 MiB RSS — software Vulkan costs
+are not representative of a Wayland/GPU desktop session, so the GNOME Wayland
+numbers above are the baseline.
+
+### Earlier idle measurement (v0.2.0-era)
 
 Linux development host, release build, one shell pane, 5 s warm-up then 10 s
 steady-state window (`/proc/<pid>/stat` ticks at 100 Hz and

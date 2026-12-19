@@ -10,10 +10,15 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
-- **README highlights**: At-a-glance and comparison/capability matrices now call
-  out v0.2.1 standouts (colored scrollback persistence, independent per-pane
-  history, opt-in conda/venv restore, rootless self-update for `.deb`/system
-  installs), with expanded detailed reference and corrected session-restore text.
+- **Documentation restructure**: slimmed README to a focused landing page
+  (pitch, strengths/standouts, compact at-a-glance, install, footprint,
+  comparison summary, docs index); moved the full feature/protocol reference to
+  `docs/FEATURES.md`, the ranked comparison/capability matrix to
+  `docs/COMPARISON.md`, configuration/keybindings/files/shell integration/CLI to
+  `docs/CONFIGURATION.md`, and platform/packaging/update details to
+  `docs/PLATFORM.md`. Refreshed v0.2.1 measurements (idle ~110 MB RSS / ~0.3% CPU
+  on GNOME Wayland; 55.7 MiB/s headless feed) and added a merged RAM · CPU
+  footprint column to the comparison table.
 
 ## [0.2.1] - 2026-12-19
 
