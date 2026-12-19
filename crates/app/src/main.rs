@@ -598,6 +598,13 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             let family = field(0);
             if family.is_empty() {
                 Some("font family cannot be empty".to_string())
+            } else if !field(6).is_empty()
+                && field(6)
+                    .parse::<f32>()
+                    .ok()
+                    .is_none_or(|value| !value.is_finite() || !(1.0..=21.0).contains(&value))
+            {
+                Some("minimum contrast must be between 1.0 and 21.0".to_string())
             } else {
                 field(2)
                     .split(',')
@@ -2233,6 +2240,7 @@ impl Pane {
             };
             let mut term = Terminal::new(COLS, ROWS, config.scrollback);
             term.set_palette(*palette);
+            term.set_min_contrast(config.font.minimum_contrast);
             let snapshot = Arc::new(term.snapshot(palette));
             let display_title = display_title(&device);
             let base_title = display_title.clone();
@@ -2385,6 +2393,7 @@ impl Pane {
 
         let mut term = Terminal::new(COLS, ROWS, config.scrollback);
         term.set_palette(*palette);
+        term.set_min_contrast(config.font.minimum_contrast);
         let snapshot = Arc::new(term.snapshot(palette));
 
         let display_title = display_title(&initial_title);
@@ -2626,8 +2635,9 @@ impl Pane {
     }
 
     /// Force a complete snapshot + row-cache rebuild (palette/theme change).
-    fn refresh_full(&mut self, palette: &Palette) {
+    fn refresh_full(&mut self, palette: &Palette, min_contrast: f32) {
         self.term.set_palette(*palette);
+        self.term.set_min_contrast(min_contrast);
         let _ = self.term.take_damage();
         self.snapshot = Arc::new(self.term.snapshot(palette));
         self.rows.clear();
@@ -3929,9 +3939,10 @@ impl TerminalApp {
         self.config_error = None;
         self.keys = aspi_k_config::resolve_keys(&self.config);
         let palette = self.palette;
+        let min_contrast = self.config.font.minimum_contrast;
         for tab in &mut self.tabs {
             for pane in tab.panes.values_mut() {
-                pane.refresh_full(&palette);
+                pane.refresh_full(&palette, min_contrast);
             }
         }
         if stats_enabled() {
@@ -5210,9 +5221,10 @@ impl TerminalApp {
             Ok(palette) => {
                 let _old = std::mem::replace(&mut self.palette, palette);
                 let palette = self.palette;
+                let min_contrast = self.config.font.minimum_contrast;
                 for tab in &mut self.tabs {
                     for pane in tab.panes.values_mut() {
-                        pane.refresh_full(&palette);
+                        pane.refresh_full(&palette, min_contrast);
                     }
                 }
             }
@@ -5761,9 +5773,10 @@ impl TerminalApp {
 
     fn reset_terminal(&mut self, cx: &mut Context<Self>) {
         let palette = self.palette;
+        let min_contrast = self.config.font.minimum_contrast;
         let tab = self.active_mut();
         tab.term.reset();
-        tab.refresh_full(&palette);
+        tab.refresh_full(&palette, min_contrast);
         tab.bell = false;
         if stats_enabled() {
             eprintln!("aspi-k: reset terminal");
@@ -7013,6 +7026,10 @@ impl TerminalApp {
                             .clone()
                             .unwrap_or_default(),
                     },
+                    FormField {
+                        label: "Minimum contrast",
+                        value: format!("{:.2}", self.config.font.minimum_contrast),
+                    },
                 ],
                 active: 0,
                 error: None,
@@ -7297,6 +7314,21 @@ impl TerminalApp {
                     self.config.font.bold_family = optional(value(3));
                     self.config.font.italic_family = optional(value(4));
                     self.config.font.bold_italic_family = optional(value(5));
+                    let contrast = value(6);
+                    if !contrast.is_empty() {
+                        match contrast.parse::<f32>() {
+                            Ok(value) if value.is_finite() && (1.0..=21.0).contains(&value) => {
+                                self.config.font.minimum_contrast = value;
+                            }
+                            _ => {
+                                return Err(
+                                    "Minimum contrast must be between 1.0 and 21.0".to_string()
+                                );
+                            }
+                        }
+                    } else {
+                        self.config.font.minimum_contrast = 1.0;
+                    }
                     Ok(None)
                 }
             }
@@ -7335,9 +7367,10 @@ impl TerminalApp {
                 if let Some(palette) = palette {
                     let _old = std::mem::replace(&mut self.palette, palette);
                     let palette = self.palette;
+                    let min_contrast = self.config.font.minimum_contrast;
                     for tab in &mut self.tabs {
                         for pane in tab.panes.values_mut() {
-                            pane.refresh_full(&palette);
+                            pane.refresh_full(&palette, min_contrast);
                         }
                     }
                 }
@@ -8127,6 +8160,11 @@ impl TerminalApp {
         let font = self.config.font.size;
         let family = self.config.font.family.clone();
         let fallbacks = self.config.font.fallbacks.join(", ");
+        let contrast_summary = if self.config.font.minimum_contrast > 1.0 {
+            format!(" · contrast ≥ {:.1}", self.config.font.minimum_contrast)
+        } else {
+            String::new()
+        };
         let import = self
             .config
             .theme
@@ -8374,7 +8412,9 @@ impl TerminalApp {
                         div().flex().flex_col().gap_0p5().child("Font").child(
                             div()
                                 .text_color(rgb(0x0093_a4bb))
-                                .child(SharedString::from(format!("{family} · {fallbacks}"))),
+                                .child(SharedString::from(format!(
+                                    "{family} · {fallbacks}{contrast_summary}"
+                                ))),
                         ),
                     )
                     .child(
@@ -9090,7 +9130,7 @@ impl TerminalApp {
                 "Hex colors (#rrggbb), empty clears override · Enter saves · Esc cancels"
             }
             FormKind::Font => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2 · Optional bold/italic family overrides"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2 · Bold/italic families · Minimum contrast 1.0–21.0 (WCAG)"
             }
         };
         let mut body = div()

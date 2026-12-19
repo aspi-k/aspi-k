@@ -53,6 +53,7 @@ sequence, not schedule.
 | **AN. P1 DECALN semantics** | DECALN homes cursor, clears origin and resets scroll margins; unit test; gated esctest2 subset expanded to 160 passing tests |
 | **AO. P2 follow-system themes** | Built-in `one-light`, `[theme] follow_system/light/dark`, window appearance observer live palette switch, palette/Apperance/Theme-form controls, config tests |
 | **AP. P2 per-style font families** | `[font] bold_family/italic_family/bold_italic_family`, view per-style family selection + shaping cache keying, Font form fields, config tests |
+| **AQ. P2 minimum contrast** | `[font] minimum_contrast`, WCAG contrast enforcement in VT cell styling, config normalize/tests, Font form validation, Appearance summary |
 
 ## Now — reassessed plan after rows O–AK
 

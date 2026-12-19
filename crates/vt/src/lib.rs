@@ -486,6 +486,8 @@ pub struct Terminal {
     sgr_pixels: bool,
     synchronized_output: bool,
     pointer_shape: Option<String>,
+    /// Minimum WCAG contrast ratio between cell foreground/background (1.0 = off).
+    min_contrast: f32,
     /// DECSTBM top/bottom scroll margins (zero-based, inclusive), tracked for
     /// cursor-movement clamping (vte/alacritty only clamps under origin mode).
     margin_top: i32,
@@ -609,6 +611,7 @@ impl Terminal {
             sgr_pixels: false,
             synchronized_output: false,
             pointer_shape: None,
+            min_contrast: 1.0,
             margin_top: 0,
             margin_bottom: rows.saturating_sub(1) as i32,
             csi_start: None,
@@ -1771,6 +1774,7 @@ impl Terminal {
         if flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut fg, &mut bg);
         }
+        let fg = ensure_contrast(fg, bg, self.min_contrast);
 
         let hidden = flags.contains(Flags::HIDDEN) || flags.contains(Flags::WIDE_CHAR_SPACER);
         let ch = if hidden { ' ' } else { cell.c };
@@ -2049,6 +2053,16 @@ impl Terminal {
 
     /// Update the palette used to answer OSC 4/10/11/12 colour queries when the
     /// application has not overridden a slot itself.
+    /// Enforce a minimum WCAG contrast ratio between resolved foreground and
+    /// background colours (1.0 disables; values clamp to 1.0..=21.0).
+    pub fn set_min_contrast(&mut self, minimum: f32) {
+        self.min_contrast = if minimum.is_finite() {
+            minimum.clamp(1.0, 21.0)
+        } else {
+            1.0
+        };
+    }
+
     pub fn set_palette(&mut self, palette: Palette) {
         self.palette = palette;
     }
@@ -2415,6 +2429,60 @@ impl Terminal {
     pub fn history_size(&self) -> usize {
         self.term.grid().history_size()
     }
+}
+
+fn srgb_luminance(color: Rgb) -> f32 {
+    fn linear(channel: u8) -> f32 {
+        let value = f32::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+/// WCAG 2.x contrast ratio between two opaque colours (1.0..=21.0).
+fn contrast_ratio(a: Rgb, b: Rgb) -> f32 {
+    let (la, lb) = (srgb_luminance(a), srgb_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn blend_rgb(from: Rgb, to: Rgb, t: f32) -> Rgb {
+    let mix = |a: u8, b: u8| -> u8 {
+        (f32::from(a) + (f32::from(b) - f32::from(a)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Rgb::new(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
+}
+
+/// Move `fg` toward white or black until it reaches `minimum` contrast against
+/// `bg` (or the best endpoint if the background itself makes it impossible).
+fn ensure_contrast(fg: Rgb, bg: Rgb, minimum: f32) -> Rgb {
+    if minimum <= 1.0 || contrast_ratio(fg, bg) >= minimum {
+        return fg;
+    }
+    let white = Rgb::new(255, 255, 255);
+    let black = Rgb::new(0, 0, 0);
+    let target = if contrast_ratio(white, bg) >= contrast_ratio(black, bg) {
+        white
+    } else {
+        black
+    };
+    let mut low = 0.0_f32;
+    let mut high = 1.0_f32;
+    for _ in 0..20 {
+        let mid = (low + high) * 0.5;
+        if contrast_ratio(blend_rgb(fg, target, mid), bg) >= minimum {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    blend_rgb(fg, target, high)
 }
 
 /// Expand an xterm 256-colour index: 0-15 are the palette, 16-231 a 6×6×6 cube,
@@ -4153,5 +4221,44 @@ mod decrqcra_decstr_tests {
         assert!(replies.iter().any(|r| r.contains("?6;2$y")), "{replies:?}");
         t.feed(b"\x1b[?7$p");
         assert!(t.take_replies().iter().any(|r| r.contains("?7;1$y")));
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    #[test]
+    fn contrast_ratio_matches_wcag_extremes() {
+        let white = Rgb::new(255, 255, 255);
+        let black = Rgb::new(0, 0, 0);
+        assert!((contrast_ratio(white, black) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio(white, white) - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn minimum_contrast_adjusts_low_contrast_cells_only() {
+        let mut t = Terminal::new(8, 2, 0);
+        let mut palette = Palette::one_dark();
+        palette.background = Rgb::new(0x28, 0x2c, 0x34);
+        palette.foreground = Rgb::new(0x2b, 0x2f, 0x37);
+        t.set_palette(palette);
+        t.feed(b"X");
+        let off = t.snapshot(&palette).cell(0, 0).unwrap().style;
+        assert!(contrast_ratio(off.fg, off.bg) < 1.5);
+
+        t.set_min_contrast(7.0);
+        let adjusted = t.snapshot(&palette).cell(0, 0).unwrap().style;
+        assert!(
+            contrast_ratio(adjusted.fg, adjusted.bg) >= 7.0,
+            "ratio {}",
+            contrast_ratio(adjusted.fg, adjusted.bg)
+        );
+        // A high-contrast cell is left untouched.
+        palette.background = Rgb::new(0, 0, 0);
+        palette.foreground = Rgb::new(255, 255, 255);
+        t.set_palette(palette);
+        let strong = t.snapshot(&palette).cell(0, 0).unwrap().style;
+        assert_eq!(strong.fg, Rgb::new(255, 255, 255));
     }
 }

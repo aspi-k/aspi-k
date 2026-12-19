@@ -159,9 +159,10 @@ The current tree implements the following and covers it with the test suite
   (DECSET 2026) coalesces repaints while an application is drawing a frame
   (120 ms safety flush).
   **OpenType feature overrides** (`[font] features`: `+tag`, `-tag`, `tag=N`; e.g.
-  stylistic sets/contextual alternates) and optional per-style font families
-  (`bold_family`, `italic_family`, `bold_italic_family`), editable in the font
-  form with validation.
+  stylistic sets/contextual alternates), optional per-style font families
+  (`bold_family`, `italic_family`, `bold_italic_family`), and WCAG
+  **minimum contrast** (`[font] minimum_contrast`, 1.0 off..=21.0), editable in
+  the font form with validation.
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
@@ -313,6 +314,7 @@ fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
 # bold_family = "DejaVu Sans Mono"         # optional per-style family overrides
 # italic_family = "DejaVu Sans Mono"
 # bold_italic_family = "DejaVu Sans Mono"
+minimum_contrast = 1.0              # 1.0 = off; enforce WCAG contrast (1.0..=21.0) for cell fg/bg
 
 [window]
 opacity = 1.0                       # 0.2..=1.0; < 1 asks the compositor for transparency
