@@ -582,6 +582,12 @@ mod tests {
             .spawn_reader_with_wake(move || flag.store(true, Ordering::SeqCst))
             .expect("reader");
         let (_, _) = drain_until(rx, Duration::from_secs(5), "wake-me", 4096);
+        // Bytes can be queued just before the reader thread invokes the wake
+        // callback; wait briefly for the callback instead of racing it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !fired.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         assert!(fired.load(Ordering::SeqCst));
         pty.wait().expect("wait");
     }
