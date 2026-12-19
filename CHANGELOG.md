@@ -10,6 +10,11 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **README highlights**: At-a-glance and comparison/capability matrices now call
+  out v0.2.1 standouts (colored scrollback persistence, independent per-pane
+  history, opt-in conda/venv restore, rootless self-update for `.deb`/system
+  installs), with expanded detailed reference and corrected session-restore text.
+
 ## [0.2.1] - 2026-12-19
 
 - **User-local update fallback for system installs**: when the running binary's
