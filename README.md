@@ -161,8 +161,9 @@ The current tree implements the following and covers it with the test suite
   **OpenType feature overrides** (`[font] features`: `+tag`, `-tag`, `tag=N`; e.g.
   stylistic sets/contextual alternates), optional per-style font families
   (`bold_family`, `italic_family`, `bold_italic_family`), and WCAG
-  **minimum contrast** (`[font] minimum_contrast`, 1.0 off..=21.0), editable in
-  the font form with validation.
+  **minimum contrast** (`[font] minimum_contrast`, 1.0 off..=21.0), and
+  kitty-style **symbol maps** (`[font.symbol_map]` Unicode ranges → families),
+  editable in the font form with validation.
   **Damage-driven snapshot/view updates**:
   only rows the emulator marked damaged are re-snapshotted and re-shaped; a shared
   row cache reuses prepared runs for unchanged rows.
@@ -315,6 +316,9 @@ fallbacks = ["Noto Color Emoji", "Symbols Nerd Font", "DejaVu Sans"]
 # italic_family = "DejaVu Sans Mono"
 # bold_italic_family = "DejaVu Sans Mono"
 minimum_contrast = 1.0              # 1.0 = off; enforce WCAG contrast (1.0..=21.0) for cell fg/bg
+
+[font.symbol_map]
+# "U+E0A0-U+E0A3" = "Symbols Nerd Font"   # kitty-style symbol ranges; comma-separate ranges
 
 [window]
 opacity = 1.0                       # 0.2..=1.0; < 1 asks the compositor for transparency

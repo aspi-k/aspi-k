@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **Symbol maps**: added `[font.symbol_map]` (Unicode ranges like
+  `U+E0A0-U+E0A3` or comma-separated ranges -> font family); view splits styled
+  runs per symbol family and shapes mapped glyphs with that family, cache keys
+  include the map; Font form field/validation and config parser/normalize tests.
 - **Minimum contrast accessibility**: added `[font] minimum_contrast`
   (1.0 = off, clamped 1.0..=21.0); VT resolves cells and blends foreground
   toward white/black via binary search until WCAG contrast against the cell

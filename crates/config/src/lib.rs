@@ -122,6 +122,21 @@ impl Config {
         } else {
             1.0
         };
+        self.font.symbol_map = self
+            .font
+            .symbol_map
+            .iter()
+            .filter_map(|(ranges, family)| {
+                let ranges = ranges.trim();
+                let family = family.trim();
+                let valid = !ranges.is_empty()
+                    && !family.is_empty()
+                    && ranges
+                        .split(',')
+                        .all(|part| parse_unicode_range(part).is_some());
+                valid.then(|| (ranges.to_string(), family.to_string()))
+            })
+            .collect();
         let name = self.theme.name.trim();
         self.theme.name = if name.is_empty() {
             "one-dark".to_string()
@@ -368,6 +383,54 @@ impl Default for TabsStyle {
     }
 }
 
+/// Parse a single Unicode range/codepoint spec (`U+E0A0`, `U+E0A0-U+E0A3`).
+#[must_use]
+pub fn parse_unicode_range(spec: &str) -> Option<std::ops::RangeInclusive<u32>> {
+    let parse_hex = |value: &str| -> Option<u32> {
+        let value = value.trim();
+        let value = value
+            .strip_prefix("U+")
+            .or_else(|| value.strip_prefix("u+"))
+            .or_else(|| value.strip_prefix("0x"))
+            .or_else(|| value.strip_prefix("0X"))
+            .unwrap_or(value);
+        if value.is_empty() {
+            return None;
+        }
+        let code = u32::from_str_radix(value, 16).ok()?;
+        (code <= 0x10_FFFF).then_some(code)
+    };
+    let spec = spec.trim();
+    if let Some((start, end)) = spec.split_once('-') {
+        let start = parse_hex(start)?;
+        let end = parse_hex(end)?;
+        (start <= end).then_some(start..=end)
+    } else {
+        let code = parse_hex(spec)?;
+        Some(code..=code)
+    }
+}
+
+/// Flatten `Font::symbol_map` into validated `(range, family)` entries in map
+/// order. Invalid/empty entries are skipped. Later overlapping ranges are
+/// ignored by the renderer's first-match lookup.
+#[must_use]
+pub fn parse_symbol_map(font: &Font) -> Vec<(std::ops::RangeInclusive<u32>, String)> {
+    let mut out = Vec::new();
+    for (ranges, family) in &font.symbol_map {
+        let family = family.trim();
+        if family.is_empty() {
+            continue;
+        }
+        for part in ranges.split(',') {
+            if let Some(range) = parse_unicode_range(part) {
+                out.push((range, family.to_string()));
+            }
+        }
+    }
+    out
+}
+
 /// Parse an OpenType feature override: `+tag` (enable), `-tag` (disable),
 /// `tag` (enable), or `tag=N` (numeric value). Tags are 4 ASCII alphanumerics.
 #[must_use]
@@ -416,6 +479,10 @@ pub struct Font {
     /// Minimum WCAG contrast ratio enforced between cell foreground/background
     /// (1.0 disables; normalized to 1.0..=21.0).
     pub minimum_contrast: f32,
+    /// Unicode range -> font family overrides (kitty-style symbol maps), e.g.
+    /// `"U+E0A0-U+E0A3" = "Symbols Nerd Font"`. Multiple comma-separated ranges
+    /// may share one family.
+    pub symbol_map: BTreeMap<String, String>,
 }
 
 impl Default for Font {
@@ -434,6 +501,7 @@ impl Default for Font {
             italic_family: None,
             bold_italic_family: None,
             minimum_contrast: 1.0,
+            symbol_map: BTreeMap::new(),
         }
     }
 }
@@ -1039,6 +1107,32 @@ mod tests {
         .unwrap();
         let err = resolve_theme(&cfg).unwrap_err();
         assert!(err.contains("theme.overrides.cursor"), "{err}");
+    }
+
+    #[test]
+    fn symbol_map_parses_ranges_and_normalizes_entries() {
+        assert_eq!(parse_unicode_range("U+E0A0"), Some(0xE0A0..=0xE0A0));
+        assert_eq!(parse_unicode_range("U+E0A0-U+E0A3"), Some(0xE0A0..=0xE0A3));
+        assert_eq!(parse_unicode_range("0x2500-257f"), Some(0x2500..=0x257F));
+        assert_eq!(parse_unicode_range("U+E0A3-U+E0A0"), None);
+        assert_eq!(parse_unicode_range("nope"), None);
+        assert_eq!(parse_unicode_range("U+110000"), None);
+
+        let mut cfg = parse(
+            "[font]\n[font.symbol_map]\n\" U+E0A0-U+E0A3 \" = \" Symbols Nerd Font \"\n\"U+2500-U+257F,U+E0B0\" = \"Mono\"\n\"U+ZZZZ\" = \"X\"\n\"U+E000\" = \"  \"\n",
+        )
+        .unwrap();
+        cfg.normalize();
+        assert_eq!(
+            cfg.font.symbol_map.get("U+E0A0-U+E0A3").map(String::as_str),
+            Some("Symbols Nerd Font")
+        );
+        assert!(!cfg.font.symbol_map.contains_key("U+ZZZZ"));
+        assert!(!cfg.font.symbol_map.contains_key("U+E000"));
+        let parsed = parse_symbol_map(&cfg.font);
+        assert!(parsed.contains(&(0xE0A0..=0xE0A3, "Symbols Nerd Font".to_string())));
+        assert!(parsed.contains(&(0x2500..=0x257F, "Mono".to_string())));
+        assert!(parsed.contains(&(0xE0B0..=0xE0B0, "Mono".to_string())));
     }
 
     #[test]

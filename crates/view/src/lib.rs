@@ -239,6 +239,15 @@ impl ShapedCache {
 // Dirty-row cache
 // ---------------------------------------------------------------------------
 
+/// A maximal span of one row with the same style and symbol-map family.
+#[derive(Debug, Clone)]
+struct RowSegment {
+    start_col: usize,
+    cols: usize,
+    style: CellStyle,
+    symbol_family: Option<gpui::SharedString>,
+}
+
 /// One prepared run: background metadata plus the shaped line (if it has ink).
 #[derive(Debug, Clone)]
 struct PreparedRun {
@@ -511,6 +520,8 @@ pub struct TerminalView {
     bold_family: Option<gpui::SharedString>,
     italic_family: Option<gpui::SharedString>,
     bold_italic_family: Option<gpui::SharedString>,
+    /// Unicode-range -> family overrides for symbol/powerline glyphs.
+    symbol_map: Vec<(std::ops::RangeInclusive<u32>, gpui::SharedString)>,
     font_size: Pixels,
     ligatures: bool,
     transparent_background: bool,
@@ -550,6 +561,7 @@ impl TerminalView {
             bold_family: None,
             italic_family: None,
             bold_italic_family: None,
+            symbol_map: Vec::new(),
             font_size: px(DEFAULT_FONT_SIZE),
             ligatures: true,
             transparent_background: false,
@@ -608,6 +620,18 @@ impl TerminalView {
         self.bold_family = convert(bold);
         self.italic_family = convert(italic);
         self.bold_italic_family = convert(bold_italic);
+        self
+    }
+
+    /// Unicode-range -> font-family overrides (kitty-style symbol maps). The
+    /// first matching range wins; unmatched glyphs use the normal style family.
+    #[must_use]
+    pub fn symbol_map(mut self, entries: Vec<(std::ops::RangeInclusive<u32>, String)>) -> Self {
+        self.symbol_map = entries
+            .into_iter()
+            .filter(|(_, family)| !family.trim().is_empty())
+            .map(|(range, family)| (range, gpui::SharedString::from(family)))
+            .collect();
         self
     }
 
@@ -694,6 +718,59 @@ impl TerminalView {
         self
     }
 
+    fn symbol_family_for_char(&self, ch: char) -> Option<&gpui::SharedString> {
+        let code = u32::from(ch);
+        self.symbol_map
+            .iter()
+            .find(|(range, _)| range.contains(&code))
+            .map(|(_, family)| family)
+    }
+
+    /// Split a row first by style then by symbol-map family. Runs keep covering
+    /// the full row with no gaps, just like `row_runs`.
+    fn row_segments(&self, row: usize) -> Vec<RowSegment> {
+        let mut segments = Vec::new();
+        for run in row_runs(&self.snapshot, row) {
+            let end = run.start_col + run.cols;
+            let mut start = run.start_col;
+            let mut family: Option<Option<gpui::SharedString>> = None;
+            for col in run.start_col..end {
+                let cell_family = self
+                    .snapshot
+                    .cell(row, col)
+                    .and_then(|cell| self.symbol_family_for_char(cell.ch))
+                    .cloned();
+                match &family {
+                    None => family = Some(cell_family),
+                    Some(current) if *current != cell_family => {
+                        if let Some(current) = family.take() {
+                            segments.push(RowSegment {
+                                start_col: start,
+                                cols: col - start,
+                                style: run.style,
+                                symbol_family: current,
+                            });
+                        }
+                        start = col;
+                        family = Some(cell_family);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(current) = family
+                && start < end
+            {
+                segments.push(RowSegment {
+                    start_col: start,
+                    cols: end - start,
+                    style: run.style,
+                    symbol_family: current,
+                });
+            }
+        }
+        segments
+    }
+
     /// Prepare one row's runs and shaped lines, using the shared shaped-line cache.
     fn prepare_row(
         &self,
@@ -703,7 +780,7 @@ impl TerminalView {
         cache: &ShapedCache,
         shape_ns: &mut u64,
     ) -> PreparedRow {
-        let runs = row_runs(&self.snapshot, row);
+        let runs = self.row_segments(row);
         let mut prepared = Vec::with_capacity(runs.len());
         for (i, run) in runs.iter().enumerate() {
             let mut text = String::with_capacity(run.cols);
@@ -729,9 +806,13 @@ impl TerminalView {
                 continue;
             }
             text.truncate(ink_len);
+            let mut font = self.run_font(&run.style);
+            if let Some(family) = &run.symbol_family {
+                font.family = family.clone();
+            }
             let text_run = TextRun {
                 len: text.len(),
-                font: self.run_font(&run.style),
+                font,
                 color: to_hsla(run.style.fg),
                 background_color: None,
                 underline: run.style.underline.then_some(UnderlineStyle {
@@ -943,8 +1024,14 @@ impl Element for TerminalView {
 
         let cols = self.snapshot.cols;
         let rows = self.snapshot.rows;
+        let symbol_key: String = self
+            .symbol_map
+            .iter()
+            .map(|(range, family)| format!("{:x}-{:x}:{family}", range.start(), range.end()))
+            .collect::<Vec<_>>()
+            .join(",");
         let config_key = format!(
-            "{}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}",
+            "{}|{:?}|{}|{}|{:?}|{:?}|{:?}|{:?}|{}",
             self.font.family,
             self.font.fallbacks,
             f32::from(self.font_size).to_bits(),
@@ -953,6 +1040,7 @@ impl Element for TerminalView {
             self.bold_family,
             self.italic_family,
             self.bold_italic_family,
+            symbol_key,
         );
         self.row_cache.ensure(&config_key, cols, rows);
         let mut rows_built: u64 = 0;
@@ -1283,6 +1371,43 @@ mod tests {
             fallback.run_font(&style(true, true)).family.as_ref(),
             "Mono Bold"
         );
+    }
+
+    #[test]
+    fn symbol_map_splits_row_segments_by_codepoint_range() {
+        let snap = snapshot_with("A\u{e0a0}\u{e0a1}B\u{e0b0}C".as_bytes());
+        let view = TerminalView::new(Arc::new(snap), Palette::one_dark())
+            .font_family("Mono")
+            .symbol_map(vec![
+                (0xE0A0..=0xE0A1, "Icons".to_string()),
+                (0xE0B0..=0xE0B0, "Powerline".to_string()),
+            ]);
+        let spans: Vec<_> = view
+            .row_segments(0)
+            .into_iter()
+            .map(|seg| {
+                (
+                    seg.start_col,
+                    seg.cols,
+                    seg.symbol_family.map(|f| f.to_string()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            spans,
+            vec![
+                (0, 1, None),
+                (1, 2, Some("Icons".to_string())),
+                (3, 1, None),
+                (4, 1, Some("Powerline".to_string())),
+                (5, 15, None),
+            ]
+        );
+        assert_eq!(
+            view.symbol_family_for_char('\u{e0a1}').map(|f| f.as_ref()),
+            Some("Icons")
+        );
+        assert!(view.symbol_family_for_char('A').is_none());
     }
 
     #[test]

@@ -528,6 +528,35 @@ fn hint_label(index: usize) -> String {
 }
 
 /// Live validation warning shown under an open settings form before Enter saves.
+/// Parse the Font form's symbol-map field: semicolon-separated
+/// `U+E0A0-U+E0A3=Symbols Nerd Font; U+2500=DejaVu Sans Mono` entries.
+fn parse_symbol_map_form(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for entry in text.split(';') {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let Some((ranges, family)) = entry.split_once('=') else {
+            return Err(format!("symbol map entry {entry:?} must be RANGE=Family"));
+        };
+        let ranges = ranges.trim();
+        let family = family.trim();
+        if ranges.is_empty() || family.is_empty() {
+            return Err(format!(
+                "symbol map entry {entry:?} needs both ranges and family"
+            ));
+        }
+        for part in ranges.split(',') {
+            if aspi_k_config::parse_unicode_range(part).is_none() {
+                return Err(format!("invalid Unicode range {part:?}"));
+            }
+        }
+        map.insert(ranges.to_string(), family.to_string());
+    }
+    Ok(map)
+}
+
 fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
     let field = |index: usize| {
         form.fields
@@ -605,6 +634,8 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
                     .is_none_or(|value| !value.is_finite() || !(1.0..=21.0).contains(&value))
             {
                 Some("minimum contrast must be between 1.0 and 21.0".to_string())
+            } else if let Err(err) = parse_symbol_map_form(field(7)) {
+                Some(err)
             } else {
                 field(2)
                     .split(',')
@@ -4619,6 +4650,7 @@ impl TerminalApp {
                         self.config.font.italic_family.clone(),
                         self.config.font.bold_italic_family.clone(),
                     )
+                    .symbol_map(aspi_k_config::parse_symbol_map(&self.config.font))
                     .font_size(px(self.config.font.size * self.zoom))
                     .ligatures(self.config.font.ligatures)
                     .font_feature_list(
@@ -7030,6 +7062,17 @@ impl TerminalApp {
                         label: "Minimum contrast",
                         value: format!("{:.2}", self.config.font.minimum_contrast),
                     },
+                    FormField {
+                        label: "Symbol map",
+                        value: self
+                            .config
+                            .font
+                            .symbol_map
+                            .iter()
+                            .map(|(ranges, family)| format!("{ranges}={family}"))
+                            .collect::<Vec<_>>()
+                            .join("; "),
+                    },
                 ],
                 active: 0,
                 error: None,
@@ -7329,6 +7372,7 @@ impl TerminalApp {
                     } else {
                         self.config.font.minimum_contrast = 1.0;
                     }
+                    self.config.font.symbol_map = parse_symbol_map_form(&value(7))?;
                     Ok(None)
                 }
             }
@@ -9130,7 +9174,7 @@ impl TerminalApp {
                 "Hex colors (#rrggbb), empty clears override · Enter saves · Esc cancels"
             }
             FormKind::Font => {
-                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2 · Bold/italic families · Minimum contrast 1.0–21.0 (WCAG)"
+                "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2 · Bold/italic families · Minimum contrast 1.0–21.0 · Symbol map: U+E0A0-U+E0A3=Family; ..."
             }
         };
         let mut body = div()
@@ -12217,6 +12261,24 @@ mod tests {
         }
         // Dropping the pending waiter removes it from the shared list.
         assert!(signal.state.lock().unwrap().wakers.is_empty());
+    }
+
+    #[test]
+    fn symbol_map_form_parser_accepts_ranges_and_rejects_bad_entries() {
+        let parsed =
+            parse_symbol_map_form("U+E0A0-U+E0A3=Symbols Nerd Font; U+2500-U+257F,U+E0B0=Mono")
+                .unwrap();
+        assert_eq!(
+            parsed.get("U+E0A0-U+E0A3").map(String::as_str),
+            Some("Symbols Nerd Font")
+        );
+        assert_eq!(
+            parsed.get("U+2500-U+257F,U+E0B0").map(String::as_str),
+            Some("Mono")
+        );
+        assert!(parse_symbol_map_form("U+E0A0").is_err());
+        assert!(parse_symbol_map_form("U+ZZZZ=Font").is_err());
+        assert!(parse_symbol_map_form("U+E0A0=").is_err());
     }
 
     #[test]
