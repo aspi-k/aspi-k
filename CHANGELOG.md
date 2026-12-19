@@ -26,6 +26,10 @@ via `git-cliff` and hand-curated before release.
   save/restore) and `packaging/smoke-apps.sh` (headless PTY smoke for installed
   htop/less/vim/nvim/tmux/fzf); fixed `-e` command launches keeping the command
   name instead of reverting the tab title to the default shell.
+- **VT conformance**: implemented DECSTR soft reset (replayed as standard reset
+  sequences because vte does not dispatch it) and DECRQCRA rectangle checksum
+  replies; expanded gated `esctest2` CI subset to 124 passing tests and made CI
+  fail on esctest failure summaries instead of trusting exit code 0.
 - **Packaging metadata**: added AppStream metainfo
   (`com.aspik.terminal.metainfo.xml`), installed it in `.deb`/AppImage layouts,
   validated desktop/AppStream metadata in a new CI `packaging metadata` job and

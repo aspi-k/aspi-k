@@ -727,43 +727,22 @@ impl Terminal {
                     self.dec_state = DecState::Esc;
                     self.dec_buf.clear();
                 }
-                b'?' | b';' | b'0'..=b'9' => {
-                    if self.dec_buf.len() < 64 {
-                        self.dec_buf.push(b);
-                    } else {
-                        self.dec_state = DecState::Ground;
-                        self.dec_buf.clear();
-                    }
+                // Parameter bytes (0x30..=0x3f) and intermediate bytes
+                // (0x20..=0x2f), e.g. `!p` (DECSTR), `$p` (DECRQM), `*y`
+                // (DECRQCRA).
+                b @ (b'0'..=b'9' | b';' | b':' | b'<'..=b'?' | b' '..=b'/')
+                    if self.dec_buf.len() < 128 =>
+                {
+                    self.dec_buf.push(b);
                 }
-                b'h' | b'l' => {
-                    self.apply_dec_modes(b == b'h');
+                b'0'..=b'9' | b';' | b':' | b'<'..=b'?' | b' '..=b'/' => {
                     self.dec_state = DecState::Ground;
                     self.dec_buf.clear();
                 }
-                b't' => {
-                    if self.dec_buf == b"16" {
-                        if let Ok(mut count) = self.listener.cell_size_requests.lock() {
-                            *count = count.saturating_add(1).min(8);
-                        }
-                    } else if self.dec_buf == b"20" || self.dec_buf == b"21" {
-                        let title = self
-                            .listener
-                            .title
-                            .lock()
-                            .ok()
-                            .and_then(|guard| guard.clone())
-                            .unwrap_or_else(|| "aspi-k".to_string());
-                        let reply = if self.dec_buf == b"21" {
-                            format!("\x1b]l{title}\x1b\\")
-                        } else {
-                            format!("\x1b]L{title}\x1b\\")
-                        };
-                        if let Ok(mut replies) = self.listener.replies.lock() {
-                            replies.push(reply);
-                        }
-                    }
+                final_byte @ b'@'..=b'~' => {
+                    let seq = std::mem::take(&mut self.dec_buf);
                     self.dec_state = DecState::Ground;
-                    self.dec_buf.clear();
+                    self.finish_csi(final_byte, &seq);
                 }
                 _ => {
                     self.dec_state = DecState::Ground;
@@ -773,8 +752,103 @@ impl Terminal {
         }
     }
 
-    fn apply_dec_modes(&mut self, enable: bool) {
-        let Some(rest) = self.dec_buf.strip_prefix(b"?") else {
+    fn finish_csi(&mut self, final_byte: u8, seq: &[u8]) {
+        match final_byte {
+            b'h' | b'l' => self.apply_dec_modes(seq, final_byte == b'h'),
+            b'p' if seq == b"!" => self.soft_reset(),
+            b't' => {
+                if seq == b"16" {
+                    if let Ok(mut count) = self.listener.cell_size_requests.lock() {
+                        *count = count.saturating_add(1).min(8);
+                    }
+                } else if seq == b"20" || seq == b"21" {
+                    let title = self
+                        .listener
+                        .title
+                        .lock()
+                        .ok()
+                        .and_then(|guard| guard.clone())
+                        .unwrap_or_else(|| "aspi-k".to_string());
+                    let reply = if seq == b"21" {
+                        format!("\x1b]l{title}\x1b\\")
+                    } else {
+                        format!("\x1b]L{title}\x1b\\")
+                    };
+                    if let Ok(mut replies) = self.listener.replies.lock() {
+                        replies.push(reply);
+                    }
+                }
+            }
+            b'y' if seq.ends_with(b"*") => {
+                self.handle_decrqcra(&seq[..seq.len() - 1]);
+            }
+            _ => {}
+        }
+    }
+
+    /// Soft terminal reset (`CSI ! p`): reset modes, margins, SGR and charset
+    /// without clearing the screen or scrollback. vte does not dispatch
+    /// DECSTR to the handler, so we replay the equivalent standard sequences.
+    fn soft_reset(&mut self) {
+        const SOFT_RESET: &[u8] =
+            b"\x1b[?1l\x1b[?6l\x1b[?7h\x1b[?25h\x1b[4l\x1b[20l\x1b[r\x1b[0m\x1b(B\x1b>";
+        self.processor.advance(&mut self.term, SOFT_RESET);
+        self.urxvt_mouse = false;
+        self.sgr_pixels = false;
+        self.synchronized_output = false;
+        self.pointer_shape = None;
+    }
+
+    /// XTerm `DECRQCRA` (rectangle checksum): reply with a 16-bit negated sum
+    /// of the character ordinals in the requested cell rectangle.
+    fn handle_decrqcra(&mut self, params: &[u8]) {
+        let Ok(text) = std::str::from_utf8(params) else {
+            return;
+        };
+        let mut values = text
+            .split(';')
+            .map(|part| part.trim().parse::<usize>().ok().filter(|value| *value > 0));
+        let Some(pid) = values.next().flatten() else {
+            return;
+        };
+        // Page parameter (ignored; the active page is always returned).
+        let _page = values.next();
+        let top = values.next().flatten().unwrap_or(1);
+        let left = values.next().flatten().unwrap_or(1);
+        let bottom = values.next().flatten().unwrap_or(self.rows);
+        let right = values.next().flatten().unwrap_or(self.cols);
+        let top = top.clamp(1, self.rows) - 1;
+        let bottom = bottom.clamp(1, self.rows) - 1;
+        let left = left.clamp(1, self.cols) - 1;
+        let right = right.clamp(1, self.cols) - 1;
+        let (top, bottom) = if top <= bottom {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        };
+        let (left, right) = if left <= right {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let grid = self.term.grid();
+        let mut sum = 0_u16;
+        for row in top..=bottom {
+            let line = &grid[Line(row as i32)];
+            for col in left..=right {
+                let cell = &line[Column(col)];
+                sum = sum.wrapping_add(cell.c as u32 as u16);
+            }
+        }
+        let checksum = 0_u16.wrapping_sub(sum);
+        let reply = format!("\x1bP{pid}!~{checksum:04X}\x1b\\");
+        if let Ok(mut replies) = self.listener.replies.lock() {
+            replies.push(reply);
+        }
+    }
+
+    fn apply_dec_modes(&mut self, seq: &[u8], enable: bool) {
+        let Some(rest) = seq.strip_prefix(b"?") else {
             return;
         };
         for param in rest.split(|byte| *byte == b';') {
@@ -3844,5 +3918,43 @@ mod osc22_tests {
         assert_eq!(t.mouse_pointer(), None);
         t.feed(b"\x1b]22;bad shape!\x07");
         assert_eq!(t.mouse_pointer(), None);
+    }
+}
+
+#[cfg(test)]
+mod decrqcra_decstr_tests {
+    use super::*;
+
+    #[test]
+    fn decrqcra_reports_single_cell_and_rectangle_checksums() {
+        let mut t = Terminal::new(10, 3, 0);
+        t.feed(b"\x1b[2;3HX");
+        let _ = t.take_replies();
+        t.feed(b"\x1b[7;0;2;3;2;3*y");
+        let replies = t.take_replies();
+        assert_eq!(replies, vec!["\x1bP7!~FFA8\x1b\\"]);
+
+        // Blank cell: sum 32, negated mod 65536 = 0xFFE0.
+        t.feed(b"\x1b[8;0;1;1;1;1*y");
+        assert_eq!(t.take_replies(), vec!["\x1bP8!~FFE0\x1b\\"]);
+    }
+
+    #[test]
+    fn decstr_soft_resets_modes_margins_origin_and_autowrap() {
+        let mut t = Terminal::new(20, 6, 0);
+        t.feed(b"\x1b[2;4r\x1b[?6h\x1b[?7l\x1b[?25l\x1b[4h\x1b]22;pointer\x07");
+        assert!(!t.mouse_pointer().is_none());
+        t.feed(b"\x1b[!p");
+        assert_eq!(t.mouse_pointer(), None);
+        assert!(t.cursor_visible());
+        // Origin mode reset: absolute CUP(1,1) lands on the top row and writing
+        // wraps normally again under autowrap.
+        t.feed(b"\x1b[1;1Habc");
+        assert_eq!(t.cursor(), (0, 3));
+        t.feed(b"\x1b[?6$p");
+        let replies = t.take_replies();
+        assert!(replies.iter().any(|r| r.contains("?6;2$y")), "{replies:?}");
+        t.feed(b"\x1b[?7$p");
+        assert!(t.take_replies().iter().any(|r| r.contains("?7;1$y")));
     }
 }
