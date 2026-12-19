@@ -64,7 +64,7 @@ sequence, not schedule.
 | **AY. P2 tiling layout presets** | Columns, Rows, 2-column grid, Main + stack arrangements preserving pane ids/order; palette commands; Main+stack spawns missing pane; split-tree tests |
 | **AZ. P2 raw TCP profiles** | `Profile.tcp` host:port, direct TCP pane/connect timeout/reader/write/drain, Profile form + validation/preview/save, tests |
 | **BA. Phase 1 validation record** | Local validation matrix executed/recorded in `docs/QUALITY.md`: tests, packaging/.deb/desktop/update smoke, Wayland+X11 GUI smoke, app PTY conformance, startup/TCP smoke, bench/idle measurements; skipped environment items documented; `smoke-apps.sh` adds vi/nano |
-| **BB. v0.2.0 release** | Version bump 0.2.0, changelog/AppStream/README/ROADMAP release metadata, tag + release assets/checksums/installer/.deb/.AppImage/.dmg verification |
+| **BB. v0.2.0 release** | ✅ Tag `v0.2.0` and GitHub Release published; verified tarballs, installer, `.deb`, `.AppImage`, DMGs and per-asset SHA-256 sidecars; live update check up to date; record in `docs/QUALITY.md` |
 
 ## Final plan — scope locked after rows O–AZ
 
