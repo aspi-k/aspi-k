@@ -6,6 +6,7 @@
 
 Tabs · splits · profiles · themes · layouts · session persistence — without shipping a browser.
 
+[![Website](https://img.shields.io/badge/website-aspi--k.com-blue.svg)](https://aspi-k.com)
 [![CI](https://github.com/aspi-k/aspi-k/actions/workflows/ci.yml/badge.svg)](https://github.com/aspi-k/aspi-k/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange.svg)](#status)
@@ -17,13 +18,14 @@ Tabs · splits · profiles · themes · layouts · session persistence — witho
 
 > ## Status
 >
-> **Latest release: v0.2.1** — [release notes](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1) ·
-> [changelog](CHANGELOG.md) (Linux/macOS tarballs, `.deb`, `.AppImage`, `.dmg`,
-> shell installer). Early-stage software: expect rough edges and missing advanced
-> emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md) or pick up a
-> [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
-> If aspi-k doesn't fit your workflow, the [comparison](docs/COMPARISON.md) maps
-> the many mature terminals to different needs.
+> **Latest release: v0.2.1** — [website](https://aspi-k.com) ·
+> [release notes](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1) ·
+> [changelog](https://aspi-k.com/changelog/) (Linux/macOS tarballs, `.deb`,
+> `.AppImage`, `.dmg`, shell installer). Early-stage software: expect rough edges
+> and missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
+> or pick up a [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
+> If aspi-k doesn't fit your workflow, the [comparison](https://aspi-k.com/comparison/)
+> maps the many mature terminals to different needs.
 
 ## Why aspi-k
 
@@ -145,17 +147,19 @@ matrix and standout capabilities are in [`docs/COMPARISON.md`](docs/COMPARISON.m
 
 ## Documentation
 
+Documentation lives at **[aspi-k.com](https://aspi-k.com)**; the Markdown source is in this repository.
+
 | Document | What it covers |
 |---|---|
-| [`docs/FEATURES.md`](docs/FEATURES.md) | Complete feature & protocol reference, limitations |
-| [`docs/COMPARISON.md`](docs/COMPARISON.md) | Landscape, ranked feature map, capability matrix, footprint |
-| [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | `config.toml`, keybindings, files, shell integration, CLI/IPC |
-| [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) | Benchmarks, idle RAM/CPU methodology and measurements |
-| [`docs/QUALITY.md`](docs/QUALITY.md) | Test/quality gates, smoke matrix, release verification |
-| [`docs/PLATFORM.md`](docs/PLATFORM.md) | Linux/macOS platform behavior, packaging, updates |
-| [`CHANGELOG.md`](CHANGELOG.md) | Per-release history and technical change list |
-| [`ROADMAP.md`](ROADMAP.md) | Scope, milestones and non-goals |
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Crates, invariants and decision log |
+| [Features & protocols](https://aspi-k.com/features/) | Complete feature & protocol reference, limitations |
+| [Comparison](https://aspi-k.com/comparison/) | Landscape, ranked feature map, capability matrix, footprint |
+| [Configuration](https://aspi-k.com/configuration/) | `config.toml`, keybindings, files, shell integration, CLI/IPC |
+| [Performance](https://aspi-k.com/performance/) | Benchmarks, idle RAM/CPU methodology and measurements |
+| [Quality & testing](https://aspi-k.com/quality/) | Test/quality gates, smoke matrix, release verification |
+| [Platform & packaging](https://aspi-k.com/platform/) | Linux/macOS platform behavior, packaging, updates |
+| [Changelog](https://aspi-k.com/changelog/) | Per-release history and technical change list |
+| [Roadmap](https://aspi-k.com/roadmap/) | Scope, milestones and non-goals |
+| [Architecture](https://aspi-k.com/architecture/) | Crates, invariants and decision log |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Setup, checks, commit/PR conventions |
 
 ## Development
@@ -168,10 +172,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo run --release -p aspi-k-vt --example bench
+
+npm --prefix website ci
+npm --prefix website run build   # website + docs (see website/README.md)
 ```
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, house rules and release
-mechanics. Security issues go to [`SECURITY.md`](SECURITY.md), never a public
+mechanics, and [`website/README.md`](website/README.md) for Cloudflare Pages,
+Email Routing and site development. Security issues go to [`SECURITY.md`](SECURITY.md), never a public
 issue. Snapshots/screenshots are welcome — none are checked in yet.
 
 ## License & community

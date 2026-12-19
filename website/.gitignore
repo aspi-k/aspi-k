@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.astro/
+src/content/docs/features.md
+src/content/docs/comparison.md
+src/content/docs/configuration.md
+src/content/docs/performance.md
+src/content/docs/quality.md
+src/content/docs/platform.md
+src/content/docs/architecture.md
+src/content/docs/roadmap.md
+src/content/docs/changelog.md

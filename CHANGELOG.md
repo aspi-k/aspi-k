@@ -10,6 +10,13 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **aspi-k.com website**: added an Astro + Starlight static site under `website/`
+  with a landing page, synced feature/comparison/configuration/performance/
+  quality/platform/architecture/roadmap/changelog docs, real v0.2.1 screenshot
+  and OpenGraph card, favicon/logo assets, robots.txt/sitemap, security.txt,
+  Cloudflare `_headers`, a `website build` CI job, and Cloudflare Pages/Email
+  Routing instructions in `website/README.md`; README/docs index now point to
+  `https://aspi-k.com`.
 - **Documentation restructure**: slimmed README to a focused landing page
   (pitch, strengths/standouts, compact at-a-glance, install, footprint,
   comparison summary, docs index); moved the full feature/protocol reference to
