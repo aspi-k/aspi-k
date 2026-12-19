@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **README user guide**: added a plain-language “What's new in v0.2.0” and
+  “At a glance” section, refreshed the terminal comparison table and added a
+  category-level capability comparison matrix, and made the removed scope and
+  known limitations explicit.
 - **Packaging checksums**: release packaging workflow now uploads per-asset
   `.sha256` sidecars for `.deb`, `.AppImage` and `.dmg` assets (in addition to
   existing tarball checksums).
