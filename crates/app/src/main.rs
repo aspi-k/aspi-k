@@ -2293,28 +2293,28 @@ impl ProgressReporter {
             let (tx, rx) = std::sync::mpsc::channel::<Option<f64>>();
             std::thread::spawn(move || {
                 use std::collections::HashMap;
-                let Ok(connection) = zbus::blocking::Connection::session() else {
+                let Ok(connection) = zbus::block_on(zbus::Connection::session()) else {
                     return;
                 };
                 let emit = |value: Option<f64>| {
-                    let mut props: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+                    let mut props: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
                     match value {
                         Some(progress) => {
-                            props.insert("progress", zbus::zvariant::Value::F64(progress));
-                            props.insert("progress-visible", zbus::zvariant::Value::Bool(true));
+                            props.insert("progress", zbus::Variant::F64(progress));
+                            props.insert("progress-visible", zbus::Variant::Bool(true));
                         }
                         None => {
-                            props.insert("progress", zbus::zvariant::Value::F64(0.0));
-                            props.insert("progress-visible", zbus::zvariant::Value::Bool(false));
+                            props.insert("progress", zbus::Variant::F64(0.0));
+                            props.insert("progress-visible", zbus::Variant::Bool(false));
                         }
                     }
-                    let _ = connection.emit_signal(
+                    let _ = zbus::block_on(connection.emit_signal(
                         None::<&str>,
                         "/com/canonical/Unity/LauncherEntry",
                         "com.canonical.Unity.LauncherEntry",
                         "Update",
                         &("application://aspi-k.desktop", props),
-                    );
+                    ));
                 };
                 while let Ok(value) = rx.recv() {
                     emit(value);
@@ -2532,8 +2532,7 @@ fn tray_icon_pixmaps() -> &'static Vec<(i32, i32, Vec<u8>)> {
 /// Minimal Linux StatusNotifierItem tray icon (left click toggles the window).
 #[cfg(target_os = "linux")]
 fn start_tray() {
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::OwnedObjectPath;
+    use zbus::{Connection, OwnedObjectPath, Proxy};
 
     struct TrayItem;
 
@@ -2591,11 +2590,12 @@ fn start_tray() {
     }
 
     std::thread::spawn(|| {
-        let result = (|| -> Result<(), String> {
-            let connection = Connection::session().map_err(|err| err.to_string())?;
+        let result: Result<(), String> = zbus::block_on(async {
+            let connection = Connection::session().await.map_err(|err| err.to_string())?;
             connection
                 .object_server()
                 .at("/StatusNotifierItem", TrayItem)
+                .await
                 .map_err(|err| err.to_string())?;
             let watcher = Proxy::new(
                 &connection,
@@ -2603,6 +2603,7 @@ fn start_tray() {
                 "/StatusNotifierWatcher",
                 "org.kde.StatusNotifierWatcher",
             )
+            .await
             .map_err(|err| err.to_string())?;
             let service = connection
                 .unique_name()
@@ -2610,14 +2611,14 @@ fn start_tray() {
                 .unwrap_or_else(|| "org.kde.StatusNotifierItem".to_string());
             let _: () = watcher
                 .call("RegisterStatusNotifierItem", &(service.as_str(),))
+                .await
                 .map_err(|err| err.to_string())?;
             if stats_enabled() {
                 eprintln!("aspi-k: tray icon registered");
             }
-            loop {
-                std::thread::sleep(Duration::from_secs(3600));
-            }
-        })();
+            std::future::pending::<()>().await;
+            Ok(())
+        });
         if let Err(err) = result
             && stats_enabled()
         {
@@ -2751,7 +2752,7 @@ fn start_wayland_portal_hotkey(chord: String, trigger: String) -> bool {
             use ashpd::AppID;
             use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
             use futures_lite::StreamExt as _;
-            let result = futures_lite::future::block_on(async {
+            let result = zbus::block_on(async {
                 let connection = zbus::Connection::session().await?;
                 if let Ok(app_id) = "com.aspik.terminal".parse::<AppID>()
                     && let Err(err) = ashpd::register_host_app_with_connection(
