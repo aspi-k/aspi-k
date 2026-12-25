@@ -49,17 +49,6 @@ const LINE_HEIGHT_RATIO: f32 = 1.32;
 /// Cells in the shaping probe used to measure one cell's advance.
 const PROBE_CELLS: usize = 32;
 
-/// The cursor that advertises a resize direction.
-fn cursor_for(edge: Option<ResizeEdge>, pointer: CursorStyle) -> CursorStyle {
-    match edge {
-        Some(ResizeEdge::Top | ResizeEdge::Bottom) => CursorStyle::ResizeUpDown,
-        Some(ResizeEdge::Left | ResizeEdge::Right) => CursorStyle::ResizeLeftRight,
-        Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => CursorStyle::ResizeUpLeftDownRight,
-        Some(ResizeEdge::TopRight | ResizeEdge::BottomLeft) => CursorStyle::ResizeUpRightDownLeft,
-        None => pointer,
-    }
-}
-
 /// Width of the invisible resize border, in logical pixels.
 pub const RESIZE_MARGIN: f32 = 8.0;
 
@@ -1150,16 +1139,11 @@ impl Element for TerminalView {
             );
         }
 
-        // Show a resize cursor over the border so the grab area is discoverable.
-        // `set_cursor_style` is paint-only (it panics when called during event
-        // dispatch), so it is driven from the pointer's current position each frame.
-        let pointer = window.mouse_position();
-        let window_size = window.window_bounds().get_bounds().size;
-        let cursor = cursor_for(
-            edge_at(pointer, window_size, RESIZE_MARGIN),
-            self.pointer_cursor,
-        );
-        window.set_cursor_style(cursor, prepaint);
+        // Terminal cursor shape (OSC 22 / I-beam). Window-edge resize cursors
+        // are supplied by the app's overlay resize zones, and split-divider
+        // cursors by the divider elements themselves; overriding them here from
+        // every pane made the whole interior show resize arrows.
+        window.set_cursor_style(self.pointer_cursor, prepaint);
 
         // Search hits: a muted yellow band, under the selection and the glyphs.
         for ((row, start_col), (_, end_col)) in &self.highlights {

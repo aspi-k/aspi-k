@@ -85,8 +85,8 @@ pushed tag:
 ```bash
 # 1. Make sure main is green and the workspace version is the release version.
 # 2. Tag and push.
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
 The `Release` workflow builds Linux x86_64 and macOS arm64/x86_64 tarballs, the

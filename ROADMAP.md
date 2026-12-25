@@ -3,7 +3,7 @@
 This file is the authoritative public roadmap. Dates are deliberately absent —
 sequence, not schedule.
 
-> **v0.2.1 is released** (tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
+> **v0.2.2 is released** (tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
 > Feature scope is frozen; maintenance is bug fixes/regression tests only. Sixel/
 > Kitty graphics and the removed items below are explicitly out of scope.
 
@@ -66,6 +66,7 @@ sequence, not schedule.
 | **BA. Phase 1 validation record** | Local validation matrix executed/recorded in `docs/QUALITY.md`: tests, packaging/.deb/desktop/update smoke, Wayland+X11 GUI smoke, app PTY conformance, startup/TCP smoke, bench/idle measurements; skipped environment items documented; `smoke-apps.sh` adds vi/nano |
 | **BB. v0.2.0 release** | ✅ Tag `v0.2.0` and GitHub Release published; verified tarballs, installer, `.deb`, `.AppImage`, DMGs and per-asset SHA-256 sidecars; live update check up to date; record in `docs/QUALITY.md` |
 | **BC. v0.2.1 patch release** | ✅ Scrollback/colors persistence, per-pane history, opt-in conda/venv restore, pointer-targeted scrolling, settings/divider fixes, dev config isolation and user-local update fallback for non-writable `.deb` installs |
+| **BD. v0.2.2 patch release** | ✅ Automatic 24h update checks + Settings controls, stateful named layouts (history/scrollback/env), default-on conda/venv restore with migration, maximized-window resize cursor fix |
 
 ## Final plan — scope locked after rows O–AZ
 

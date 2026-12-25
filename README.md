@@ -18,8 +18,8 @@ Tabs · splits · profiles · themes · layouts · session persistence — witho
 
 > ## Status
 >
-> **Latest release: v0.2.1** — [website](https://aspi-k.com) ·
-> [release notes](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1) ·
+> **Latest release: v0.2.2** — [website](https://aspi-k.com) ·
+> [release notes](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2) ·
 > [changelog](https://aspi-k.com/changelog/) (Linux/macOS tarballs, `.deb`,
 > `.AppImage`, `.dmg`, shell installer). Early-stage software: expect rough edges
 > and missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -53,8 +53,9 @@ These are built in by default and rare or absent as defaults in other terminals
 
 - **State survives restarts** — restored panes bring back their **colored
   scrollback**, independent **per-pane up-arrow shell history**, cwd, profiles,
-  and — opt-in — the **active conda/venv environment** (`conda activate`/venv
-  activation runs safely after the new prompt, before startup commands).
+  and the **active conda/venv environment** (enabled by default; `conda activate`/venv
+  activation runs safely after the new prompt, before startup commands). Named
+  layouts also preserve pane history, scrollback and shell env.
 - **Pointer-targeted panes & solid splits** — wheel/touchpad scrolling affects
   the pane under the cursor (not the focused one); nested split dividers drag
   with correct full-allocation math; layout presets/saved layouts included.
@@ -82,7 +83,7 @@ These are built in by default and rare or absent as defaults in other terminals
 | Run shells, SSH, serial or raw TCP sessions | Tabs/splits with shell, SSH (jump hosts, tunnels, connection test), serial and raw TCP profiles |
 | Copy output without fighting the mouse | Drag selection, smart double-click/triple-click, keyboard copy mode, link/path hints, PRIMARY selection and middle-click paste |
 | Organize lots of work | Tabs, splits, draggable dividers, layout presets, named layouts, session/window restore, tab colours/positions |
-| Keep state across restarts | Session restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and opt-in **conda/venv reactivation** in restored panes |
+| Keep state across restarts | Session/layout restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and default-on **conda/venv reactivation** in restored panes |
 | Connect and move files remotely | System `ssh` (honours `~/.ssh/config`/agent), tunnels, recursive tar uploads/downloads, `buff` remote shell helpers |
 | Get notified when something happens | Regex output triggers → desktop notification, bell or attention; OSC notifications/badges |
 | Work with many servers at once | Broadcast input to all panes in the active tab; independent shell history per pane; startup commands per profile |
@@ -112,12 +113,17 @@ Prefer a package? Download `aspi-k_<version>_amd64.deb`,
 cargo build --release -p aspi-k
 ```
 
-**Updating `.deb` installs:** in-app **Check for updates** / **Install update**
-verifies SHA-256 and updates a user-local copy at `~/.local/aspi-k` (no sudo);
-the existing desktop entry/launcher re-execs the newer binary automatically.
-Users coming from v0.2.0 must install v0.2.1 manually once
-(`sudo apt install ./aspi-k_0.2.1_amd64.deb`) because 0.2.0's updater predates
-the fallback.
+**Updating `.deb` installs:** aspi-k checks GitHub Releases once every 24h on
+startup (configurable with `auto_update_check`), shows a lightweight tab-strip
+chip when an update is available, and has **Check for updates** /
+**Install update** in Settings → General → About. Installing verifies SHA-256
+and updates a user-local copy at `~/.local/aspi-k` (no sudo); the existing
+desktop entry/launcher re-execs the newer binary automatically.
+v0.2.1 users can update to v0.2.2 in-app (automatic 24h check, or **Check for
+updates** in Settings → General → About / the command palette), or install the
+v0.2.2 `.deb` manually if they prefer to update the system package. Users
+coming from v0.2.0 must install v0.2.1+ manually once because 0.2.0's updater
+predates the fallback.
 
 ## Footprint
 

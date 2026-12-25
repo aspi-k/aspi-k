@@ -98,7 +98,11 @@ StatusNotifierItem and desktop integration code is compiled out on Windows.
 
 - `aspi-k --check-updates` checks GitHub Releases for the platform asset and
   prints up-to-date or update-available; GUI palette **Check for updates** /
-  **Install update** performs the verified flow.
+  **Install update**, and the Settings → General → About button, perform the
+  verified flow. The primary window also checks automatically once every 24h on
+  startup (`auto_update_check = true` default; opt out in config/Settings or
+  with `ASPI_NO_UPDATE_CHECK=1`); up-to-date/failed automatic checks are silent,
+  and an available update shows a lightweight tab-strip chip.
 - Writable installs (shell installer, tarball, dev builds) replace the running
   binary in place after SHA-256 verification.
 - Non-writable installs (`.deb` under `/usr/bin`, read-only mounts) install the
@@ -106,6 +110,7 @@ StatusNotifierItem and desktop integration code is compiled out on Windows.
   `~/.local/bin/aspi-k` symlink when available. System launchers re-exec the
   newer user-local copy; an `apt`-updated system binary of equal/newer version
   takes over again.
-- The system package itself is upgraded with `sudo apt install
-  ./aspi-k_<version>_amd64.deb`. Version 0.2.0's updater predates the fallback,
-  so users coming from 0.2.0 install 0.2.1 manually once.
+- The system package itself can be upgraded with `sudo apt install
+  ./aspi-k_<version>_amd64.deb`; v0.2.1+ users can also update in-app to v0.2.2
+  via the verified user-local fallback. Version 0.2.0's updater predates the
+  fallback, so users coming from 0.2.0 install 0.2.1+ manually once.
