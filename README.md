@@ -9,7 +9,7 @@ Tabs · splits · profiles · themes · layouts · session persistence — witho
 [![Website](https://img.shields.io/badge/website-aspi--k.com-blue.svg)](https://aspi-k.com)
 [![CI](https://github.com/aspi-k/aspi-k/actions/workflows/ci.yml/badge.svg)](https://github.com/aspi-k/aspi-k/actions/workflows/ci.yml)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
-[![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-orange.svg)](#status)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange.svg)](#status)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 </div>
@@ -21,8 +21,8 @@ Tabs · splits · profiles · themes · layouts · session persistence — witho
 > **Latest release: v0.2.2** — [website](https://aspi-k.com) ·
 > [release notes](https://github.com/aspi-k/aspi-k/releases/latest) ·
 > [changelog](https://aspi-k.com/changelog/) (Linux/macOS tarballs, `.deb`,
-> `.AppImage`, `.dmg`, shell installer). Early-stage software: expect rough edges
-> and missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
+> `.AppImage`, `.dmg`, shell installer). Alpha software: expect rough edges and
+> missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > or pick up a [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 > If aspi-k doesn't fit your workflow, the [comparison](https://aspi-k.com/comparison/)
 > maps the many mature terminals to different needs.
