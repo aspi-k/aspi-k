@@ -9,8 +9,8 @@ Closes #
 <!-- Unit tests / snapshot tests / "ran vim, tmux, htop and checked X". Be specific. -->
 
 - [ ] `cargo test --workspace`
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`
-- [ ] `cargo fmt --check`
+- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- [ ] `cargo fmt --all --check`
 - [ ] Manual check in a real shell (describe what)
 
 ## Checklist

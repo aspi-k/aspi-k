@@ -111,6 +111,8 @@ StatusNotifierItem and desktop integration code is compiled out on Windows.
   newer user-local copy; an `apt`-updated system binary of equal/newer version
   takes over again.
 - The system package itself can be upgraded with `sudo apt install
-  ./aspi-k_<version>_amd64.deb`; v0.2.1+ users can also update in-app to v0.2.2
-  via the verified user-local fallback. Version 0.2.0's updater predates the
-  fallback, so users coming from 0.2.0 install 0.2.1+ manually once.
+  ./aspi-k_<version>_amd64.deb`; users on v0.2.1 or newer can also update in-app
+  to the latest release via the verified user-local fallback (v0.2.1 has the
+  manual palette check; v0.2.2+ adds automatic 24h checks and the Settings
+  button). Version 0.2.0's updater predates the fallback, so users coming from
+  0.2.0 install 0.2.1+ manually once.

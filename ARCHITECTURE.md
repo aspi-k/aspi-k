@@ -14,7 +14,7 @@ How aspi-k is put together, and the rules that keep it that way. This document i
 ```
 child process ──fd──► pty reader thread ──chunks──► bounded channel
                                                         │
-                                 poll task (8 ms active / 40 ms idle, bounded batch — I7)
+                                 poll task (8 ms active / 100 ms idle, bounded batch — I7)
                                                         ▼
                                         vt::feed → alacritty_terminal
                                           │  OSC tap beside the emulator:
@@ -82,7 +82,7 @@ regressions on this path are treated as bugs, not as "later".
 | UI | `gpui` + `gpui_platform` (0.3, crates.io) | GPU paint, text system, window/event loop. `gpui_platform` supplies the per-OS `application()` entry point |
 | Widgets (maybe) | `gpui-component` | Tabs, dock/splits, inputs. Evaluated at M2 |
 | Cell widths | `unicode-width`, `unicode-segmentation` | wide CJK = 2 cells, combining marks = 0 |
-| Config | `serde`, `toml`, `notify` | hot reload |
+| Config | `serde`, `toml` | schema + mtime-polled hot reload |
 
 > **GPUI moved.** In 2026 GPUI was extracted from the Zed monorepo into its own crate
 > (`zed-industries/gpui`, published as `gpui` 0.3). It is no longer a `crates/gpui`
@@ -191,14 +191,14 @@ These have all bitten someone already. Do not "clean them up".
 | # | Invariant | What breaks |
 |---|---|---|
 | I1 | **Drop the pty slave fd after spawning.** | The reader never sees EOF; the terminal hangs on exit. Covered by `reader_channel_closes_promptly_on_child_exit`. |
-| I2 | **Never `notify()` per byte of pty output.** | UI thread melts under `yes`/`cat bigfile`. Batch and coalesce on the poll tick (8 ms active, backing off to 40 ms when idle). |
+| I2 | **Never `notify()` per byte of pty output.** | UI thread melts under `yes`/`cat bigfile`. Batch and coalesce on the poll tick (8 ms active, backing off to 100 ms when idle). |
 | I3 | **Ignore zero-sized resizes.** | `TIOCSWINSZ 0x0` wedges full-screen apps like `vim` and `htop`. |
 | I4 | **`vt` holds no I/O and no threads.** | Snapshot tests and fuzzing become impossible. See R2. |
 | I5 | **Pasted text and typed text take the same path** through bracketed-paste handling. | Shell injection when an app has requested bracketed paste but we ignore it. |
 | I6 | **`gpui_platform` needs the `wayland` and `x11` features explicitly.** | They are opt-in, not default. Without them the binary builds, starts, and runs an empty event loop forever — no window, no error, no warning. If the window never appears, check this first. |
 | I7 | **Never drain the pty channel until empty.** Bound the batch per tick. | A firehose producer (`yes`, `cat bigfile`, a build log) refills faster than you consume, so `drain()` never returns: no resize, no snapshot, no frame — the window freezes while the CPU burns. Bound it and the pty's own buffer provides back-pressure. |
 | I8 | **Window drag starts from a mouse *move*, not from the press.** | On Wayland the compositor wants to be mid-grab; `start_window_move()` called from `on_mouse_down` is ignored. Arm a flag on press, call it on the first move while the button is held. |
-| I9 | **Resize cursors come from `.cursor()` on overlay divs, not `set_cursor_style`.** | `set_cursor_style` only applies to the hovered hitbox; the grid's hitbox is inset and does not cover the border, so the arrow never appears. Edge zones with `.cursor(ResizeLeftRight)` etc. do. |
+| I9 | **Resize cursors come from `.cursor()` on overlay divs/dividers, not the terminal view's window-edge check.** | `TerminalView` only sets the terminal pointer shape (I-beam/OSC 22) on its hitbox; window-edge resize cursors belong to the floating-window overlay zones and split-divider cursors to the dividers. Comparing pointer coordinates to restore bounds on maximized windows made panes show resize arrows everywhere. |
 | I10 | **Grid lines are viewport-relative and shift as scrollback grows.** Stored OSC 8/133 spans use **anchor** lines (`grid line + history_size` at capture) and resolve through current history + display offset (`hyperlink_at`, `jump_to_prompt`). | Underlines/prompts drift upward by one row per line scrolled off. |
 | I11 | **One text path.** Key events send printable text; the IME input handler carries commits (multi-char/non-ASCII) and ignores a bare ASCII character it also receives. | Sending from both doubles every key; sending text only through the IME handler delays each character by one keypress. |
 | I12 | **Resize zones only for client-side decorations on a floating window** (`!is_maximized() && !is_fullscreen()`). | Maximized/fullscreen content reaches the window edges; invisible resize bands cover the titlebar buttons and swallow clicks while showing the resize cursor. |
@@ -209,12 +209,12 @@ These have all bitten someone already. Do not "clean them up".
 | Layer | Tool | Notes |
 |---|---|---|
 | `vt` parsing, modes, OSC | unit tests with snapshot-style grid assertions | `cargo test -p aspi-k-vt` — includes OSC 8/133/7/9;4, scroll anchoring, hyperlink/prompt resolution |
-| `vt` conformance | `vttest`, `esctest` | planned headless runner (D2), not yet wired in CI |
-| `vt` robustness | `cargo fuzz` | planned; the parser is the only place untrusted bytes enter |
+| `vt` conformance | `vttest`, `esctest` | headless `vttest` + gated `esctest2` subset run in CI |
+| `vt` robustness | `cargo fuzz` | `fuzz/fuzz_targets/vt_feed.rs` feeds the parser; the parser is the only place untrusted bytes enter |
 | `pty` | unit tests | spawn, write, resize, reap, EOF |
 | split tree | unit tests | split/close rebalancing, `set_ratio`/`leaf_under`, clamping |
 | config/themes/session | unit tests | parse, theme resolution + import, keymap resolve, round-trips |
-| throughput | example bench | `cargo run --release -p aspi-k-vt --example bench` — reference: 56.8 MiB/s feed, 0.05 ms/snapshot at 120×40; perf smoke job reports numbers in CI |
+| throughput | example bench | `cargo run --release -p aspi-k-vt --example bench` — reference: 55.7 MiB/s feed, 0.08 ms/snapshot at 120×40; perf smoke job reports numbers in CI |
 | paint | manual + `ASPI_STATS=1` | headless CI cannot measure GPU frame cost |
 
 ## 8. Decision log
@@ -238,7 +238,7 @@ Architectural decisions only. Format: decision, alternative rejected, why.
 | D13 | **Tap OSC beside the emulator inside `vt::feed`**: a small state machine watches the byte stream (batching plain runs into one `advance`) and records OSC 8 hyperlinks, 133 prompts/exit code, 7 cwd and 9;4 progress, using history-anchored grid lines. | Patching/forking `alacritty_terminal` for hyperlink hooks, or parsing OSC in the app from pty chunks | Upstream has no `EventListener` hook for OSC 8/133/7/9;4; a scanner in `vt` stays UI-free, testable, and chunk-boundary safe. Anchors fix the line drift documented in I10. |
 | D14 | **Configurable keymap `[keys]`**: action → chord overrides of `config::default_keys()`, dispatched through one action runner before terminal encoding. | Raw escape-sequence keymaps / hardcoded chords | Actions survive layout/binding changes, stay bounded in number, and unbound keys still reach `encode_key`. Defaults cover tabs, splits, focus, clipboard, search, picker, palette, zoom and prompt jumps; `settings` is available unbound. |
 | D15 | **Font fallback via GPUI `Font::fallbacks`** from `[font] fallbacks` (default `Noto Color Emoji`, `Symbols Nerd Font`, `DejaVu Sans`). | Custom per-codepoint fallback loop | GPUI's shaper already tries fallback families; passing the list keeps emoji/powerline working without owning a glyph atlas. |
-| D16 | **Sessions and named layouts are plain-text files** (`session`, `layouts`) sharing one tree grammar; `config.default_layout` selects a layout at launch. | JSON/TOML blobs | Human-readable, hand-editable, diff-friendly; same parser/serialiser as session restore (tested round-trips incl. splits, quotes, malformed lines). |
+| D16 | **Sessions and named layouts are plain-text files** (`session`, `layouts`) sharing one tree grammar; `config.default_layout` selects a layout at launch, and local layouts retain per-leaf pane IDs/shell env while export/import strips runtime state. | JSON/TOML blobs | Human-readable, hand-editable, diff-friendly; same parser/serialiser as session restore (tested round-trips incl. splits, quotes, malformed lines). |
 | D17 | **Client-side window chrome**: resize zones only rendered when decorations are client-side and the window floats; titlebar double-click calls `window.zoom_window()`. | Always-on edge zones / custom hit-testing | Maximized/fullscreen windows fall back to server decorations and content reaches the edges (I12); zones must not cover UI then. |
 | D18 | **Split trees rebalance same-direction ratios on split and close; dividers are draggable 4px gutters** using paint-registered global mouse listeners; ratios clamp 8–92%. | Fixed 50/50 splits / percentage layouts | Matches user expectation of equal bands when splitting down/right repeatedly, while letting drags customise and keeping geometry derivable from the pane's layout watcher. |
 

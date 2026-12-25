@@ -45,8 +45,9 @@ cargo test --workspace --locked
 ## Website
 
 The public site at [aspi-k.com](https://aspi-k.com) lives in [`website/`](website/)
-(Astro + Starlight, deployed on Cloudflare Pages). The root Markdown docs are the
-source of truth; `website/scripts/sync-docs.mjs` imports them at build time.
+(Astro + Starlight, deployed as a Cloudflare Workers static-assets site; Pages
+remains an alternative). The root Markdown docs are the source of truth;
+`website/scripts/sync-docs.mjs` imports them at build time.
 
 ```bash
 npm --prefix website ci
@@ -54,8 +55,8 @@ npm --prefix website run dev     # local preview
 npm --prefix website run build   # sync docs + build + internal link check
 ```
 
-See [`website/README.md`](website/README.md) for the Cloudflare Pages and Email
-Routing setup.
+See [`website/README.md`](website/README.md) for the Cloudflare Workers Builds
+and Email Routing setup.
 
 ## House rules
 
@@ -117,8 +118,9 @@ APPIMAGETOOL=/path/to/appimagetool ARCH=x86_64 packaging/build-appimage.sh <bina
 packaging/build-dmg.sh <binary> <version> [outdir]
 ```
 
-Auto-update is deliberately deferred (`install-updater = false` in
-`dist-workspace.toml`) until the update UX exists.
+`install-updater = false` in `dist-workspace.toml` is intentional: aspi-k ships
+its own in-app updater (`--check-updates`, Settings → General → About, automatic
+24h startup check, verified tarball download and user-local fallback).
 
 ## Commit messages
 

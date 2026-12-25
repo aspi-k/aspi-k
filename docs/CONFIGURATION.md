@@ -139,8 +139,9 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 In-app updates from non-writable system installs use a separate user-local copy
 under `~/.local/aspi-k/` (`bin/aspi-k`, `VERSION`), not the config directory.
 
-Diagnostics via environment: `ASPI_STATS=1` (frame timings), `ASPI_FONTS=1`
-(visible font families), `ASPI_DUMP=1` (grid geometry), `ASPI_RESIZE_TEST=1`,
+Diagnostics/options via environment: `ASPI_STATS=1` (frame timings),
+`ASPI_FONTS=1` (visible font families), `ASPI_DUMP=1` (grid geometry),
+`ASPI_RESIZE_TEST=1`, `ASPI_NO_UPDATE_CHECK=1` (skip automatic update checks),
 tray/hotkey registration errors only printed with `ASPI_STATS=1`. Performance
 methodology and the quality/install smoke checklist live in
 [`PERFORMANCE.md`](PERFORMANCE.md), [`QUALITY.md`](QUALITY.md)
@@ -224,7 +225,11 @@ useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 Version and source link are also shown in the settings panel (General → About).
 
 `aspi-k --check-updates` checks GitHub Releases for the platform asset and
-prints up-to-date or update-available. GUI palette **Check for updates** /
-**Install update** performs the verified update flow. `.deb` installs update a
-user-local copy under `~/.local/aspi-k` and the system launcher re-execs it;
-see [`PLATFORM.md`](PLATFORM.md#updates) for details.
+prints up-to-date or update-available. The primary window also checks
+automatically once every 24h on startup (`auto_update_check = true` default; set
+`auto_update_check = false` or `ASPI_NO_UPDATE_CHECK=1` to opt out). GUI palette
+**Check for updates** (opens Settings so progress/results are visible) /
+**Install update**, and Settings → General → About, perform the verified update
+flow. `.deb` installs update a user-local copy under `~/.local/aspi-k` and the
+system launcher re-execs it; see [`PLATFORM.md`](PLATFORM.md#updates) for
+details.

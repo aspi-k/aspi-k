@@ -98,7 +98,8 @@ The current implementation covers the following with the test suite:
   profile reordering and Export / Import profiles, saved layouts list with Load /
   Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
-  profile/layout, clipboard-read / ligatures / copy-on-select / audible-bell /
+  profile/layout, auto-update-check toggle + Check for updates / Install update
+  buttons, clipboard-read / ligatures / copy-on-select / audible-bell /
   persist-scrollback / restore-shell-env / separate-pane-history /
   window-opacity / window-blur controls, live form validation warnings, open
   config file/folder, export/import config, reset to defaults, copy-on-select /
@@ -174,8 +175,8 @@ The current implementation covers the following with the test suite:
   `/usr/bin/aspi-k` re-execs the newer user-local copy automatically. System
   package metadata (desktop entry, AppStream, apt database) stays with the
   installed package until `apt` is updated; 0.2.0's updater predates this
-  fallback, so users coming from 0.2.0 must install 0.2.1 manually once, after
-  which in-app updates use the fallback. Supports Linux x86_64 and macOS
+  fallback, so users coming from 0.2.0 must install 0.2.1 or newer manually
+  once, after which in-app updates use the fallback. Supports Linux x86_64 and macOS
   x86_64/arm64.
 - **Global hotkey & tray** — `[window] hotkey = "ctrl+Backquote"` registers an
   OS global hotkey (global-hotkey syntax; Linux X11, macOS) that toggles the

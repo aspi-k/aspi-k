@@ -77,9 +77,11 @@ Measurements to capture for a baseline: idle CPU %, RSS, wakeups/s, output
 latency after idle, input-to-echo latency while idle, and frame time under
 large output (`cat`/`yes`/`cargo build`).
 
-### Current validation measurement — v0.2.1 (2026-12-19)
+### Latest validation measurement — v0.2.1 build (2026-12-19)
 
-Release build `aspi-k 0.2.1`, Linux x86_64 GNOME Wayland, one idle local shell
+No new performance measurement has been recorded since this run; the numbers
+below remain the latest measured baseline. Release build `aspi-k 0.2.1`,
+Linux x86_64 GNOME Wayland, one idle local shell
 pane, 4 s warm-up + 10 s sample window: **3 CPU ticks/10 s (~0.3% CPU of one
 core), 134 voluntary context switches/10 s, 112,620 KB RSS (~110 MiB)**.
 Headless v0.2.1 benchmark: feed 55.7 MiB/s, full/dirty snapshot 0.08 ms/frame,

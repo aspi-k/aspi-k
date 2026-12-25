@@ -7,8 +7,8 @@ that seriously.
 
 | Version | Supported |
 |---|---|
-| `main` (pre-0.1) | ✅ security fixes only |
-| 0.x releases | ✅ latest minor only |
+| `main` (development) | ✅ security fixes land here first |
+| latest release | ✅ supported |
 | anything older | ❌ |
 
 Pre-1.0, only the latest release receives fixes. There are no backports.
@@ -21,8 +21,8 @@ Pre-1.0, only the latest release receives fixes. There are no backports.
 This creates a private advisory visible only to maintainers, and gives us a CVE
 workflow.
 
-**Alternative:** `security@aspi-k.com` (PGP key will be published at
-<https://aspi-k.com/.well-known/security.txt> once the domain is live).
+**Alternative:** `security@aspi-k.com` — see
+<https://aspi-k.com/.well-known/security.txt> (no PGP key is published yet).
 
 **Please do not open a public issue, PR, or discussion for a vulnerability.**
 
@@ -55,7 +55,7 @@ rather than go silent.
   variable leaks, path/tilde expansion in profiles.
 - **Config and data files:** unsafe deserialization, path traversal in theme/font
   loading, symlink attacks on config writes.
-- **SSH (from P2):** host key verification bypass, known_hosts handling, private key
+- **SSH profiles:** host key verification bypass, known_hosts handling, private key
   file permissions, agent forwarding scope.
 - **Update path:** signature verification of release artifacts.
 - **Font handling:** memory-safety issues in glyph rasterization path.

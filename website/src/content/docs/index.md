@@ -30,7 +30,7 @@ hero:
   <div class="stat-card"><strong>298</strong><span>workspace tests</span></div>
 </div>
 
-<p class="stat-note">v0.2.1 release measurements: Linux x86_64, GNOME Wayland, one idle shell pane (4 s warm-up + 10 s window). <a href="/performance/">Methodology &amp; benchmarks →</a></p>
+<p class="stat-note">Latest measured release: Linux x86_64, GNOME Wayland, one idle shell pane (4 s warm-up + 10 s window). <a href="/performance/">Methodology &amp; benchmarks →</a></p>
 
 ## What makes aspi-k different
 
@@ -86,8 +86,8 @@ Built in by default — rare or absent as defaults in other terminals:
   <div class="install-card">
     <h3>Debian / Ubuntu</h3>
     <p>Download the latest <code>.deb</code> and <code>.sha256</code> from <a href="https://github.com/aspi-k/aspi-k/releases">Releases</a>:</p>
-    <pre><code>sha256sum -c aspi-k_0.2.2_amd64.deb.sha256
-sudo apt install ./aspi-k_0.2.2_amd64.deb</code></pre>
+    <pre><code>sha256sum -c aspi-k_&lt;version&gt;_amd64.deb.sha256
+sudo apt install ./aspi-k_&lt;version&gt;_amd64.deb</code></pre>
   </div>
   <div class="install-card">
     <h3>AppImage &amp; macOS DMG</h3>
@@ -103,7 +103,7 @@ sudo apt install ./aspi-k_0.2.2_amd64.deb</code></pre>
 </div>
 
 <div class="note-card">
-  <strong>Updating <code>.deb</code> installs:</strong> in-app <strong>Check for updates</strong> / <strong>Install update</strong> verifies SHA-256 and updates a user-local copy at <code>~/.local/aspi-k</code> (no sudo); the existing desktop entry/launcher re-execs the newer binary automatically. v0.2.1 users can update to v0.2.2 in-app (automatic 24h check, or Settings → General → About / command palette). Users coming from v0.2.0 should install v0.2.1+ manually once because 0.2.0's updater predates the fallback.
+  <strong>Updating <code>.deb</code> installs:</strong> in-app <strong>Check for updates</strong> / <strong>Install update</strong> verifies SHA-256 and updates a user-local copy at <code>~/.local/aspi-k</code> (no sudo); the existing desktop entry/launcher re-execs the newer binary automatically. v0.2.1 users can check from the command palette; v0.2.2+ also checks automatically every 24h and adds the Settings → General → About controls. Users coming from v0.2.0 should install v0.2.1+ manually once because 0.2.0's updater predates the fallback.
 </div>
 
 ## How aspi-k compares
