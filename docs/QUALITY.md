@@ -46,7 +46,9 @@ Automated robustness coverage includes:
   idempotence/zsh real-ZDOTDIR
   wrappers/remote XDG hook paths, kitty key encoding
   (keypad/media functional keys, dead-key suppression, single/multi-codepoint
-  compose), OSC 22 pointer shape, synchronized output, protocol queries
+  compose), OSC 22 pointer shape, synchronized output, protocol queries,
+  auto-update throttle/stamp handling, config v2 migration, stateful layout
+  runtime-state round-trips/referenced-pane cleanup/export stripping
 
 ## Real-application smoke matrix
 
@@ -76,8 +78,11 @@ app on a real display and verify interactively in each program:
   in place (no duplicated/frozen pane or ghost frame) and the PTY grid updates
 - persistence: run commands in shells, close the window, reopen and verify both
   colored scrollback history and bash up-arrow history survive; verify separate
-  panes keep separate up-arrow histories; enable `restore_shell_env` and verify
-  a restored pane re-activates its conda/venv env
+  panes keep separate up-arrow histories; verify restored panes reactivate their
+  conda/venv env (`restore_shell_env` is on by default) and saved/default
+  layouts restore pane history, scrollback and env; verify a maximized or
+  fullscreen window shows the text/OSC 22 pointer inside panes (not resize
+  arrows)
 
 ## Window/compositor matrix (manual)
 
@@ -236,5 +241,25 @@ current `main`. No sudo/passwordless package installation available.
   `aspi-k 0.2.1`.
 - Live `target/release/aspi-k --check-updates` reports `aspi-k 0.2.1 is up to
   date` after publication.
+- macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
+  configured; none were available for this run.
+
+## v0.2.2 release verification — 2026-12-25
+
+- Tag `v0.2.2` pushed; Release workflow succeeded and published
+  https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2 (not draft/prerelease).
+- `Release packages` workflow dispatched for `v0.2.2`; both Linux (`deb +
+  AppImage`) and macOS (`dmg`) jobs succeeded.
+- Release assets published:
+  - `aspi-k-x86_64-unknown-linux-gnu.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-apple-darwin.tar.xz`, `aspi-k-aarch64-apple-darwin.tar.xz` + `.sha256`
+  - `aspi-k-installer.sh`
+  - `aspi-k_0.2.2_amd64.deb` + `.sha256`
+  - `aspi-k-0.2.2-x86_64.AppImage` + `.sha256`
+  - `aspi-k-0.2.2-x86_64.dmg`, `aspi-k-0.2.2-arm64.dmg` + `.sha256`
+  - `sha256.sum`, `dist-manifest.json`, source tarball + `.sha256`
+- Local `cargo test --workspace --locked` (298 tests), clippy and fmt checks
+  passed; follow-up dependency PRs (#142 serial2 0.2.41, #145 ashpd 0.14.3 +
+  zbus 6) merged after the tag and passed `main` CI.
 - macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
   configured; none were available for this run.

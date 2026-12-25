@@ -38,7 +38,7 @@ Footprint and size columns are deliberately **rough estimates** for one typical
 window/shell — not benchmarks. They vary widely with platform, theme/fonts,
 scrollback, number of tabs, GPU drivers, compositor, cursor blink and background
 load; use them only to compare orders of magnitude. `aspi-k`'s row uses actual
-v0.2.1 release measurements on the development host (one idle shell pane, GNOME
+latest-release measurements on the development host (one idle shell pane, GNOME
 Wayland, 4 s warm-up + 10 s window; see [`PERFORMANCE.md`](PERFORMANCE.md)):
 **~110 MB RSS / ~0.3% CPU** (percent of one core), and **~36 MB installed**
 (≈10–16 MB compressed download). Peer RAM/CPU figures are broad estimates;
@@ -52,7 +52,7 @@ not an objective score.
 
 | # | Terminal | Stack | Platforms | Rendering | Idle footprint (RAM · CPU, est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **1** | **aspi-k v0.2.1** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~110 MB · ~0.3% (measured; older range ~80–150 MB / <1%) | ~36 MB installed (≈10–16 MB download) | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
+| **1** | **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~110 MB · ~0.3% (measured; older range ~80–150 MB / <1%) | ~36 MB installed (≈10–16 MB download) | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
 | **2** | WezTerm | Rust + OpenGL | Linux, macOS, Windows | GPU (OpenGL) | ~80–200 MB · <1% (est.) | ~50–120 MB | ✅ tabs + splits | SSH/domains incl. mux; serial domain | Lua config + command palette | ✅ Lua |
 | **3** | kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB · <1% (est.) | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
 | **4** | Ghostty | Zig + Metal/OpenGL | Linux, macOS | GPU (Metal/OpenGL) | ~50–120 MB · <1% (est.) | ~30–70 MB | ✅ tabs + splits | shell + shell integration | text config + native UI pieces | ❌ no plugin runtime |
@@ -80,7 +80,7 @@ capabilities where aspi-k differentiates. It groups peers by category
 rather than scoring every terminal individually — use the individual project
 docs for exact current details.
 
-| Capability | **aspi-k v0.2.1** | GPU minimalists (Alacritty, foot, Rio) | Power tools (kitty, WezTerm, Ghostty) | Desktop terminals (Konsole, GNOME Terminal, iTerm2, Terminal.app) | Electron terminals (Tabby, Hyper) |
+| Capability | **aspi-k** | GPU minimalists (Alacritty, foot, Rio) | Power tools (kitty, WezTerm, Ghostty) | Desktop terminals (Konsole, GNOME Terminal, iTerm2, Terminal.app) | Electron terminals (Tabby, Hyper) |
 |---|---|---|---|---|---|
 | Tabs, splits, layout presets, saved layouts | ✅ built in | ❌ usually via tmux/WM | ✅ tabs/splits; presets vary | ✅/~ tabs/splits; presets vary | ✅ tabs/splits |
 | Shell, SSH, serial and raw TCP profiles | ✅ all built in | ❌ shell/CLI only | ~ shell/SSH/domains; serial in WezTerm | ~ shell/SSH; serial varies | ✅ shell/SSH/serial/telnet (Tabby) |
@@ -91,13 +91,13 @@ docs for exact current details.
 | Kitty keyboard, emoji/ZWJ mode 2027, OSC 66 text sizing, iTerm2 OSC 1337 | ✅ (mode 2027 opt-in; OSC 66 multi-cell editing approximate) | ❌ often minimal | ✅ kitty; ~ WezTerm/Ghostty | ❌/~ varies | ❌/~ varies |
 | **Colored scrollback persistence across restarts** | ✅ built in (`persist_scrollback`; safe SGR colors, 2 MiB/pane cap) | ❌ usually lost on close | ~ varies by app/session tools; not pane-local colored restore by default | ~ some restore sessions/output; varies | ~ plugins/session tools |
 | **Independent per-pane shell history** | ✅ each pane has its own bash/zsh file or fish session, restored with the pane | ❌ shared shell history | ~ via shell config/tmux sessions | ❌/~ shared shell history | ~ per-profile/plugin |
-| **Restore active conda/venv environment** | ✅ opt-in: restored pane re-runs `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
-| **Rootless self-update for system/.deb installs** | ✅ updates to `~/.local/aspi-k`; system launcher re-execs newer copy without sudo | ❌ package manager only | ~ varies by install/script | ❌ package manager/Sparkle | ✅ built-in updater |
+| **Restore active conda/venv environment** | ✅ default-on: restored panes and named layouts re-run `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
+| **Rootless self-update for system/.deb installs** | ✅ automatic 24h check + Settings controls; updates to `~/.local/aspi-k`; system launcher re-execs newer copy without sudo | ❌ package manager only | ~ varies by install/script | ❌ package manager/Sparkle | ✅ built-in updater |
 | Scripting/automation without a plugin runtime | ✅ `config.toml`, CLI/IPC, startup commands, broadcast, triggers, `buff` | ~ config/CLI | ✅ config/Lua/kittens (plugin/runtime features) | ~ config/CLI/AppleScript/Python (iTerm2) | ✅ JS plugins |
 | No embedded browser runtime / small native binary | ✅ | ✅ | ✅ | ✅/~ | ❌ Electron/Chromium |
 
 Legend: ✅ built in · ~ partial/via external tool/config/plugin · ❌ not built in.
-This matrix is a rough guide as of v0.2.1 (2026-12-19) and reflects each project's default
+This matrix reflects the latest release of each project and its default
 distribution; plugins and external tools can close many gaps for other terminals.
 
 ## Standout capabilities
@@ -113,13 +113,17 @@ above:
   separate bash/zsh history files (or fish history sessions), keyed by stable
   pane IDs and restored with the session instead of mixing into one shared
   `~/.bash_history`.
-- **Opt-in conda/venv restore** — shell integration reports the active
-  environment; restored panes safely re-activate `conda activate <env>` or a
-  venv after the prompt appears, before profile startup commands.
-- **Rootless in-app updates for `.deb`/system installs** — a package-managed
-  binary under `/usr/bin` can update to `~/.local/aspi-k` without sudo/apt, and
-  the existing desktop entry/launcher automatically re-execs the newer copy
-  (while a newer `apt` package takes over again). Most terminals either require
+- **Default-on conda/venv restore & stateful layouts** — shell integration
+  reports the active environment; restored panes and named layouts safely
+  re-activate `conda activate <env>` or a venv after the prompt appears, before
+  profile startup commands, and layouts retain per-pane history/scrollback and
+  shell state.
+- **Automatic checks + rootless in-app updates for `.deb`/system installs** —
+  aspi-k checks GitHub Releases every 24h on startup (or on demand from
+  Settings), and a package-managed binary under `/usr/bin` can update to
+  `~/.local/aspi-k` without sudo/apt; the existing desktop entry/launcher
+  automatically re-execs the newer copy (while a newer `apt` package takes over
+  again). Most terminals either require
   sudo/package-manager updates or only support self-update for user-local
   installs.
 

@@ -2,7 +2,8 @@
 
 Static landing page and documentation for [aspi-k.com](https://aspi-k.com), built
 with [Astro](https://astro.build/) + [Starlight](https://starlight.astro.build/)
-and deployed to Cloudflare Pages.
+and deployed as a Cloudflare Workers static-assets site (Pages remains an
+alternative).
 
 ## Local development
 
@@ -47,8 +48,8 @@ never the generated ones. The landing page lives in
 | Project name | `aspi-k` |
 | Build command | `npm run build` |
 | Deploy command | `npx wrangler deploy` |
-| Preview command | `npx wrangler preview` |
-| Enable Preview builds | on (recommended) |
+| Preview command | `npx wrangler versions upload` |
+| Enable Preview builds | off (optional; requires a working preview command) |
 | Protect with Cloudflare Access | off |
 | Advanced settings → Root directory | `website` |
 | Environment variable (if shown) | `NODE_VERSION=22` |
@@ -64,7 +65,9 @@ After the first deploy, open the Worker → **Settings → Domains & Routes**:
   `https://aspi-k.com/$1` (301) so only the apex domain is indexed.
 
 Cloudflare provisions HTTPS certificates automatically. Pushes to `main` deploy
-to production; PRs/preview branches get preview deployments.
+to production; PRs/preview branches only get preview deployments when Preview
+builds are enabled (the older `npx wrangler preview` command is open-beta and
+failed for this assets-only Worker, so previews are disabled by default).
 
 ### Cloudflare Pages (alternative if Pages is available in your account)
 
@@ -99,12 +102,12 @@ your personal mail account unless you configure an SMTP/mail provider.
 
 ## Static assets and metadata
 
-- `public/screenshot.png` — real v0.2.1 screenshot (4-pane workspace)
+- `public/screenshot.png` — real 4-pane workspace screenshot
 - `public/og.png` — 1200×630 OpenGraph/Twitter preview
 - `public/favicon.png`, `public/logo.png`, `src/assets/logo.png` — app icon assets
 - `public/robots.txt` — sitemap reference
 - `public/.well-known/security.txt` — security contact (matches `SECURITY.md`)
-- `public/_headers` — Cloudflare Pages security/cache headers
+- `public/_headers` — static-asset security/cache headers
 - `@astrojs/sitemap` — generates `sitemap-index.xml` at build time
 
 ## CI

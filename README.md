@@ -19,7 +19,7 @@ Tabs · splits · profiles · themes · layouts · session persistence — witho
 > ## Status
 >
 > **Latest release: v0.2.2** — [website](https://aspi-k.com) ·
-> [release notes](https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2) ·
+> [release notes](https://github.com/aspi-k/aspi-k/releases/latest) ·
 > [changelog](https://aspi-k.com/changelog/) (Linux/macOS tarballs, `.deb`,
 > `.AppImage`, `.dmg`, shell installer). Early-stage software: expect rough edges
 > and missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
@@ -59,10 +59,11 @@ These are built in by default and rare or absent as defaults in other terminals
 - **Pointer-targeted panes & solid splits** — wheel/touchpad scrolling affects
   the pane under the cursor (not the focused one); nested split dividers drag
   with correct full-allocation math; layout presets/saved layouts included.
-- **Rootless in-app updates for `.deb`/system installs** — non-writable
-  installations update to `~/.local/aspi-k` without sudo; the system launcher
-  automatically re-execs the newer copy (an `apt` update of equal/newer version
-  takes over again).
+- **Automatic checks + rootless in-app updates for `.deb`/system installs** —
+  aspi-k checks GitHub Releases every 24h on startup (or on demand from
+  Settings → General → About); non-writable installations update to
+  `~/.local/aspi-k` without sudo, and the system launcher automatically re-execs
+  the newer copy (an `apt` update of equal/newer version takes over again).
 - **Integrated remote workspace** — shell, SSH (jump hosts, tunnel retry,
   connection test, recursive tar transfers), serial and raw TCP profiles, plus
   the `buff` remote shell-integration/transfer helper.
@@ -119,11 +120,11 @@ chip when an update is available, and has **Check for updates** /
 **Install update** in Settings → General → About. Installing verifies SHA-256
 and updates a user-local copy at `~/.local/aspi-k` (no sudo); the existing
 desktop entry/launcher re-execs the newer binary automatically.
-v0.2.1 users can update to v0.2.2 in-app (automatic 24h check, or **Check for
-updates** in Settings → General → About / the command palette), or install the
-v0.2.2 `.deb` manually if they prefer to update the system package. Users
-coming from v0.2.0 must install v0.2.1+ manually once because 0.2.0's updater
-predates the fallback.
+Users on v0.2.1 can update to the latest release in-app (v0.2.1 has the manual
+command-palette check; v0.2.2+ adds automatic 24h checks, the Settings → General
+→ About button and the tab-strip notice), or install the latest `.deb` manually
+if they prefer to update the system package. Users coming from v0.2.0 must
+install v0.2.1+ manually once because 0.2.0's updater predates the fallback.
 
 ## Footprint
 
@@ -184,9 +185,10 @@ npm --prefix website run build   # website + docs (see website/README.md)
 ```
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup, house rules and release
-mechanics, and [`website/README.md`](website/README.md) for Cloudflare Pages,
-Email Routing and site development. Security issues go to [`SECURITY.md`](SECURITY.md), never a public
-issue. Snapshots/screenshots are welcome — none are checked in yet.
+mechanics, and [`website/README.md`](website/README.md) for Cloudflare Workers
+Builds/Pages, Email Routing and site development. Security issues go to
+[`SECURITY.md`](SECURITY.md), never a public issue. Snapshots and screenshots
+are welcome.
 
 ## License & community
 

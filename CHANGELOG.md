@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Dependency updates**: `serial2` 0.2.41 (Apple standard-baud fallback) and
+  `ashpd` 0.14.3 with the required `zbus` 6 migration (async D-Bus API port for
+  taskbar progress, StatusNotifierItem tray and Wayland portal hotkey).
+
 ## [0.2.2] - 2026-12-25
 
 - **Maximized-window pane cursor fix**: removed per-pane window-edge resize
