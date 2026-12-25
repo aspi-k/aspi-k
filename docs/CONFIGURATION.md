@@ -12,8 +12,9 @@ clipboard_read = false              # allow programs to read the clipboard via O
 copy_on_select = false              # also copy mouse selections to the regular clipboard
 audible_bell = false                # system bell in addition to the visual tab indicator
 persist_scrollback = true           # save/restore terminal output history with colours
-restore_shell_env = false           # restore active conda/venv env in restored panes (opt-in)
+restore_shell_env = true            # restore active conda/venv env in restored panes
 separate_pane_history = true        # each pane gets its own shell up-arrow history file
+auto_update_check = true            # check GitHub Releases once every 24h on startup
 default_profile = "dev"
 default_layout = "work"             # open this named layout at launch
                                     # (omit to restore the last session)
@@ -127,7 +128,13 @@ Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
   existing history, controlled by `separate_pane_history`; fish uses per-pane
   fish history sessions)
 - `windows/window-N` — saved layouts + geometry of secondary windows
-- `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines)
+- `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines);
+  leaves keep their pane id and shell environment so loading a layout restores
+  per-pane history/scrollback and conda/venv activation (saved layouts keep
+  their referenced history/scrollback files alive across quits; export/import
+  strips runtime state; layouts saved by older versions capture state when
+  re-saved)
+- `update-check` — Unix timestamp of the last update check (24h throttle)
 
 In-app updates from non-writable system installs use a separate user-local copy
 under `~/.local/aspi-k/` (`bin/aspi-k`, `VERSION`), not the config directory.
@@ -193,9 +200,11 @@ prompt jumping, and exit badges work in each shell. With
 history file/session, so four panes in one tab have independent up-arrow
 histories that are restored with the session. They also report the active
 conda/venv environment (`CONDA_DEFAULT_ENV`/`VIRTUAL_ENV`); with
-`restore_shell_env = true` (opt-in, also in Settings) restored panes re-run
+`restore_shell_env = true` (default, also in Settings) restored panes re-run
 `conda activate <env>` or `source <venv>/bin/activate` once the shell prompt is
-ready, before any profile `startup_commands`. Remote helpers:
+ready, before any profile `startup_commands`. Configs written by older versions
+that explicitly stored the old `false` default are migrated to `true` once;
+settings the toggle back to Off afterwards keeps it off. Remote helpers:
 `buff setup-remote [opts] host` installs, `buff status-remote [opts] host`
 reports scripts/hooks, and `buff uninstall-remote [opts] host` removes the scripts
 and rc hook lines (and local setup markers).

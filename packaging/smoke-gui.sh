@@ -28,6 +28,7 @@ trap cleanup EXIT
 export HOME="$TMP/home"
 export XDG_CONFIG_HOME="$TMP/config"
 export XDG_DATA_HOME="$TMP/data"
+export ASPI_NO_UPDATE_CHECK=1
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 SOCKET="$XDG_CONFIG_HOME/aspi-k/aspi-k.sock"
 SESSION="$XDG_CONFIG_HOME/aspi-k/session"

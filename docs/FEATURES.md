@@ -116,7 +116,11 @@ The current implementation covers the following with the test suite:
   files (seeded once from `~/.bash_history`/`~/.zsh_history`, owner-only) and
   fish gets per-pane history sessions; restored panes reuse their stable IDs.
   Local shells get a graceful `exit` on close and bash flushes history each
-  prompt via `history -a`. Both toggles are in Settings → General.
+  prompt via `history -a`. Both toggles are in Settings → General. Named layouts
+  also retain each leaf's pane id and shell env, so loading a saved layout (or
+  restoring it as `default_layout`) brings back that pane's history, scrollback
+  and conda/venv state; layout-referenced state files are preserved across
+  quit cleanup (export/import strips runtime state for portability).
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
   writes raw pane output to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log` (tab
   shows a `REC` badge); **Export scrollback to file…** writes the full
@@ -156,8 +160,11 @@ The current implementation covers the following with the test suite:
   the result in the notice banner.
 - **Connection groups** — optional `group = "work"` on profiles shown as
   `[work] name` in the profile picker and settings list.
-- **Auto-update** — palette **Check for updates (GitHub)** queries the latest
-  release and matches the platform asset; **Install update: <tag>** downloads
+- **Auto-update** — checks GitHub Releases automatically once every 24h on
+  startup (`auto_update_check = true` default, silent on failure/up-to-date; a
+  lightweight tab-strip chip appears when an update is available), plus a
+  visible **Check for updates** / **Install update: vX** button in Settings →
+  General → About and palette **Check for updates (GitHub)**; **Install update: <tag>** downloads
   the release tarball via `curl`, verifies SHA-256 (release digest or `.sha256`
   sidecar), extracts it and installs the binary. User-writable installs (shell
   installer/tarball/AppImage) are replaced in place; non-writable installs
@@ -185,7 +192,7 @@ The current implementation covers the following with the test suite:
   emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes. They also apply
   per-pane `HISTFILE`/fish history sessions when requested and report active
   `CONDA_DEFAULT_ENV`/`VIRTUAL_ENV` via OSC 1337 `SetUserVar=aspi_shell_env` for
-  opt-in restored-pane activation (`restore_shell_env`).
+  restored-pane activation (`restore_shell_env`, default true).
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down` or palette prompt actions, select/copy last command
@@ -194,9 +201,9 @@ The current implementation covers the following with the test suite:
   (best effort on docks that support it); **OSC 22** mouse pointer shape maps to
   GPUI cursors.
 - **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
-  per-pane cwd, optionally colored scrollback history and active conda/venv
-  environment), **named layouts** saved and loaded from the palette, a selectable
-  default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each
+  per-pane cwd, colored scrollback history and active conda/venv environment),
+  **named layouts** saved and loaded from the palette (retaining per-pane ids,
+  history/scrollback and shell env), a selectable default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each
   secondary window saves to `windows/window-N`, all windows plus their
   size/position/ maximized geometry are restored on next launch where the
   compositor allows it, and closing a secondary window removes its saved layout).

@@ -10,6 +10,33 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-25
+
+- **Maximized-window pane cursor fix**: removed per-pane window-edge resize
+  cursor logic that compared pointer coordinates against restore bounds on
+  maximized/fullscreen windows, which made panes show horizontal/vertical
+  resize arrows across their interior; window resize cursors remain on the
+  gated overlay edge zones and split-divider cursors stay on dividers.
+- **Automatic update check + visible update controls**: primary window checks
+  GitHub Releases once every 24h on startup (`auto_update_check = true`
+  default, opt-out in config/Settings or `ASPI_NO_UPDATE_CHECK=1`), throttled by
+  a persisted `<config>/update-check` timestamp; automatic checks are silent on
+  up-to-date/failure and show a lightweight tab-strip chip with Install/dismiss
+  when a newer release exists. Added a **Check for updates** / **Install
+  update: vX** button in Settings → General → About and an automatic-check
+  toggle; palette checks open Settings so results are visible.
+- **Stateful named layouts**: layouts now retain each leaf's `pane_id` and
+  `shell_env`, so loading a layout (including `default_layout` at launch)
+  restores per-pane up-arrow history, persisted scrollback and conda/venv
+  activation; quit cleanup preserves history/scrollback referenced by saved
+  layouts, applying a layout flushes/shuts down outgoing shells before reuse,
+  and layout export/import strips runtime state for portability. Layouts saved
+  by older versions have no runtime ids/env yet; re-save them once to capture
+  state.
+- **Shell env restore on by default**: `restore_shell_env` now defaults to
+  `true`; existing configs written with the old `false` default are migrated
+  once via a `config_version = 2` schema marker, while explicit opt-outs after
+  migration are respected.
 - **aspi-k.com website**: added an Astro + Starlight static site under `website/`
   with a `wrangler.jsonc` assets-only Worker config for Cloudflare Workers Builds
   (as well as Pages instructions)
@@ -619,7 +646,8 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2
 [0.2.1]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1
 [0.2.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.1.0

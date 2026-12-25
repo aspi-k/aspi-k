@@ -1190,6 +1190,61 @@ enum UpdateOutcome {
     Installed(Result<String, String>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateJobKind {
+    ManualCheck,
+    AutomaticCheck,
+    Install,
+}
+
+#[derive(Debug)]
+struct UpdateJob {
+    kind: UpdateJobKind,
+    rx: std::sync::mpsc::Receiver<UpdateOutcome>,
+}
+
+const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+const AUTO_UPDATE_START_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn update_check_stamp_path() -> std::path::PathBuf {
+    aspi_k_config::default_path().with_file_name("update-check")
+}
+
+fn update_auto_check_disabled_by_env() -> bool {
+    std::env::var_os("ASPI_NO_UPDATE_CHECK").is_some()
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+fn read_update_check_stamp(path: &std::path::Path) -> Option<u64> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+fn update_check_is_due(now: u64, last: Option<u64>, interval_secs: u64) -> bool {
+    match last {
+        None => true,
+        Some(last) if last > now => true,
+        Some(last) => now.saturating_sub(last) >= interval_secs,
+    }
+}
+
+fn mark_update_checked(path: &std::path::Path) {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{}\n", unix_now_secs()));
+}
+
 fn update_target_triple() -> Option<&'static str> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -4517,10 +4572,14 @@ struct TerminalApp {
     config_error: Option<String>,
     /// Informational status (update check, tunnel manager) shown in settings.
     notice: Option<String>,
-    /// Background update job result channel.
-    update_rx: Option<std::sync::mpsc::Receiver<UpdateOutcome>>,
+    /// Background update check/install job.
+    update_job: Option<UpdateJob>,
     /// Latest release info found by the update check, ready to install.
     pending_update: Option<UpdateInfo>,
+    /// Update tag dismissed from the lightweight tab-strip chip this session.
+    dismissed_update_tag: Option<String>,
+    /// When the primary window should start its automatic 24h update check.
+    auto_update_due: Option<Instant>,
     /// Background remote transfer result channel.
     transfer_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Background SSH diagnostic result channel.
@@ -4818,6 +4877,19 @@ impl TerminalApp {
 
         let keys = aspi_k_config::resolve_keys(&config);
         let compiled_triggers = Arc::new(compile_triggers(&config.triggers));
+        let auto_update_due = if persist_session
+            && config.auto_update_check
+            && !update_auto_check_disabled_by_env()
+            && update_asset_name().is_some()
+            && update_check_is_due(
+                unix_now_secs(),
+                read_update_check_stamp(&update_check_stamp_path()),
+                UPDATE_CHECK_INTERVAL_SECS,
+            ) {
+            Some(Instant::now() + AUTO_UPDATE_START_DELAY)
+        } else {
+            None
+        };
         let app = Self {
             tabs,
             active: 0,
@@ -4838,8 +4910,10 @@ impl TerminalApp {
             settings_page: SettingsPage::General,
             config_error,
             notice: None,
-            update_rx: None,
+            update_job: None,
             pending_update: None,
+            dismissed_update_tag: None,
+            auto_update_due,
             transfer_rx: None,
             ssh_test_rx: None,
             progress_reporter: ProgressReporter::new(),
@@ -5121,6 +5195,24 @@ impl TerminalApp {
                     let audible_bell = app.config.audible_bell;
                     let mut changed =
                         app.poll_updates() || app.poll_transfer() || app.poll_ssh_test();
+                    if app.auto_update_due.is_some_and(|due| Instant::now() >= due) {
+                        app.auto_update_due = None;
+                        let enabled =
+                            app.config.auto_update_check && !update_auto_check_disabled_by_env();
+                        let still_due = update_check_is_due(
+                            unix_now_secs(),
+                            read_update_check_stamp(&update_check_stamp_path()),
+                            UPDATE_CHECK_INTERVAL_SECS,
+                        );
+                        if enabled
+                            && still_due
+                            && app.update_job.is_none()
+                            && app.pending_update.is_none()
+                        {
+                            app.start_update_check(true, cx);
+                            changed = true;
+                        }
+                    }
                     changed |= app.handle_ipc_commands(cx);
                     changed |= app.poll_tunnels();
                     let mut any_alive = false;
@@ -5398,13 +5490,16 @@ impl TerminalApp {
                 }
             }
             ConfigIoKind::LayoutsExport => {
-                let layouts = session::load_layouts(&session::layouts_path());
+                let mut layouts = session::load_layouts(&session::layouts_path());
                 if layouts.is_empty() {
                     prompt.error = Some("no saved layouts to export".to_string());
                     self.config_io_prompt = Some(prompt);
                     cx.notify();
                     return;
                 }
+                // Exported layouts are portable snapshots: never leak local
+                // pane ids or conda/venv environment state.
+                session::strip_layouts_runtime_state(&mut layouts);
                 match session::save_layouts(&path, &layouts) {
                     Ok(()) => {
                         if stats_enabled() {
@@ -5430,13 +5525,14 @@ impl TerminalApp {
                     cx.notify();
                     return;
                 }
-                let imported = session::load_layouts(&path);
+                let mut imported = session::load_layouts(&path);
                 if imported.is_empty() {
                     prompt.error = Some("no layouts found in file".to_string());
                     self.config_io_prompt = Some(prompt);
                     cx.notify();
                     return;
                 }
+                session::strip_layouts_runtime_state(&mut imported);
                 let target = session::layouts_path();
                 let existing = session::load_layouts(&target);
                 let merged = session::merge_layouts(&existing, &imported);
@@ -6486,7 +6582,13 @@ impl TerminalApp {
             Command::StartTunnels(name) => self.start_tunnels(&name, cx),
             Command::StopTunnels => self.stop_tunnels(cx),
             Command::TestSsh(name) => self.test_ssh_profile(&name, cx),
-            Command::CheckUpdates => self.check_updates(cx),
+            Command::CheckUpdates => {
+                // Show the Settings banner so progress/results are visible even
+                // when invoked from the command palette.
+                self.settings_open = true;
+                self.settings_page = SettingsPage::General;
+                self.check_updates(cx);
+            }
             Command::InstallUpdate => self.install_update(cx),
             Command::SftpDownload => self.open_transfer_form(false, cx),
             Command::SftpUpload => self.open_transfer_form(true, cx),
@@ -6708,11 +6810,9 @@ impl TerminalApp {
     }
 
     fn save_layout_named(&mut self, name: &str, cx: &mut Context<Self>) {
-        let mut nodes: Vec<session::SessionNode> =
-            self.tabs.iter().map(Tab::session_node).collect();
-        for node in &mut nodes {
-            node.strip_runtime_state();
-        }
+        // Persist scrollback before snapshotting the panes into the layout.
+        self.save_scrollbacks();
+        let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
         let path = session::layouts_path();
         let mut layouts = session::load_layouts(&path);
         if let Some(entry) = layouts.iter_mut().find(|(existing, _)| existing == name) {
@@ -6742,10 +6842,10 @@ impl TerminalApp {
         if nodes.is_empty() {
             return;
         }
-        let mut nodes = nodes;
-        for node in &mut nodes {
-            node.strip_runtime_state();
-        }
+        // Flush and save the outgoing panes before reusing their pane ids for
+        // the restored layout (history/scrollback/environment).
+        self.save_scrollbacks();
+        self.shutdown_all_panes();
         self.tabs = nodes
             .iter()
             .map(|node| Tab::from_session(&self.palette, &self.config, node))
@@ -7137,6 +7237,12 @@ impl TerminalApp {
         cx.notify();
     }
 
+    fn toggle_auto_update_check(&mut self, cx: &mut Context<Self>) {
+        self.config.auto_update_check = !self.config.auto_update_check;
+        self.persist_config();
+        cx.notify();
+    }
+
     fn toggle_separate_pane_history(&mut self, cx: &mut Context<Self>) {
         self.config.separate_pane_history = !self.config.separate_pane_history;
         self.persist_config();
@@ -7467,9 +7573,15 @@ impl TerminalApp {
     }
 
     fn check_updates(&mut self, cx: &mut Context<Self>) {
-        if self.update_rx.is_some() {
-            self.notice = Some("Update job already in progress…".to_string());
-            cx.notify();
+        self.start_update_check(false, cx);
+    }
+
+    fn start_update_check(&mut self, automatic: bool, cx: &mut Context<Self>) {
+        if self.update_job.is_some() {
+            if !automatic {
+                self.notice = Some("Update job already in progress…".to_string());
+                cx.notify();
+            }
             return;
         }
         let asset_name = update_asset_name();
@@ -7490,13 +7602,22 @@ impl TerminalApp {
             })();
             let _ = tx.send(UpdateOutcome::Checked(result));
         });
-        self.update_rx = Some(rx);
-        self.notice = Some("Checking for updates…".to_string());
+        self.update_job = Some(UpdateJob {
+            kind: if automatic {
+                UpdateJobKind::AutomaticCheck
+            } else {
+                UpdateJobKind::ManualCheck
+            },
+            rx,
+        });
+        if !automatic {
+            self.notice = Some("Checking for updates…".to_string());
+        }
         cx.notify();
     }
 
     fn install_update(&mut self, cx: &mut Context<Self>) {
-        if self.update_rx.is_some() {
+        if self.update_job.is_some() {
             self.notice = Some("Update job already in progress…".to_string());
             cx.notify();
             return;
@@ -7512,51 +7633,66 @@ impl TerminalApp {
             let result = install_update(&info);
             let _ = tx.send(UpdateOutcome::Installed(result));
         });
-        self.update_rx = Some(rx);
+        self.update_job = Some(UpdateJob {
+            kind: UpdateJobKind::Install,
+            rx,
+        });
         self.notice = Some(format!("Downloading {tag} and verifying checksum…"));
         cx.notify();
     }
 
     fn poll_updates(&mut self) -> bool {
-        let Some(rx) = self.update_rx.as_ref() else {
-            return false;
+        let (kind, received) = {
+            let Some(job) = self.update_job.as_ref() else {
+                return false;
+            };
+            (job.kind, job.rx.try_recv())
         };
-        match rx.try_recv() {
-            Ok(UpdateOutcome::Checked(Ok(Some(info)))) => {
-                self.notice = Some(format!(
-                    "Update available: {} — run Install update: {}",
-                    info.tag, info.tag
-                ));
-                self.pending_update = Some(info);
-                self.update_rx = None;
-                true
-            }
-            Ok(UpdateOutcome::Checked(Ok(None))) => {
-                let current = env!("CARGO_PKG_VERSION");
-                self.notice = Some(format!("Up to date (v{current})"));
-                self.pending_update = None;
-                self.update_rx = None;
-                true
-            }
-            Ok(UpdateOutcome::Checked(Err(err))) => {
-                self.notice = Some(format!("Update check failed: {err}"));
-                self.update_rx = None;
+        let automatic = kind == UpdateJobKind::AutomaticCheck;
+        match received {
+            Ok(UpdateOutcome::Checked(result)) => {
+                self.update_job = None;
+                mark_update_checked(&update_check_stamp_path());
+                match result {
+                    Ok(Some(info)) => {
+                        self.notice = Some(format!(
+                            "Update available: {} — run Install update: {}",
+                            info.tag, info.tag
+                        ));
+                        self.pending_update = Some(info);
+                    }
+                    Ok(None) => {
+                        if !automatic {
+                            let current = env!("CARGO_PKG_VERSION");
+                            self.notice = Some(format!("Up to date (v{current})"));
+                        }
+                        self.pending_update = None;
+                    }
+                    Err(err) => {
+                        if !automatic {
+                            self.notice = Some(format!("Update check failed: {err}"));
+                        }
+                    }
+                }
                 true
             }
             Ok(UpdateOutcome::Installed(Ok(message))) => {
                 self.notice = Some(message);
                 self.pending_update = None;
-                self.update_rx = None;
+                self.update_job = None;
                 true
             }
             Ok(UpdateOutcome::Installed(Err(err))) => {
                 self.notice = Some(format!("Update install failed: {err}"));
-                self.update_rx = None;
+                self.update_job = None;
                 true
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.update_rx = None;
+                self.update_job = None;
+                if !automatic {
+                    self.notice = Some("Update check failed: background job ended".to_string());
+                }
                 true
             }
         }
@@ -8951,6 +9087,30 @@ impl TerminalApp {
     fn render_settings_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.config_path.display().to_string();
         let open_path = path.clone();
+        let update_kind = self.update_job.as_ref().map(|job| job.kind);
+        let checking = matches!(
+            update_kind,
+            Some(UpdateJobKind::ManualCheck | UpdateJobKind::AutomaticCheck)
+        );
+        let installing = update_kind == Some(UpdateJobKind::Install);
+        let available_tag = self
+            .pending_update
+            .as_ref()
+            .map(|update| update.tag.clone());
+        let update_status = if installing {
+            "Downloading and verifying update…".to_string()
+        } else if checking {
+            "Checking GitHub Releases…".to_string()
+        } else if let Some(tag) = &available_tag {
+            format!("Update {tag} is available")
+        } else {
+            "Check GitHub Releases for a newer version".to_string()
+        };
+        let check_label = if checking {
+            "Checking…".to_string()
+        } else {
+            "Check for updates".to_string()
+        };
         div()
             .flex()
             .flex_col()
@@ -9450,6 +9610,137 @@ impl TerminalApp {
                                 this.install_shell_integration(cx);
                             }))
                             .child("Install shell integration"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Automatic update check")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                "Check GitHub once every 24h on startup",
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .id("auto-update-check-toggle")
+                            .flex_none()
+                            .justify_center()
+                            .min_w(px(44.0))
+                            .role(Role::Switch)
+                            .aria_label("Automatic update check")
+                            .aria_toggled(Toggled::from(self.config.auto_update_check))
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.toggle_auto_update_check(cx);
+                            }))
+                            .child(if self.config.auto_update_check {
+                                "On"
+                            } else {
+                                "Off"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_col()
+                            .gap_0p5()
+                            .child("Updates")
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                update_status,
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_2()
+                            .when_some(available_tag.clone(), |row, tag| {
+                                row.child(
+                                    div()
+                                        .id("update-install")
+                                        .role(Role::Button)
+                                        .aria_label(format!("Install update {tag}"))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(TAB_IDLE))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(|this, _e, _w, cx| {
+                                            this.install_update(cx);
+                                        }))
+                                        .child(SharedString::from(if installing {
+                                            "Installing…".to_string()
+                                        } else {
+                                            format!("Install update: {tag}")
+                                        })),
+                                )
+                            })
+                            .when(available_tag.is_none(), |row| {
+                                row.child(
+                                    div()
+                                        .id("update-check")
+                                        .role(Role::Button)
+                                        .aria_label("Check for updates")
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(TAB_IDLE))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(|this, _e, _w, cx| {
+                                            this.check_updates(cx);
+                                        }))
+                                        .child(SharedString::from(check_label)),
+                                )
+                            })
+                            .when(available_tag.is_some() && !installing, |row| {
+                                row.child(
+                                    div()
+                                        .id("update-check")
+                                        .role(Role::Button)
+                                        .aria_label("Check for updates again")
+                                        .cursor(CursorStyle::PointingHand)
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(TAB_IDLE))
+                                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                        .on_click(cx.listener(|this, _e, _w, cx| {
+                                            this.check_updates(cx);
+                                        }))
+                                        .child("Check again"),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -12651,6 +12942,11 @@ impl TerminalApp {
     }
 
     fn render_strip(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let update_chip = self
+            .pending_update
+            .as_ref()
+            .map(|update| update.tag.clone())
+            .filter(|tag| self.dismissed_update_tag.as_deref() != Some(tag.as_str()));
         let tabs_cfg = self.config.tabs.clone();
         let active_bg = tabs_cfg
             .active_color
@@ -12898,6 +13194,59 @@ impl TerminalApp {
                         .on_click(cx.listener(|this, _e, _w, cx| {
                             this.toggle_broadcast(cx);
                         })),
+                )
+            })
+            .when_some(update_chip, |strip, tag| {
+                let dismiss_tag = tag.clone();
+                strip.child(
+                    div()
+                        .id("update-chip")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .rounded(px(3.0))
+                        .bg(rgb(0x001f_3548))
+                        .text_color(rgb(0x009e_d8ff))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_this, _event: &MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(SharedString::from(format!("Update {tag}")))
+                        .child(
+                            div()
+                                .id("update-chip-install")
+                                .role(Role::Button)
+                                .aria_label(format!("Install update {tag}"))
+                                .cursor(CursorStyle::PointingHand)
+                                .px_1()
+                                .rounded(px(2.0))
+                                .bg(rgb(TAB_IDLE))
+                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                .on_click(cx.listener(|this, _e, _w, cx| {
+                                    cx.stop_propagation();
+                                    this.install_update(cx);
+                                }))
+                                .child("Install"),
+                        )
+                        .child(
+                            div()
+                                .id("update-chip-dismiss")
+                                .role(Role::Button)
+                                .aria_label("Dismiss update notice")
+                                .cursor(CursorStyle::PointingHand)
+                                .px_1()
+                                .rounded(px(2.0))
+                                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                                .on_click(cx.listener(move |this, _e, _w, cx| {
+                                    cx.stop_propagation();
+                                    this.dismissed_update_tag = Some(dismiss_tag.clone());
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
                 )
             })
     }
@@ -13743,6 +14092,10 @@ fn main() {
                     .unwrap_or_default();
                 keep.extend(ids);
             }
+            // Named layouts keep their own pane state; preserve their files
+            // even when those layouts are not currently open.
+            let saved_layouts = session::load_layouts(&session::layouts_path());
+            keep.extend(session::referenced_pane_ids(&saved_layouts));
             if persist_scrollback {
                 session::cleanup_scrollbacks_in(&session::scrollback_dir(), &keep);
             }
@@ -14346,6 +14699,34 @@ mod keymap_tests {
         assert!(version_is_newer("v0.2.0", "0.2.0-rc.1"));
         assert!(!version_is_newer("v0.2.0-rc.1", "0.2.0"));
         assert!(!version_is_newer("0.2.0", "0.2.0+build"));
+    }
+
+    #[test]
+    fn update_check_throttle_handles_missing_fresh_stale_and_future_stamps() {
+        let day = UPDATE_CHECK_INTERVAL_SECS;
+        assert!(update_check_is_due(1_000, None, day));
+        assert!(!update_check_is_due(1_000, Some(1_000), day));
+        assert!(!update_check_is_due(day - 1, Some(0), day));
+        assert!(update_check_is_due(day, Some(0), day));
+        assert!(update_check_is_due(day + 50, Some(50), day));
+        // Clock skew/corrupt future stamp must not block checks forever.
+        assert!(update_check_is_due(1_000, Some(9_999), day));
+
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-update-stamp-{}-{}",
+            std::process::id(),
+            unix_now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("update-check");
+        assert_eq!(read_update_check_stamp(&path), None);
+        mark_update_checked(&path);
+        let stamp = read_update_check_stamp(&path).expect("stamp written");
+        assert!(stamp > 0);
+        assert!(!update_check_is_due(stamp + 1, Some(stamp), day));
+        std::fs::write(&path, "not-a-number\n").unwrap();
+        assert_eq!(read_update_check_stamp(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

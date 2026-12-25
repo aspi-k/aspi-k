@@ -64,10 +64,17 @@ impl Default for Trigger {
     }
 }
 
+/// Current config schema version used for one-time migrations.
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+
 /// Top-level configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Schema marker written by newer versions so migrations run only once.
+    /// Missing in configs written before v0.2.2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_version: Option<u32>,
     pub font: Font,
     pub theme: Theme,
     pub window: WindowStyle,
@@ -107,6 +114,8 @@ pub struct Config {
     /// Restore the active conda/venv environment in restored panes by running
     /// the matching activation command once the shell is ready.
     pub restore_shell_env: bool,
+    /// Check GitHub Releases once every 24h on startup for a newer version.
+    pub auto_update_check: bool,
     /// Give each pane its own shell history file (instead of sharing
     /// `~/.bash_history`/`~/.zsh_history` across panes).
     pub separate_pane_history: bool,
@@ -120,6 +129,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            config_version: None,
             font: Font::default(),
             theme: Theme::default(),
             window: WindowStyle::default(),
@@ -135,7 +145,8 @@ impl Default for Config {
             copy_on_select: false,
             audible_bell: false,
             persist_scrollback: true,
-            restore_shell_env: false,
+            restore_shell_env: true,
+            auto_update_check: true,
             separate_pane_history: true,
             triggers: Vec::new(),
             startup_commands: Vec::new(),
@@ -144,9 +155,24 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Apply one-time migrations for configs written by older versions.
+    fn migrate_legacy(&mut self) {
+        if self.config_version.unwrap_or(0) < CONFIG_SCHEMA_VERSION {
+            // v2: shell environment restore became enabled by default. Older
+            // versions serialized their old `false` default explicitly.
+            self.restore_shell_env = true;
+            self.config_version = Some(CONFIG_SCHEMA_VERSION);
+        }
+    }
+
     /// Clamp/clean values loaded from a hand-edited file so invalid numbers or
     /// blank names cannot break the app.
     pub fn normalize(&mut self) {
+        self.config_version = Some(
+            self.config_version
+                .unwrap_or(CONFIG_SCHEMA_VERSION)
+                .max(CONFIG_SCHEMA_VERSION),
+        );
         let size = if self.font.size.is_finite() {
             self.font.size.clamp(6.0, 72.0)
         } else {
@@ -814,10 +840,16 @@ pub fn default_path() -> PathBuf {
 pub fn load(path: &Path) -> Result<Config, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => parse(&text).map(|mut config| {
+            config.migrate_legacy();
             config.normalize();
             config
         }),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let mut config = Config::default();
+            config.migrate_legacy();
+            config.normalize();
+            Ok(config)
+        }
         Err(err) => Err(format!("could not read {}: {err}", path.display())),
     }
 }
@@ -866,9 +898,18 @@ pub fn import_profiles(path: &Path) -> Result<BTreeMap<String, Profile>, String>
 ///
 /// Returns a message suitable for showing to the user.
 pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    // Always stamp the schema version so legacy one-time migrations do not run
+    // again after the user explicitly changes a migrated default.
+    let mut stamped = config.clone();
+    stamped.config_version = Some(
+        stamped
+            .config_version
+            .unwrap_or(CONFIG_SCHEMA_VERSION)
+            .max(CONFIG_SCHEMA_VERSION),
+    );
     // Go through `toml::Value` so scalar keys are emitted before tables
     // regardless of the field order in the structs.
-    let value = toml::Value::try_from(config)
+    let value = toml::Value::try_from(&stamped)
         .map_err(|err| format!("could not serialise config: {err}"))?;
     let mut text = toml::to_string_pretty(&value)
         .map_err(|err| format!("could not serialise config: {err}"))?;
@@ -1159,7 +1200,10 @@ mod tests {
     #[test]
     fn missing_file_uses_defaults() {
         let cfg = load(Path::new("/nonexistent/aspi-k/config.toml")).unwrap();
-        assert_eq!(cfg, Config::default());
+        assert_eq!(cfg.config_version, Some(CONFIG_SCHEMA_VERSION));
+        assert_eq!(cfg.restore_shell_env, Config::default().restore_shell_env);
+        assert_eq!(cfg.auto_update_check, Config::default().auto_update_check);
+        assert_eq!(cfg.scrollback, Config::default().scrollback);
     }
 
     #[test]
@@ -1204,18 +1248,46 @@ mod tests {
     fn persistence_and_shell_env_options_parse_with_defaults() {
         let defaults = parse("").unwrap();
         assert!(defaults.persist_scrollback);
-        assert!(!defaults.restore_shell_env);
+        assert!(defaults.restore_shell_env);
+        assert!(defaults.auto_update_check);
         let cfg = parse(
-            "persist_scrollback = false\nrestore_shell_env = true\nseparate_pane_history = false\n",
+            "persist_scrollback = false\nrestore_shell_env = false\nseparate_pane_history = false\nauto_update_check = false\n",
         )
         .unwrap();
         assert!(!cfg.persist_scrollback);
-        assert!(cfg.restore_shell_env);
+        assert!(!cfg.restore_shell_env);
         assert!(!cfg.separate_pane_history);
+        assert!(!cfg.auto_update_check);
         let serialized = toml::to_string(&cfg).unwrap();
         assert!(serialized.contains("persist_scrollback = false"));
-        assert!(serialized.contains("restore_shell_env = true"));
+        assert!(serialized.contains("restore_shell_env = false"));
         assert!(serialized.contains("separate_pane_history = false"));
+        assert!(serialized.contains("auto_update_check = false"));
+    }
+
+    #[test]
+    fn legacy_config_migrates_restore_shell_env_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-config-migrate-{}-{}",
+            std::process::id(),
+            CONFIG_SCHEMA_VERSION
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        // Old app auto-wrote the old default `false` without a schema marker.
+        std::fs::write(&path, "restore_shell_env = false\nscrollback = 8000\n").unwrap();
+        let cfg = load(&path).unwrap();
+        assert!(cfg.restore_shell_env);
+        assert_eq!(cfg.scrollback, 8000);
+        assert_eq!(cfg.config_version, Some(CONFIG_SCHEMA_VERSION));
+        // Saving writes the marker, so an explicit opt-out afterwards sticks.
+        save(&path, &cfg).unwrap();
+        let mut opted_out = cfg.clone();
+        opted_out.restore_shell_env = false;
+        save(&path, &opted_out).unwrap();
+        assert!(!load(&path).unwrap().restore_shell_env);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1445,7 +1517,10 @@ mod save_tests {
 
     #[test]
     fn save_round_trips_through_parse() {
-        let mut config = Config::default();
+        let mut config = Config {
+            config_version: Some(CONFIG_SCHEMA_VERSION),
+            ..Config::default()
+        };
         config.theme.name = "dracula".into();
         config.font.size = 16.0;
         config.scrollback = 5000;

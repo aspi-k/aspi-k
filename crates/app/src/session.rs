@@ -397,7 +397,7 @@ pub enum SessionNode {
 }
 
 impl SessionNode {
-    /// Clear runtime-only pane ids/shell state before writing a reusable layout.
+    /// Clear runtime-only pane ids/shell state before exporting a reusable layout.
     pub fn strip_runtime_state(&mut self) {
         match self {
             SessionNode::Leaf {
@@ -411,6 +411,48 @@ impl SessionNode {
                 first.strip_runtime_state();
                 second.strip_runtime_state();
             }
+        }
+    }
+
+    fn collect_pane_ids(&self, out: &mut std::collections::BTreeSet<String>) {
+        match self {
+            SessionNode::Leaf { pane_id, .. } => {
+                if let Some(id) = pane_id.as_deref()
+                    && valid_pane_id(id)
+                {
+                    out.insert(id.to_string());
+                }
+            }
+            SessionNode::Titled { node, .. } => node.collect_pane_ids(out),
+            SessionNode::Split { first, second, .. } => {
+                first.collect_pane_ids(out);
+                second.collect_pane_ids(out);
+            }
+        }
+    }
+}
+
+/// Pane ids referenced by saved layouts, so their history/scrollback files
+/// survive quit-time orphan cleanup even when that layout is not currently open.
+#[must_use]
+pub fn referenced_pane_ids(
+    layouts: &[(String, Vec<SessionNode>)],
+) -> std::collections::BTreeSet<String> {
+    let mut ids = std::collections::BTreeSet::new();
+    for (_, tabs) in layouts {
+        for node in tabs {
+            node.collect_pane_ids(&mut ids);
+        }
+    }
+    ids
+}
+
+/// Strip runtime state from layout trees before exporting/importing them so
+/// shared layouts stay portable (no machine-local pane ids or conda envs).
+pub fn strip_layouts_runtime_state(layouts: &mut [(String, Vec<SessionNode>)]) {
+    for (_, tabs) in layouts {
+        for node in tabs {
+            node.strip_runtime_state();
         }
     }
 }
@@ -952,6 +994,48 @@ mod layout_tests {
         assert_eq!(layouts[0].0, "a");
         assert_eq!(layouts[0].1.len(), 1);
     }
+
+    #[test]
+    fn layout_runtime_state_round_trips_and_collects_pane_ids() {
+        let mut layouts = vec![(
+            "work".to_string(),
+            vec![SessionNode::Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                first: Box::new(SessionNode::Leaf {
+                    profile: Some("dev".into()),
+                    cwd: Some("/tmp".into()),
+                    pane_id: Some("p123-456-0".into()),
+                    shell_env: Some("conda=inference;venv=".into()),
+                }),
+                second: Box::new(SessionNode::Leaf {
+                    profile: None,
+                    cwd: None,
+                    pane_id: Some("p123-456-1".into()),
+                    shell_env: None,
+                }),
+            }],
+        )];
+        let text = encode_layouts(&layouts);
+        assert!(text.contains("p123-456-0"), "{text}");
+        assert!(text.contains("conda=inference;venv="), "{text}");
+        assert_eq!(decode_layouts(&text), layouts);
+        let ids = referenced_pane_ids(&layouts);
+        assert_eq!(
+            ids.into_iter().collect::<Vec<_>>(),
+            vec!["p123-456-0".to_string(), "p123-456-1".to_string()]
+        );
+        strip_layouts_runtime_state(&mut layouts);
+        assert_eq!(
+            layouts[0].1,
+            vec![SessionNode::Split {
+                direction: Direction::Horizontal,
+                ratio: 0.5,
+                first: Box::new(leaf(Some("dev"), Some("/tmp"))),
+                second: Box::new(leaf(None, None)),
+            }]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1029,6 +1113,22 @@ mod scrollback_store_tests {
         cleanup_scrollbacks_in(&dir, &keep);
         assert!(load_scrollback_in(&dir, "keep").is_some());
         assert!(load_scrollback_in(&dir, "gone").is_none());
+
+        // Layout-referenced pane ids are preserved by the same cleanup path.
+        let layouts = vec![(
+            "work".to_string(),
+            vec![SessionNode::Leaf {
+                profile: None,
+                cwd: None,
+                pane_id: Some("gone".to_string()),
+                shell_env: None,
+            }],
+        )];
+        let mut keep = referenced_pane_ids(&layouts);
+        keep.insert("keep".to_string());
+        save_scrollback_in(&dir, "gone", "layout state\n").unwrap();
+        cleanup_scrollbacks_in(&dir, &keep);
+        assert!(load_scrollback_in(&dir, "gone").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
