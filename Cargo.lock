@@ -286,7 +286,7 @@ name = "aspi-k"
 version = "0.2.2"
 dependencies = [
  "anyhow",
- "ashpd 0.13.13",
+ "ashpd 0.14.3",
  "aspi-k-config",
  "aspi-k-pty",
  "aspi-k-themes",
@@ -301,7 +301,7 @@ dependencies = [
  "serde_json",
  "serial2",
  "sha2",
- "zbus 5.19.0",
+ "zbus 6.6.0",
 ]
 
 [[package]]
