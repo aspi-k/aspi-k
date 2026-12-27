@@ -52,7 +52,7 @@ Recommends: xdg-utils
 Depends: libc6, libfontconfig1, libfreetype6, libwayland-client0, libxkbcommon0, libvulkan1, libegl1, libgl1, libx11-6, libxcursor1, libxi6, libxrandr2, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxcb-shm0, libxkbcommon-x11-0, libxcb-xkb1, libxcb-image0, libxcb-keysyms1, libxcb-icccm4, libxcb-xinput0, libxcb-cursor0
 Description: GPU-accelerated terminal emulator built on GPUI
  aspi-k is a native terminal emulator with tabs, splits, profiles, SSH,
- themes and layouts, written in Rust with GPU painting via GPUI.
+ themes and workspaces, written in Rust with GPU painting via GPUI.
 Homepage: https://aspi-k.com
 CONTROL
 

@@ -29,7 +29,7 @@ The current implementation covers the following with the test suite:
   `Role::Terminal` with its visible screen text, plus roles/labels/state for tabs,
   tab strip, window controls, settings tabs, switches, forms, profile/keybinding
   buttons, command palette, profile picker and pane menu.
-  **Tiling layout presets**: palette commands arrange existing panes into equal
+  **Pane arrangement presets**: palette commands arrange existing panes into equal
   Columns, Rows, a 2-column grid, or Main + stack (spawns a second pane when
   needed). **Scriptable startup + broadcast**: top-level/per-profile `startup_commands`
   sent once the shell integrates a prompt (OSC 133) or after an 800 ms fallback;
@@ -73,11 +73,11 @@ The current implementation covers the following with the test suite:
   reopen closed tab,
   duplicate tab, middle-click
   tab close, right-click tab menu (Rename / Duplicate / New Tab / Close), rename
-  tab (palette, persisted in session/layouts), profile picker for new tabs.
+  tab (palette, persisted in session/workspaces), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
-  splits, close pane, themes, settings (including direct General/Profiles/
-  Appearance/Layouts/Keys pages), clear selection, layouts (load/set default/rename/delete),
-  reload config / open config, layouts or session folders / copy config, layouts or session paths / export / import config, layouts and profiles, copy visible screen or current line
+  splits, close pane, themes, settings (including direct General/Workspaces/
+  Appearance/Profiles/Keys pages), clear selection, workspaces (switch/set default/rename/delete),
+  reload config / open config, workspaces or session folders / copy config, workspaces or session paths / export / import config, workspaces and profiles, copy visible screen or current line
   screen, reset terminal, font
   picker, window minimize/maximize/fullscreen actions.
 - **Config & appearance** — `config.toml` with hot reload, five built-in themes
@@ -88,17 +88,17 @@ The current implementation covers the following with the test suite:
   target + optional remote command, or **serial** device/baud, plus args with
   shell-style quoting, cwd, env, forwarding specs and groups),
   "save current shell as profile" (captures shell, SSH target or serial device).
-- **Settings panel** — tabbed editor (General / Profiles / Appearance / Layouts /
+- **Settings panel** — tabbed editor (General / Workspaces / Appearance / Profiles /
   Keys): theme/font size/family/fallbacks, follow-system theme toggle, theme
   import and colour overrides with validation, palette preview swatches,
   monospace font family picker, minimum contrast, symbol maps, OpenType
   features, per-style bold/italic families, output triggers editor, profile CRUD
   (shell, SSH target, serial device/baud, raw TCP target, forwards, jump host,
   group, args, cwd, env, startup commands, default, duplicate, delete) with ↑/↓
-  profile reordering and Export / Import profiles, saved layouts list with Load /
-  Default / Rename / Delete / Save-as / Export / Import, keybinding
+  profile reordering and Export / Import profiles, saved workspaces list with Switch /
+  Reload / Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
-  profile/layout, auto-update-check toggle + Check for updates / Install update
+  profile/workspace, auto-update-check toggle + Check for updates / Install update
   buttons, clipboard-read / ligatures / copy-on-select / audible-bell /
   persist-scrollback / restore-shell-env / separate-pane-history /
   window-opacity / window-blur controls, live form validation warnings, open
@@ -117,11 +117,12 @@ The current implementation covers the following with the test suite:
   files (seeded once from `~/.bash_history`/`~/.zsh_history`, owner-only) and
   fish gets per-pane history sessions; restored panes reuse their stable IDs.
   Local shells get a graceful `exit` on close and bash flushes history each
-  prompt via `history -a`. Both toggles are in Settings → General. Named layouts
-  also retain each leaf's pane id and shell env, so loading a saved layout (or
-  restoring it as `default_layout`) brings back that pane's history, scrollback
-  and conda/venv state; layout-referenced state files are preserved across
-  quit cleanup (export/import strips runtime state for portability).
+  prompt via `history -a`. Both toggles are in Settings → General. Named
+  workspaces auto-save each leaf's pane id, cwd, shell env and tab/split tree, so
+  switching to a workspace (or restoring it as `default_workspace`) brings back
+  its per-pane history, scrollback and conda/venv state; workspace-referenced
+  state files are preserved across quit cleanup (export/import strips runtime
+  state for portability).
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
   writes raw pane output to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log` (tab
   shows a `REC` badge); **Export scrollback to file…** writes the full
@@ -201,13 +202,19 @@ The current implementation covers the following with the test suite:
   badge plus Linux taskbar/dock progress via Unity `LauncherEntry` D-Bus signals
   (best effort on docks that support it); **OSC 22** mouse pointer shape maps to
   GPUI cursors.
-- **Sessions & layouts** — automatic session restore (tabs, split layout, profiles,
-  per-pane cwd, colored scrollback history and active conda/venv environment),
-  **named layouts** saved and loaded from the palette (retaining per-pane ids,
-  history/scrollback and shell env), a selectable default layout, multi-window (`Ctrl+Shift+N`; primary uses `session`, each
-  secondary window saves to `windows/window-N`, all windows plus their
-  size/position/ maximized geometry are restored on next launch where the
-  compositor allows it, and closing a secondary window removes its saved layout).
+- **Sessions & workspaces** — automatic session restore (tabs, split layout,
+  profiles, per-pane cwd, colored scrollback history and active conda/venv
+  environment), plus **named persistent workspaces** whose latest live state
+  auto-saves while active, on quit, and before switching workspaces (retaining
+  per-pane ids, history/scrollback, cwd and shell env). Switching saves the
+  outgoing workspace before restoring the incoming one; `default_workspace`
+  opens that workspace's latest state at launch, and all workspace-referenced
+  history/scrollback files survive quit cleanup. Profiles remain launch templates
+  for new tabs/splits (shell/SSH/serial/TCP, initial cwd, env, startup commands),
+  separate from workspace state. Multi-window (`Ctrl+Shift+N`; primary uses
+  `session`, each secondary window saves to `windows/window-N`, all windows plus
+  their size/position/maximized geometry are restored on next launch where the
+  compositor allows it, and closing a secondary window removes its saved state).
 - **Window chrome** — client-side titlebar with drag, double-click maximize/zoom,
   resize from all edges when floating, close button.
 
@@ -244,7 +251,7 @@ credentials (current DMGs are unsigned).
 
 ```
 app (windows, tabs, splits, overlays)  →  view (GPUI Element)  →  vt (grid, no GPUI)  ←  pty
-        config · themes (no GPUI)          session · layouts · keymap
+        config · themes (no GPUI)          session · workspaces · keymap
 ```
 
 The `vt` crate is a headless, GPUI-free emulator: bytes in, grid out. That makes it

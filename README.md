@@ -4,7 +4,7 @@
 
 **A GPU-accelerated terminal emulator in Rust, built on GPUI.**
 
-Tabs · splits · profiles · themes · layouts · session persistence — without shipping a browser.
+Tabs · splits · profiles · themes · workspaces · session persistence — without shipping a browser.
 
 [![Website](https://img.shields.io/badge/website-aspi--k.com-blue.svg)](https://aspi-k.com)
 [![CI](https://github.com/aspi-k/aspi-k/actions/workflows/ci.yml/badge.svg)](https://github.com/aspi-k/aspi-k/actions/workflows/ci.yml)
@@ -41,7 +41,7 @@ browser runtime.
   OSC tests, headless `vttest`/`esctest2` conformance checks, a fuzz target and
   archived quality/performance methodology.
 - **Batteries included.** Settings UI, command palette, themes/importers, font
-  controls, output triggers, layouts and session restore — without a JavaScript/
+  controls, output triggers, workspaces and session restore — without a JavaScript/
   WASM plugin runtime.
 - **Yours.** No account, no telemetry, no cloud dependency; plain `config.toml`
   plus a settings panel for discoverability.
@@ -55,10 +55,11 @@ These are built in by default and rare or absent as defaults in other terminals
   scrollback**, independent **per-pane up-arrow shell history**, cwd, profiles,
   and the **active conda/venv environment** (enabled by default; `conda activate`/venv
   activation runs safely after the new prompt, before startup commands). Named
-  layouts also preserve pane history, scrollback and shell env.
+  **workspaces** auto-save their live state (tabs/splits, cwd, env, per-pane
+  history and scrollback) and reopen with it via `default_workspace`.
 - **Pointer-targeted panes & solid splits** — wheel/touchpad scrolling affects
   the pane under the cursor (not the focused one); nested split dividers drag
-  with correct full-allocation math; layout presets/saved layouts included.
+  with correct full-allocation math; pane arrangement presets and auto-saved workspaces included.
 - **Automatic checks + rootless in-app updates for `.deb`/system installs** —
   aspi-k checks GitHub Releases every 24h on startup (or on demand from
   Settings → General → About); non-writable installations update to
@@ -83,8 +84,8 @@ These are built in by default and rare or absent as defaults in other terminals
 |---|---|
 | Run shells, SSH, serial or raw TCP sessions | Tabs/splits with shell, SSH (jump hosts, tunnels, connection test), serial and raw TCP profiles |
 | Copy output without fighting the mouse | Drag selection, smart double-click/triple-click, keyboard copy mode, link/path hints, PRIMARY selection and middle-click paste |
-| Organize lots of work | Tabs, splits, draggable dividers, layout presets, named layouts, session/window restore, tab colours/positions |
-| Keep state across restarts | Session/layout restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and default-on **conda/venv reactivation** in restored panes |
+| Organize lots of work | Tabs, splits, draggable dividers, pane arrangement presets, auto-saved named workspaces, session/window restore, tab colours/positions |
+| Keep state across restarts | Workspace/session restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and default-on **conda/venv reactivation** in restored panes |
 | Connect and move files remotely | System `ssh` (honours `~/.ssh/config`/agent), tunnels, recursive tar uploads/downloads, `buff` remote shell helpers |
 | Get notified when something happens | Regex output triggers → desktop notification, bell or attention; OSC notifications/badges |
 | Work with many servers at once | Broadcast input to all panes in the active tab; independent shell history per pane; startup commands per profile |
