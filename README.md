@@ -75,7 +75,8 @@ These are built in by default and rare or absent as defaults in other terminals
   mode/link hints, smart selection, per-style fonts/symbol maps/minimum contrast,
   follow-system light/dark themes, session logging/export, global hotkey/tray.
 - **Focused scope** — English-only; deliberately no plugin runtime, cloud/AI,
-  or Sixel/Kitty inline graphics. Initial Windows support is in progress (see
+  or Sixel/Kitty inline graphics. Initial Windows support is in progress
+  (build, ConPTY, PowerShell integration, IPC, updater and packaging; see
   [`docs/PLATFORM.md`](docs/PLATFORM.md)). See
   [Not included and known limitations](docs/FEATURES.md#not-included-and-known-limitations).
 

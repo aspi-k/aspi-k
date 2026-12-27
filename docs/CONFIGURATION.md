@@ -227,8 +227,9 @@ and rc hook lines (and local setup markers).
 
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
 alternate `config.toml`; session, workspaces and per-window files live beside it),
-`aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
-useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
+`aspi-k --toggle` (toggle/minimize the running window via the instance IPC
+endpoint — Unix socket or Windows loopback endpoint; useful for a
+compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 `--send-text <TEXT>`, `--list-tabs`, `--focus-tab <N>`, `--close-tab [N]`,
 `--close-window` (instance IPC), `--install-desktop` (per-user Linux `.desktop`
 + hicolor icons, useful with the shell installer), `--check-updates` (prints
@@ -243,6 +244,6 @@ automatically once every 24h on startup (`auto_update_check = true` default; set
 `auto_update_check = false` or `ASPI_NO_UPDATE_CHECK=1` to opt out). GUI palette
 **Check for updates** (opens Settings so progress/results are visible) /
 **Install update**, and Settings → General → About, perform the verified update
-flow. `.deb` installs update a user-local copy under `~/.local/aspi-k` and the
-system launcher re-execs it; see [`PLATFORM.md`](PLATFORM.md#updates) for
-details.
+flow. `.deb` installs update a user-local copy under `~/.local/aspi-k`
+(`%LOCALAPPDATA%\aspi-k` on Windows) and the system launcher re-execs it; see
+[`PLATFORM.md`](PLATFORM.md#updates) for details.

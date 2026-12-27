@@ -110,12 +110,21 @@ Initial Windows support is in progress:
   history or cwd/env OSC reporting yet.
 - **Opening paths/URIs**: uses Explorer / Windows file handler for local
   paths/URLs.
-- **Still pending for full parity**: Windows IPC/single-instance transport and
-  CLI commands (`--toggle`, `--new-tab`, `--send-text`, etc.), in-app updater
-  replacement/restart flow, tray/notifications/audible bell/taskbar progress,
-  global-hotkey enablement, Start Menu packaging/installers, and Windows-specific
-  window transparency/blur validation. Unix-only IPC, StatusNotifierItem and
-  desktop-entry code remains compiled out on Windows.
+- **IPC / single instance**: Unix uses `aspi-k.sock`; Windows uses a
+  per-config loopback endpoint (`aspi-k.ipc` beside `config.toml` with a random
+  auth token) so `--toggle`, `--new-tab`, `--send-text`, `--list-tabs`,
+  `--focus-tab`, `--close-tab` and `--close-window` work like on Unix.
+- **Updates**: Windows releases use the `x86_64-pc-windows-msvc` zip asset
+  (extracted with `tar.exe` and PowerShell `Expand-Archive` fallback, SHA-256
+  verified). Writable installs stage the new `.exe` and run a hidden PowerShell
+  helper that swaps it after the current process exits; non-writable installs
+  fall back to `%LOCALAPPDATA%\aspi-k` with startup re-exec.
+- **Release packaging**: `dist-workspace.toml` includes the Windows target and
+  PowerShell installer alongside shell/tarball/.deb/AppImage/DMG builds.
+- **Still pending for full parity**: tray/notifications/audible bell/taskbar
+  progress, global-hotkey enablement, Start Menu shortcut/packaging polish, and
+  Windows-specific window transparency/blur validation. Unix-only
+  StatusNotifierItem and desktop-entry code remains compiled out on Windows.
 
 ## Updates
 
@@ -126,13 +135,16 @@ Initial Windows support is in progress:
   startup (`auto_update_check = true` default; opt out in config/Settings or
   with `ASPI_NO_UPDATE_CHECK=1`); up-to-date/failed automatic checks are silent,
   and an available update shows a lightweight tab-strip chip.
-- Writable installs (shell installer, tarball, dev builds) replace the running
-  binary in place after SHA-256 verification.
-- Non-writable installs (`.deb` under `/usr/bin`, read-only mounts) install the
-  verified binary to `~/.local/aspi-k/bin/aspi-k` with a `VERSION` marker and a
-  `~/.local/bin/aspi-k` symlink when available. System launchers re-exec the
-  newer user-local copy; an `apt`-updated system binary of equal/newer version
-  takes over again.
+- Writable installs (shell installer, tarball, zip, dev builds) replace the
+  running binary after SHA-256 verification; on Windows a staged helper swaps
+  the `.exe` after the current process exits because running executables cannot
+  be overwritten in place.
+- Non-writable installs (`.deb` under `/usr/bin`, read-only mounts, Windows
+  system installs) install the verified binary to `~/.local/aspi-k/bin/aspi-k`
+  (`%LOCALAPPDATA%\aspi-k\bin\aspi-k.exe` on Windows) with a `VERSION`
+  marker (and a `~/.local/bin/aspi-k` symlink on Unix when available). System
+  launchers re-exec the newer user-local copy; an `apt`-updated system binary of
+  equal/newer version takes over again.
 - The system package itself can be upgraded with `sudo apt install
   ./aspi-k_<version>_amd64.deb`; users on v0.2.1 or newer can also update in-app
   to the latest release via the verified user-local fallback (v0.2.1 has the

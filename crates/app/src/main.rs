@@ -488,7 +488,7 @@ struct IpcRequest {
 static IPC_QUEUE: std::sync::Mutex<std::collections::VecDeque<IpcRequest>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn ipc_push(command: String, reply: Option<std::sync::mpsc::SyncSender<String>>) {
     if let Ok(mut queue) = IPC_QUEUE.lock() {
         queue.push_back(IpcRequest { command, reply });
@@ -1254,10 +1254,15 @@ fn update_target_triple() -> Option<&'static str> {
     {
         Some("aarch64-apple-darwin")
     }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some("x86_64-pc-windows-msvc")
+    }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
         all(target_os = "macos", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64")
     )))]
     {
         None
@@ -1265,7 +1270,16 @@ fn update_target_triple() -> Option<&'static str> {
 }
 
 fn update_asset_name() -> Option<String> {
-    update_target_triple().map(|triple| format!("aspi-k-{triple}.tar.xz"))
+    update_target_triple().map(|triple| {
+        #[cfg(windows)]
+        {
+            format!("aspi-k-{triple}.zip")
+        }
+        #[cfg(not(windows))]
+        {
+            format!("aspi-k-{triple}.tar.xz")
+        }
+    })
 }
 
 /// Parse a GitHub release payload and pick the matching aspi-k archive asset.
@@ -1426,7 +1440,6 @@ fn executable_dir_is_writable(path: &std::path::Path) -> bool {
 /// user-local binary. Returns `None` when the current binary is already the
 /// user-local copy, the installed user-local copy is missing, or its version
 /// is not newer than `current_version` (so an `apt` upgrade can take over).
-#[cfg(any(unix, test))]
 fn user_local_reexec_binary(
     root: &std::path::Path,
     current: &std::path::Path,
@@ -1488,10 +1501,84 @@ fn maybe_reexec_user_local() {
     );
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn maybe_reexec_user_local() {
+    if std::env::var_os("ASPI_K_REEXEC").is_some() {
+        return;
+    }
+    let Ok(current) = std::env::current_exe() else {
+        return;
+    };
+    if executable_dir_is_writable(&current) {
+        return;
+    }
+    let Some(root) = user_local_install_root() else {
+        return;
+    };
+    let Some(binary) = user_local_reexec_binary(&root, &current, env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    let invoked_as_buff = std::env::args_os().next().is_some_and(|arg0| {
+        std::path::Path::new(&arg0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some("buff")
+    });
+    let mut command = std::process::Command::new(&binary);
+    command.args(std::env::args_os().skip(1));
+    command.env("ASPI_K_REEXEC", "1");
+    if invoked_as_buff {
+        command.env("ASPI_K_INVOKED_AS_BUFF", "1");
+    }
+    match command.spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(err) => eprintln!(
+            "aspi-k: could not start updated binary {}: {err}",
+            binary.display()
+        ),
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn maybe_reexec_user_local() {}
 
+/// Stage a Windows update and let a hidden PowerShell helper swap it in after
+/// the current process exits (Windows cannot overwrite a running `.exe`).
+#[cfg(windows)]
+fn replace_running_executable(
+    current: &std::path::Path,
+    binary: &std::path::Path,
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let staged = current.with_file_name(format!(".aspi-k-update-{}.exe", std::process::id()));
+    let _ = std::fs::remove_file(&staged);
+    std::fs::copy(binary, &staged)
+        .map_err(|err| format!("could not stage update at {}: {err}", staged.display()))?;
+    let pid = std::process::id();
+    let script = format!(
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
+         if ($p) {{ try {{ $p.WaitForExit() }} catch {{ }} }}; \
+         Start-Sleep -Milliseconds 250; \
+         Move-Item -LiteralPath {} -Destination {} -Force",
+        powershell_quote(&staged.to_string_lossy()),
+        powershell_quote(&current.to_string_lossy())
+    );
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("could not start update helper: {err}"))
+}
+
 /// Replace `current` atomically with `binary` in the same directory.
+#[cfg(not(windows))]
 fn replace_executable_at(
     current: &std::path::Path,
     binary: &std::path::Path,
@@ -1625,12 +1712,33 @@ fn install_update(info: &UpdateInfo) -> Result<String, String> {
             .map_err(|err| format!("could not create {}: {err}", extract.display()))?;
         let archive_arg = archive.to_string_lossy().into_owned();
         let extract_arg = extract.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        {
+            let tar_result = run_capture("tar", &["-xf", &archive_arg, "-C", &extract_arg]);
+            if tar_result.is_err() {
+                let script = format!(
+                    "Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
+                    powershell_quote(&archive_arg),
+                    powershell_quote(&extract_arg)
+                );
+                run_capture("powershell.exe", &["-NoProfile", "-Command", &script])?;
+            }
+        }
+        #[cfg(not(windows))]
         run_capture("tar", &["-xJf", &archive_arg, "-C", &extract_arg])?;
-        let binary = find_file_named(&extract, "aspi-k")
-            .ok_or_else(|| "release archive has no aspi-k binary".to_string())?;
+        let binary_name = if cfg!(windows) {
+            "aspi-k.exe"
+        } else {
+            "aspi-k"
+        };
+        let binary = find_file_named(&extract, binary_name)
+            .ok_or_else(|| format!("release archive has no {binary_name} binary"))?;
         let current = std::env::current_exe()
             .map_err(|err| format!("could not locate running executable: {err}"))?;
         if executable_dir_is_writable(&current) {
+            #[cfg(windows)]
+            replace_running_executable(&current, &binary)?;
+            #[cfg(not(windows))]
             replace_executable_at(&current, &binary)?;
             Ok(format!("Installed {} — restart aspi-k to use it", info.tag))
         } else {
@@ -1756,9 +1864,6 @@ fn start_instance_listener() {
     }
 }
 
-#[cfg(not(unix))]
-fn start_instance_listener() {}
-
 #[cfg(unix)]
 fn send_instance_command(command: &str) -> Result<String, String> {
     use std::io::{Read, Write};
@@ -1780,9 +1885,145 @@ fn send_instance_command(command: &str) -> Result<String, String> {
     Ok(response)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn instance_endpoint_path() -> std::path::PathBuf {
+    let config = aspi_k_config::default_path();
+    config
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("aspi-k.ipc")
+}
+
+#[cfg(windows)]
+fn instance_token() -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(std::process::id().to_le_bytes());
+    if let Ok(elapsed) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        hasher.update(elapsed.as_nanos().to_le_bytes());
+    }
+    hasher.update(aspi_k_config::default_path().to_string_lossy().as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(windows)]
+fn start_instance_listener() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let endpoint_path = instance_endpoint_path();
+    if let Some(parent) = endpoint_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::remove_file(&endpoint_path);
+    let listener = match TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!(
+                "aspi-k: could not bind local IPC endpoint {}: {err}",
+                endpoint_path.display()
+            );
+            return;
+        }
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let token = instance_token();
+    if let Err(err) = std::fs::write(&endpoint_path, format!("{}\n{token}\n", addr.port())) {
+        eprintln!(
+            "aspi-k: could not write IPC endpoint {}: {err}",
+            endpoint_path.display()
+        );
+        return;
+    }
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buf = [0_u8; 2048];
+            let mut text = String::new();
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        if text.len() >= 64 * 1024 || text.contains('\n') {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let trimmed = text.trim();
+            let Some((auth, command)) = trimmed.split_once('\t') else {
+                let _ = stream.write_all(b"error\tunauthorized\n");
+                continue;
+            };
+            if auth != token || command.trim().is_empty() {
+                let _ = stream.write_all(b"error\tunauthorized\n");
+                let _ = stream.flush();
+                continue;
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            ipc_push(command.trim().to_string(), Some(tx));
+            let response = rx
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap_or_else(|_| "error\tno response\n".to_string());
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+}
+
+#[cfg(windows)]
+fn send_instance_command(command: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let path = instance_endpoint_path();
+    let text = std::fs::read_to_string(&path).map_err(|err| {
+        format!(
+            "no running instance (could not read {}: {err})",
+            path.display()
+        )
+    })?;
+    let mut lines = text.lines();
+    let port: u16 = lines
+        .next()
+        .and_then(|line| line.trim().parse().ok())
+        .ok_or_else(|| "invalid IPC endpoint file".to_string())?;
+    let token = lines
+        .next()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "invalid IPC endpoint token".to_string())?;
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|err| {
+        let _ = std::fs::remove_file(&path);
+        format!("no running instance on local port {port}: {err}")
+    })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .map_err(|err| err.to_string())?;
+    stream
+        .write_all(format!("{token}\t{command}\n").as_bytes())
+        .map_err(|err| format!("could not send command: {err}"))?;
+    let mut response = String::new();
+    stream
+        .read_to_string(&mut response)
+        .map_err(|err| format!("could not read reply: {err}"))?;
+    Ok(response)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn start_instance_listener() {}
+
+#[cfg(not(any(unix, windows)))]
 fn send_instance_command(_command: &str) -> Result<String, String> {
-    Err("instance commands are only supported on Unix".to_string())
+    Err("instance commands are not supported on this platform".to_string())
 }
 
 /// Best-effort audible bell via desktop sound tools.
@@ -14100,7 +14341,7 @@ fn print_help() {
          \x20 -e, --command <CMD> [ARGS...]  Run CMD instead of the shell (consumes remaining args)\n\
          \x20 --profile <NAME>     Start the initial tab with profile NAME\n\
          \x20 --title <TITLE>      Set the initial tab title\n\
-         \x20 --toggle             Toggle/minimize the running window via the instance socket (Unix)\n\
+         \x20 --toggle             Toggle/minimize the running window via the instance IPC endpoint\n\
          \x20 --new-tab [PROFILE]  Open a new tab in the running instance (optional profile)\n\
          \x20 --new-window         Open a new window in the running instance\n\
          \x20 --send-text <TEXT>   Send text to the focused pane of the running instance\n\
