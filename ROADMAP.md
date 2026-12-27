@@ -128,7 +128,8 @@ Record results in PRs/release notes; do not claim unrun checks.
 - **Cosmetic extras** (background images, cursor trails, shader effects).
 - **Named script-session files** — profiles + `startup_commands` + named layouts
   + layout presets + CLI/IPC cover the workflow.
-- **Windows port** — explicit non-goal.
+- **Windows port** — initial support in progress (Windows build/ConPTY/shell
+  integration; IPC, updater, tray/notifications and packaging still pending).
 
 ## Explicit non-goals / removed from final scope
 
@@ -136,7 +137,8 @@ Record results in PRs/release notes; do not claim unrun checks.
 - Plugin/JS/Python/WASM runtime.
 - Cloud sync, accounts, AI assistant / cloud-first workflows.
 - An Electron/Tauri/browser shell.
-- Full Windows parity (no release targets/tests).
+- Full Windows parity (initial Windows build/support is in progress; release
+  packaging and platform integrations are still pending).
 - Bidi/RTL reordering (English-only target).
 - Native `russh`/SFTP browser/key vault; system `ssh` + `buff` are supported.
 - Telnet protocol negotiation (raw TCP profiles are supported instead).

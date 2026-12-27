@@ -3,8 +3,9 @@
 //! User configuration for aspi-k.
 //!
 //! The file lives at `$XDG_CONFIG_HOME/aspi-k/config.toml` (or
-//! `~/.config/aspi-k/config.toml`). A missing file is not an error — every field has
-//! a default, so an empty config is valid and a user can delete the file to reset.
+//! `~/.config/aspi-k/config.toml`) on Unix, and `%APPDATA%\aspi-k\config.toml`
+//! on Windows. A missing file is not an error — every field has a default, so an
+//! empty config is valid and a user can delete the file to reset.
 //!
 //! Unknown keys are rejected (`deny_unknown_fields`) on purpose: a typo like
 //! `font_size = 16` silently doing nothing is worse than an error naming the key.
@@ -66,6 +67,34 @@ impl Default for Trigger {
 
 /// Current config schema version used for one-time migrations.
 pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+
+/// Platform default monospace font family.
+#[cfg(windows)]
+pub const DEFAULT_FONT_FAMILY: &str = "Consolas";
+/// Platform default monospace font family.
+#[cfg(not(windows))]
+pub const DEFAULT_FONT_FAMILY: &str = "DejaVu Sans Mono";
+
+/// Default font fallback families for the current platform.
+pub fn default_font_fallbacks() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        vec![
+            "Cascadia Mono".to_string(),
+            "Segoe UI Emoji".to_string(),
+            "Segoe UI Symbol".to_string(),
+            "DejaVu Sans Mono".to_string(),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        vec![
+            "Noto Color Emoji".to_string(),
+            "Symbols Nerd Font".to_string(),
+            "DejaVu Sans".to_string(),
+        ]
+    }
+}
 
 /// Top-level configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,7 +216,7 @@ impl Config {
         self.font.size = size;
         let family = self.font.family.trim();
         self.font.family = if family.is_empty() {
-            "DejaVu Sans Mono".to_string()
+            DEFAULT_FONT_FAMILY.to_string()
         } else {
             family.to_string()
         };
@@ -450,20 +479,11 @@ impl Profile {
             .is_some_and(|target| !target.trim().is_empty())
     }
 
-    /// Expand a leading `~` in `cwd` against `$HOME`.
+    /// Expand a leading `~` in `cwd` against the user's home directory.
     #[must_use]
     pub fn resolved_cwd(&self) -> Option<PathBuf> {
         let cwd = self.cwd.as_deref()?;
-        if let Some(rest) = cwd.strip_prefix("~/") {
-            let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-            return Some(home.join(rest));
-        }
-        if cwd == "~" {
-            return Some(
-                std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from),
-            );
-        }
-        Some(PathBuf::from(cwd))
+        Some(PathBuf::from(expand_home(cwd)))
     }
 }
 
@@ -643,14 +663,10 @@ pub struct Font {
 impl Default for Font {
     fn default() -> Self {
         Self {
-            family: "DejaVu Sans Mono".to_string(),
+            family: DEFAULT_FONT_FAMILY.to_string(),
             size: 14.0,
             ligatures: true,
-            fallbacks: vec![
-                "Noto Color Emoji".to_string(),
-                "Symbols Nerd Font".to_string(),
-                "DejaVu Sans".to_string(),
-            ],
+            fallbacks: default_font_fallbacks(),
             features: Vec::new(),
             bold_family: None,
             italic_family: None,
@@ -810,8 +826,9 @@ pub fn set_config_path_override(path: PathBuf) {
     }
 }
 
-/// Where the config file lives, honouring `ASPI_CONFIG` override then
-/// `XDG_CONFIG_HOME`.
+/// Where the config file lives, honouring `ASPI_CONFIG` override, then the
+/// platform config directory (`%APPDATA%` on Windows, `$XDG_CONFIG_HOME` on
+/// Unix), then `~/.config`.
 #[must_use]
 pub fn default_path() -> PathBuf {
     if let Some(slot) = CONFIG_PATH_OVERRIDE.get()
@@ -825,13 +842,31 @@ pub fn default_path() -> PathBuf {
     {
         return PathBuf::from(path);
     }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("APPDATA")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("aspi-k").join("config.toml");
+    }
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME")
         && !dir.is_empty()
     {
         return PathBuf::from(dir).join("aspi-k").join("config.toml");
     }
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("aspi-k").join("config.toml")
+}
+
+/// User home directory (`$HOME` on Unix, `%USERPROFILE%` on Windows with the
+/// other variable as a fallback).
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
+    let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    #[cfg(windows)]
+    let value = non_empty("USERPROFILE").or_else(|| non_empty("HOME"));
+    #[cfg(not(windows))]
+    let value = non_empty("HOME").or_else(|| non_empty("USERPROFILE"));
+    value.map(PathBuf::from)
 }
 
 /// Read and parse the config at `path`.
@@ -1000,12 +1035,17 @@ pub fn profile_names(config: &Config) -> Vec<String> {
     names
 }
 
-/// Expand a leading `~` to `$HOME`.
-fn expand_home(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return format!("{home}/{rest}");
+/// Expand a leading `~`, `~/`, or `~\` against the user's home directory.
+#[must_use]
+pub fn expand_home(path: &str) -> String {
+    let Some(home) = home_dir() else {
+        return path.to_string();
+    };
+    if path == "~" {
+        return home.to_string_lossy().into_owned();
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return home.join(rest).to_string_lossy().into_owned();
     }
     path.to_string()
 }
@@ -1153,11 +1193,14 @@ mod tests {
             cwd: Some("~/projects".to_string()),
             ..Profile::default()
         };
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let home = home_dir().unwrap_or_else(|| PathBuf::from("."));
+        assert_eq!(profile.resolved_cwd(), Some(home.join("projects")));
+        assert_eq!(expand_home("~"), home.to_string_lossy());
         assert_eq!(
-            profile.resolved_cwd(),
-            Some(PathBuf::from(home).join("projects"))
+            expand_home("~\\projects"),
+            home.join("projects").to_string_lossy()
         );
+        assert_eq!(expand_home("relative/path"), "relative/path");
     }
 
     #[test]
@@ -1629,7 +1672,7 @@ mod key_tests {
         config.default_workspace = Some("".into());
         config.normalize();
         assert_eq!(config.font.size, 72.0);
-        assert_eq!(config.font.family, "DejaVu Sans Mono");
+        assert_eq!(config.font.family, DEFAULT_FONT_FAMILY);
         assert_eq!(config.font.fallbacks, vec!["Mono", "Emoji"]);
         assert_eq!(config.scrollback, 100_000);
         assert_eq!(config.window.opacity, 1.0);

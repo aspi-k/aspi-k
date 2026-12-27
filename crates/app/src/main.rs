@@ -54,7 +54,7 @@ const TAB_ACTIVE: u32 = 0x0019_212c;
 /// Inactive tab background.
 const TAB_IDLE: u32 = 0x0010_1620;
 /// Monospace family. M3 replaces this with a user-configured font + fallback chain.
-const FONT: &str = "DejaVu Sans Mono";
+const FONT: &str = aspi_k_config::DEFAULT_FONT_FAMILY;
 
 /// Active drain cadence: one frame at 120 Hz is 8.3 ms.
 const POLL_ACTIVE_INTERVAL: Duration = Duration::from_millis(8);
@@ -488,6 +488,7 @@ struct IpcRequest {
 static IPC_QUEUE: std::sync::Mutex<std::collections::VecDeque<IpcRequest>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 
+#[cfg(unix)]
 fn ipc_push(command: String, reply: Option<std::sync::mpsc::SyncSender<String>>) {
     if let Ok(mut queue) = IPC_QUEUE.lock() {
         queue.push_back(IpcRequest { command, reply });
@@ -721,12 +722,7 @@ fn parse_arg_list(raw: &str) -> Result<Vec<String>, String> {
 
 /// Expand a leading `~` for a theme import path preview check.
 fn expand_tilde(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Ok(home) = std::env::var("HOME")
-    {
-        return format!("{home}/{rest}");
-    }
-    path.to_string()
+    aspi_k_config::expand_home(path)
 }
 
 /// Find URL/path-like tokens in a visible row, returning `(start_col, end_col, target)`.
@@ -1373,15 +1369,21 @@ fn find_file_named(root: &std::path::Path, name: &str) -> Option<std::path::Path
 
 /// Home directory used for the user-local update fallback.
 fn home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
+    aspi_k_config::home_dir()
 }
 
-/// Root of the user-local aspi-k copy (`~/.local/aspi-k`). Used when the
-/// running executable is not writable by the current user (e.g. a .deb install
-/// under `/usr/bin`).
+/// Root of the user-local aspi-k copy (`~/.local/aspi-k` on Unix,
+/// `%LOCALAPPDATA%\aspi-k` on Windows). Used when the running executable is not
+/// writable by the current user.
 fn user_local_install_root() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA")
+            && !local.is_empty()
+        {
+            return Some(std::path::PathBuf::from(local).join("aspi-k"));
+        }
+    }
     home_dir().map(|home| home.join(".local").join("aspi-k"))
 }
 
@@ -1424,6 +1426,7 @@ fn executable_dir_is_writable(path: &std::path::Path) -> bool {
 /// user-local binary. Returns `None` when the current binary is already the
 /// user-local copy, the installed user-local copy is missing, or its version
 /// is not newer than `current_version` (so an `apt` upgrade can take over).
+#[cfg(any(unix, test))]
 fn user_local_reexec_binary(
     root: &std::path::Path,
     current: &std::path::Path,
@@ -1696,6 +1699,7 @@ fn latest_release_tag(json: &str) -> Result<String, String> {
         .ok_or_else(|| "release JSON has no tag_name".to_string())
 }
 
+#[cfg(unix)]
 fn instance_socket_path() -> std::path::PathBuf {
     let config = aspi_k_config::default_path();
     config
@@ -1901,6 +1905,7 @@ fn write_shell_integration_files(dir: &std::path::Path) -> Result<(), String> {
         ("aspi-k.bash", include_str!("../../../shell/aspi-k.bash")),
         ("aspi-k.zsh", include_str!("../../../shell/aspi-k.zsh")),
         ("aspi-k.fish", include_str!("../../../shell/aspi-k.fish")),
+        ("aspi-k.ps1", include_str!("../../../shell/aspi-k.ps1")),
     ] {
         std::fs::write(dir.join(name), contents)
             .map_err(|err| format!("could not write {name}: {err}"))?;
@@ -1957,8 +1962,8 @@ fn inject_shell_integration(
     args: &mut Vec<String>,
     profile_env: &std::collections::BTreeMap<String, String>,
 ) -> Option<Vec<(String, String)>> {
-    let base = shell.rsplit('/').next().unwrap_or(shell);
-    let base = base.strip_suffix(".exe").unwrap_or(base);
+    let base = shell_base_name(shell);
+    let base = base.as_str();
     let has_short_flag = |flag: char| {
         args.iter().any(|arg| {
             arg.starts_with('-')
@@ -1998,7 +2003,12 @@ fn inject_shell_integration(
             .cloned()
             .or_else(|| std::env::var("ZDOTDIR").ok())
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| ".".to_string()));
+            .unwrap_or_else(|| {
+                home_dir()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+                    .to_string_lossy()
+                    .into_owned()
+            });
         Some(vec![
             (
                 "ZDOTDIR".to_string(),
@@ -2006,6 +2016,27 @@ fn inject_shell_integration(
             ),
             ("ASPI_K_REAL_ZDOTDIR".to_string(), real),
         ])
+    } else if base == "pwsh" || base == "powershell" {
+        let has_command = args.iter().any(|arg| {
+            matches!(
+                arg.to_ascii_lowercase().as_str(),
+                "-command" | "-c" | "-file" | "-f" | "-encodedcommand" | "-e" | "-ec"
+            )
+        });
+        if has_command {
+            return None;
+        }
+        write_shell_integration_files(dir).ok()?;
+        let script = dir.join("aspi-k.ps1");
+        let init = format!(
+            "try {{ . {} }} catch {{ }}",
+            powershell_quote(&script.to_string_lossy())
+        );
+        args.push("-NoLogo".to_string());
+        args.push("-NoExit".to_string());
+        args.push("-Command".to_string());
+        args.push(init);
+        Some(Vec::new())
     } else {
         None
     }
@@ -2380,7 +2411,9 @@ fn send_desktop_notification(title: &str, body: &str) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 const DESKTOP_TEMPLATE: &str = include_str!("../../../packaging/aspi-k.desktop");
+#[cfg(target_os = "linux")]
 const DESKTOP_ICONS: [(u32, &[u8]); 9] = [
     (16, include_bytes!("../../../packaging/aspi-k-16.png")),
     (24, include_bytes!("../../../packaging/aspi-k-24.png")),
@@ -2393,6 +2426,7 @@ const DESKTOP_ICONS: [(u32, &[u8]); 9] = [
     (1024, include_bytes!("../../../packaging/aspi-k-1024.png")),
 ];
 
+#[cfg(any(target_os = "linux", test))]
 fn desktop_exec_value(path: &str) -> String {
     if path
         .chars()
@@ -2404,6 +2438,7 @@ fn desktop_exec_value(path: &str) -> String {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn desktop_entry_content(exec_path: &str) -> String {
     let exec = format!("Exec={}", desktop_exec_value(exec_path));
     DESKTOP_TEMPLATE
@@ -2860,7 +2895,9 @@ fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn start_global_hotkey() {}
+fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
+    None
+}
 
 /// Human summary of a profile's command for the picker/settings lists.
 fn profile_command_preview(profile: &aspi_k_config::Profile) -> String {
@@ -2972,11 +3009,23 @@ fn valid_conda_env_name(name: &str) -> bool {
 }
 
 fn valid_venv_path(path: &str) -> bool {
-    path.starts_with('/')
-        && path.len() <= 4096
-        && path
+    if path.is_empty()
+        || path.len() > 4096
+        || path
             .chars()
-            .all(|ch| !ch.is_control() && !('\u{80}'..='\u{9f}').contains(&ch))
+            .any(|ch| ch.is_control() || ('\u{80}'..='\u{9f}').contains(&ch))
+    {
+        return false;
+    }
+    if path.starts_with('/') {
+        return true;
+    }
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/'))
+        || path.starts_with("\\\\")
 }
 
 /// Parse `"conda=<name>;venv=<path>"` emitted by shell integration. Returns
@@ -3009,17 +3058,38 @@ fn format_shell_env_spec(state: &ShellEnvState) -> Option<String> {
     ))
 }
 
+/// Lowercase shell basename without `.exe`, for cross-platform shell dispatch.
+fn shell_base_name(shell: &str) -> String {
+    let base = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+/// Quote a PowerShell literal string (single-quoted; `'` doubled).
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// Quote a cmd.exe argument for safe literal use.
+fn cmd_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
 /// Build the startup command that re-activates the saved environment. Values
 /// are re-validated and shell-quoted because OSC 1337 can be emitted by any
 /// program running in the terminal, not just our shell integration.
 fn shell_env_activation_command(state: &ShellEnvState, shell_name: &str) -> Option<String> {
-    let fish = std::path::Path::new(shell_name)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name == "fish" || name == "fish.exe");
+    let base = shell_base_name(shell_name);
+    let fish = base == "fish";
+    let powershell = base == "pwsh" || base == "powershell";
+    let cmd = base == "cmd";
     let quote = |value: &str| {
         if fish {
             fish_quote(value)
+        } else if powershell {
+            powershell_quote(value)
+        } else if cmd {
+            cmd_quote(value)
         } else {
             shell_quote(value)
         }
@@ -3030,9 +3100,20 @@ fn shell_env_activation_command(state: &ShellEnvState, shell_name: &str) -> Opti
         }
         return Some(format!("conda activate {}", quote(conda)));
     }
-    let venv = state.venv.as_ref()?;
+    let venv = state.venv.as_ref()?.trim_end_matches(['\\', '/']);
     if !valid_venv_path(venv) {
         return None;
+    }
+    if powershell {
+        let script = format!("{venv}\\Scripts\\Activate.ps1");
+        return Some(format!("& {}", quote(&script)));
+    }
+    if cmd {
+        if venv.contains(['"', '%', '!', '^', '&', '|', '<', '>']) {
+            return None;
+        }
+        let script = format!("{venv}\\Scripts\\activate.bat");
+        return Some(quote(&script));
     }
     let script = if fish {
         format!("{venv}/bin/activate.fish")
@@ -3347,7 +3428,11 @@ impl Pane {
         let (program, mut args, initial_title) =
             if let Some(command) = command.filter(|cmd| !cmd.is_empty()) {
                 let program = command[0].clone();
-                let title = program.rsplit('/').next().unwrap_or(&program).to_string();
+                let title = std::path::Path::new(&program)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&program)
+                    .to_string();
                 (program, command[1..].to_vec(), title)
             } else if let Some(target) = &ssh_target {
                 let (destination, port) = parse_ssh_target(target);
@@ -3382,15 +3467,16 @@ impl Pane {
                 helper_args.extend(args);
                 (program, helper_args, target.clone())
             } else {
-                (
-                    shell_name.clone(),
-                    profile.args.clone(),
-                    shell_name
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&shell_name)
-                        .to_string(),
-                )
+                let title = std::path::Path::new(&shell_name)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(&shell_name);
+                let title = title
+                    .strip_suffix(".exe")
+                    .or_else(|| title.strip_suffix(".EXE"))
+                    .unwrap_or(title)
+                    .to_string();
+                (shell_name.clone(), profile.args.clone(), title)
             };
 
         let mut injection_env: Vec<(String, String)> = Vec::new();
@@ -3429,12 +3515,9 @@ impl Pane {
             pty_config = pty_config.with_env(key.clone(), value.clone());
         }
         if config.separate_pane_history && command.is_none() && ssh_target.is_none() {
-            let base = std::path::Path::new(&shell_name)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("");
-            let base = base.strip_suffix(".exe").unwrap_or(base);
-            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            let base = shell_base_name(&shell_name);
+            let base = base.as_str();
+            let home = aspi_k_config::home_dir();
             match base {
                 "bash" | "zsh" => {
                     let (extension, seed_name) = if base == "bash" {
@@ -3462,6 +3545,34 @@ impl Pane {
                     pty_config =
                         pty_config.with_env("ASPI_K_HISTORY_SESSION", history_session.clone());
                     pty_config = pty_config.with_env("fish_history", history_session);
+                }
+                "pwsh" | "powershell" => {
+                    let seed = std::env::var_os("APPDATA")
+                        .filter(|value| !value.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .or_else(|| {
+                            home.as_ref().map(|home| {
+                                home.join("AppData")
+                                    .join("Roaming")
+                                    .join("Microsoft")
+                                    .join("Windows")
+                                    .join("PowerShell")
+                                    .join("PSReadLine")
+                            })
+                        })
+                        .map(|dir| dir.join("ConsoleHost_history.txt"));
+                    match session::prepare_history_file_in(
+                        &session::history_dir(),
+                        &session_id,
+                        "ps_history",
+                        seed.as_deref(),
+                    ) {
+                        Ok(path) => {
+                            let path = path.to_string_lossy().into_owned();
+                            pty_config = pty_config.with_env("ASPI_K_HISTORY_FILE", path);
+                        }
+                        Err(err) => eprintln!("aspi-k: could not prepare pane history: {err}"),
+                    }
                 }
                 _ => {}
             }
@@ -4698,17 +4809,48 @@ fn chord_matches(chord: &str, keystroke: &gpui::Keystroke) -> bool {
 
 /// Open a path/URI with the platform handler, detached.
 fn open_external(target: &str) {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = if target.contains("://") {
+            let mut command = std::process::Command::new("rundll32");
+            command.args(["url.dll,FileProtocolHandler", target]);
+            command
+        } else if std::path::Path::new(target).exists() {
+            let mut command = std::process::Command::new("explorer");
+            command.arg(target);
+            command
+        } else {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", "start", "", target]);
+            command
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+    };
     #[cfg(target_os = "macos")]
-    let program = "open";
-    #[cfg(not(target_os = "macos"))]
-    let program = "xdg-open";
-    if let Err(err) = std::process::Command::new(program)
-        .arg(target)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+    };
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+    };
+    if let Err(err) = command.spawn() {
         eprintln!("aspi-k: could not open {target}: {err}");
     }
 }
@@ -7438,6 +7580,7 @@ impl TerminalApp {
                 ("aspi-k.bash", include_str!("../../../shell/aspi-k.bash")),
                 ("aspi-k.zsh", include_str!("../../../shell/aspi-k.zsh")),
                 ("aspi-k.fish", include_str!("../../../shell/aspi-k.fish")),
+                ("aspi-k.ps1", include_str!("../../../shell/aspi-k.ps1")),
             ] {
                 std::fs::write(dir.join(name), contents)
                     .map_err(|err| format!("could not write {name}: {err}"))?;
@@ -13969,7 +14112,7 @@ fn print_help() {
          \x20 --check-updates      Check GitHub Releases for a newer version and exit\n\
          \x20 buff <command>       Helper CLI (ssh remote setup, transfer); see `aspi-k buff --help`\n\
          \n\
-         Config: $XDG_CONFIG_HOME/aspi-k/config.toml (fallback ~/.config/aspi-k/config.toml)\n\
+         Config: $XDG_CONFIG_HOME/aspi-k/config.toml (Unix) / %APPDATA%\\aspi-k\\config.toml (Windows)\n\
          Diagnostics: ASPI_STATS=1, ASPI_FONTS=1, ASPI_DUMP=1, ASPI_RESIZE_TEST=1",
         env!("CARGO_PKG_VERSION")
     );
@@ -15343,6 +15486,25 @@ mod keymap_tests {
         assert!(inject_shell_integration(&dir, "/bin/bash", &mut login_bash, &env).is_none());
         let mut command_bash = vec!["-c".to_string(), "echo hi".to_string()];
         assert!(inject_shell_integration(&dir, "/bin/bash", &mut command_bash, &env).is_none());
+
+        let mut ps_args = vec!["-NoProfile".to_string()];
+        assert!(
+            inject_shell_integration(
+                &dir,
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                &mut ps_args,
+                &env
+            )
+            .is_some()
+        );
+        assert_eq!(ps_args[0], "-NoProfile");
+        assert_eq!(ps_args[1], "-NoLogo");
+        assert_eq!(ps_args[2], "-NoExit");
+        assert_eq!(ps_args[3], "-Command");
+        assert!(ps_args[4].contains("aspi-k.ps1"));
+        assert!(dir.join("aspi-k.ps1").is_file());
+        let mut ps_command = vec!["-Command".to_string(), "echo hi".to_string()];
+        assert!(inject_shell_integration(&dir, "pwsh.exe", &mut ps_command, &env).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -15782,6 +15944,33 @@ mod shell_env_tests {
             shell_env_activation_command(&venv, "/usr/bin/fish").as_deref(),
             Some("source '/home/me/my env/bin/activate.fish'")
         );
+        let win_venv = ShellEnvState {
+            conda: None,
+            venv: Some("C:\\Users\\me\\my env".into()),
+        };
+        assert_eq!(
+            shell_env_activation_command(
+                &win_venv,
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            )
+            .as_deref(),
+            Some("& 'C:\\Users\\me\\my env\\Scripts\\Activate.ps1'")
+        );
+        assert_eq!(
+            shell_env_activation_command(&win_venv, r"C:\Windows\System32\cmd.exe").as_deref(),
+            Some("\"C:\\Users\\me\\my env\\Scripts\\activate.bat\"")
+        );
+        let conda_ps = ShellEnvState {
+            conda: Some("inference".into()),
+            venv: None,
+        };
+        assert_eq!(
+            shell_env_activation_command(&conda_ps, r"C:\Program Files\PowerShell\7\pwsh.exe")
+                .as_deref(),
+            Some("conda activate 'inference'")
+        );
+        let win_venv_parse = parse_shell_env_spec("conda=;venv=C:\\Users\\me\\env").unwrap();
+        assert_eq!(win_venv_parse.venv.as_deref(), Some("C:\\Users\\me\\env"));
         let injection = ShellEnvState {
             conda: Some("x';rm -rf /".into()),
             venv: None,
@@ -15794,9 +15983,15 @@ mod shell_env_tests {
         let bash = include_str!("../../../shell/aspi-k.bash");
         let zsh = include_str!("../../../shell/aspi-k.zsh");
         let fish = include_str!("../../../shell/aspi-k.fish");
-        for script in [bash, zsh, fish] {
+        let ps = include_str!("../../../shell/aspi-k.ps1");
+        for script in [bash, zsh, fish, ps] {
             assert!(script.contains("aspi_shell_env"));
         }
+        assert!(ps.contains("Set-PSReadLineOption"));
+        assert!(ps.contains("ASPI_K_HISTORY_FILE"));
+        assert!(ps.contains("]133;A"));
+        assert!(ps.contains("]7;"));
+        assert!(ps.contains("SetUserVar=aspi_shell_env"));
         for script in [bash, zsh] {
             assert!(script.contains("ASPI_K_HISTORY_FILE"));
             assert!(script.contains("HISTFILE=\"$ASPI_K_HISTORY_FILE\""));
