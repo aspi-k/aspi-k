@@ -10,10 +10,9 @@ ci = "github"
 # Extra build steps (Linux GPUI/wayland/x11 system libraries)
 github-build-setup = "../build-setup.yml"
 # The installers to generate for each app
-installers = ["shell"]
+installers = ["shell", "powershell"]
 # Target platforms to build apps for (Rust target-triple syntax).
-# Windows is untested, so it is intentionally not a release target yet.
-targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
 # Where to host releases

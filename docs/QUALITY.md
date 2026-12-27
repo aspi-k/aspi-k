@@ -70,8 +70,9 @@ app on a real display and verify interactively in each program:
   primary selection/middle-click where applicable
 - Windows (`windows-latest` CI): PowerShell 7 / Windows PowerShell / cmd.exe panes,
   ConPTY output/resize/Ctrl+C, per-pane PSReadLine history, cwd/env/conda restore,
-  config under `%APPDATA%`, and open path/URI handling; IPC/updater/packaging are
-  pending Phase 2/3.
+  config under `%APPDATA%`, open path/URI handling, IPC CLI commands, updater
+  extraction/replace flow and PowerShell installer packaging; tray/notifications/
+  hotkey/window polish remain pending.
 - settings panel: check every page (General/Workspaces/Appearance/Profiles/Keys)
   at default and small window sizes — action buttons and switch values must stay
   inside the panel, full labels visible, font picker opens and option clicks apply
