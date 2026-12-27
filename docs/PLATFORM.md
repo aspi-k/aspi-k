@@ -121,10 +121,17 @@ Initial Windows support is in progress:
   fall back to `%LOCALAPPDATA%\aspi-k` with startup re-exec.
 - **Release packaging**: `dist-workspace.toml` includes the Windows target and
   PowerShell installer alongside shell/tarball/.deb/AppImage/DMG builds.
-- **Still pending for full parity**: tray/notifications/audible bell/taskbar
-  progress, global-hotkey enablement, Start Menu shortcut/packaging polish, and
-  Windows-specific window transparency/blur validation. Unix-only
-  StatusNotifierItem and desktop-entry code remains compiled out on Windows.
+  `aspi-k --install-desktop` creates a per-user Start Menu shortcut
+  (`aspi-k.lnk`).
+- **Platform integrations**: global hotkey uses the Windows `global-hotkey`
+  backend; tray icon uses a best-effort hidden PowerShell `NotifyIcon` helper
+  (click toggles the window via `--toggle`); desktop notifications use a
+  PowerShell WinRT toast; the audible bell uses PowerShell `[console]::beep()`.
+- **Still pending for full parity**: Windows taskbar progress (`ITaskbarList3`),
+  Windows-specific window transparency/blur/DPI/IME validation on real hardware,
+  and optional cmd.exe prompt/OSC shim or PSReadLine OSC 133 `C` hook.
+  Unix-only StatusNotifierItem and desktop-entry code remains compiled out on
+  Windows.
 
 ## Updates
 

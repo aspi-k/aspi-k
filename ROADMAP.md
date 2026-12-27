@@ -129,8 +129,8 @@ Record results in PRs/release notes; do not claim unrun checks.
 - **Named script-session files** — profiles + `startup_commands` + named layouts
   + layout presets + CLI/IPC cover the workflow.
 - **Windows port** — initial support in progress (Windows build/ConPTY/shell
-  integration, IPC, updater and packaging; tray/notifications/hotkey/window
-  polish still pending).
+  integration, IPC, updater, packaging and hotkey/tray/notification/bell
+  helpers; taskbar progress and real-hardware window polish still pending).
 
 ## Explicit non-goals / removed from final scope
 

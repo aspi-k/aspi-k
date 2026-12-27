@@ -232,7 +232,7 @@ endpoint — Unix socket or Windows loopback endpoint; useful for a
 compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 `--send-text <TEXT>`, `--list-tabs`, `--focus-tab <N>`, `--close-tab [N]`,
 `--close-window` (instance IPC), `--install-desktop` (per-user Linux `.desktop`
-+ hicolor icons, useful with the shell installer), `--check-updates` (prints
++ hicolor icons, or a Windows Start Menu shortcut), `--check-updates` (prints
 +up-to-date or the latest release tag), **launch flags** `-e/--command <CMD> [ARGS...]`,
 `-d/--working-directory <DIR>`, `--profile <NAME>`, `--title <TITLE>`, plus
 `aspi-k buff --help` / `buff ...` for the SSH setup and recursive transfer helper.
