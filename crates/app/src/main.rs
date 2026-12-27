@@ -3932,7 +3932,7 @@ impl Pane {
 #[derive(Debug, Clone)]
 enum ConfirmAction {
     ResetConfig,
-    OverwriteLayout(String),
+    OverwriteWorkspace(String),
     Paste(String),
     CloseTab(usize),
     ClosePane { tab: usize, pane: usize },
@@ -3950,8 +3950,8 @@ struct ConfirmPrompt {
 enum ConfigIoKind {
     Export,
     Import,
-    LayoutsExport,
-    LayoutsImport,
+    WorkspacesExport,
+    WorkspacesImport,
     ProfilesExport,
     ProfilesImport,
     ScrollbackExport,
@@ -3981,9 +3981,9 @@ struct PaletteState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsPage {
     General,
-    Profiles,
+    Workspaces,
     Appearance,
-    Layouts,
+    Profiles,
     Keys,
 }
 
@@ -4147,24 +4147,24 @@ enum Command {
     CopyLastOutput,
     ScrollToLastCommandOutput,
     SaveProfile,
-    SaveLayout,
-    LoadLayout(String),
-    DefaultLayout(Option<String>),
-    RenameLayout(String),
-    DeleteLayout(String),
+    SaveWorkspace,
+    LoadWorkspace(String),
+    DefaultWorkspace(Option<String>),
+    RenameWorkspace(String),
+    DeleteWorkspace(String),
     ReloadConfig,
     OpenConfigFile,
     ExportConfig,
     ImportConfig,
-    ExportLayouts,
-    ImportLayouts,
+    ExportWorkspaces,
+    ImportWorkspaces,
     ExportProfiles,
     ImportProfiles,
     ResetConfig,
     OpenConfigFolder,
     CopyConfigPath,
-    OpenLayoutsFolder,
-    CopyLayoutsPath,
+    OpenWorkspacesFolder,
+    CopyWorkspacesPath,
     OpenSessionFolder,
     CopySessionPath,
     CopyCurrentLine,
@@ -4596,10 +4596,14 @@ struct TerminalApp {
     commands: Option<PaletteState>,
     /// Last session text written, so the poll task only writes on change.
     last_session: Option<String>,
+    /// Named workspace this primary window is currently auto-saving into.
+    active_workspace: Option<String>,
+    /// Last (workspace name, encoded tabs) written, to skip unchanged saves.
+    last_workspace: Option<(String, String)>,
     /// Path of this window's session file (primary uses `session`; secondary
     /// windows use `windows/window-N`).
     session_path: std::path::PathBuf,
-    /// True for the primary window (it also restores `default_layout`/`session`
+    /// True for the primary window (it also restores `default_workspace`/`session`
     /// and exits the app when its last tab/window closes).
     persist_session: bool,
     /// Last applied platform window background mode (0 opaque, 1 transparent, 2 blurred).
@@ -4627,14 +4631,14 @@ struct TerminalApp {
     tab_drag: Option<usize>,
     /// Set when a drag reordered tabs, so the trailing click is swallowed.
     tab_dragged: bool,
-    /// Layout-name prompt while saving the current layout.
-    layout_prompt: Option<String>,
+    /// Workspace-name prompt while saving the current workspace.
+    workspace_prompt: Option<String>,
     /// Profile-name prompt while saving the focused pane's shell/cwd.
     profile_prompt: Option<String>,
     /// Rename-tab prompt: target tab index + title text.
     rename_tab_prompt: Option<(usize, String)>,
-    /// Rename-layout prompt: (old name, edited name).
-    rename_layout_prompt: Option<(String, String)>,
+    /// Rename-workspace prompt: (old name, edited name).
+    rename_workspace_prompt: Option<(String, String)>,
     /// Export/import config path prompt.
     config_io_prompt: Option<ConfigIoPrompt>,
     /// Destructive-action confirmation dialog.
@@ -4746,7 +4750,7 @@ const TAB_MENU_ITEMS: [&str; 4] = ["Rename Tab…", "Duplicate Tab", "New Tab", 
 
 /// How a window should be initialised/session-managed.
 enum WindowMode {
-    /// The primary window: restores `default_layout` or `session` and owns it.
+    /// The primary window: restores `default_workspace` or `session` and owns it.
     Primary,
     /// A fresh secondary window with its own per-window session file.
     NewWindow,
@@ -4846,17 +4850,24 @@ impl TerminalApp {
             WindowMode::NewWindow => (session::next_window_path(), false, Vec::new(), "new window"),
             WindowMode::Restored { path, tabs } => (path, false, tabs, "window session"),
         };
+        let mut active_workspace: Option<String> = None;
         if persist_session && launch.is_none() {
-            if let Some(name) = config.default_layout.clone()
-                && let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
-                    .into_iter()
-                    .find(|(layout, _)| layout == &name)
+            let workspaces = session::load_workspace_store();
+            let mut loaded_workspace = false;
+            if let Some(name) = config.default_workspace.clone()
+                && let Some((_, nodes)) = workspaces.iter().find(|(existing, _)| existing == &name)
             {
-                restored = nodes;
-                restored_from = "default layout";
+                restored = nodes.clone();
+                restored_from = "default workspace";
+                active_workspace = Some(name);
+                loaded_workspace = true;
             }
-            if restored.is_empty() {
-                restored = session::load_with_bounds(&session::default_path()).0;
+            if !loaded_workspace {
+                let (nodes, _, stored_workspace) =
+                    session::load_with_bounds_and_workspace(&session::default_path());
+                restored = nodes;
+                active_workspace = stored_workspace
+                    .filter(|name| workspaces.iter().any(|(existing, _)| existing == name));
             }
         }
         let tabs: Vec<Tab> = if let Some(launch) = &launch {
@@ -4923,6 +4934,8 @@ impl TerminalApp {
             key_capture: None,
             commands: None,
             last_session: None,
+            active_workspace,
+            last_workspace: None,
             session_path,
             persist_session,
             window_bg_mode: 0,
@@ -4937,10 +4950,10 @@ impl TerminalApp {
             scrollbar_drag: false,
             tab_drag: None,
             tab_dragged: false,
-            layout_prompt: None,
+            workspace_prompt: None,
             profile_prompt: None,
             rename_tab_prompt: None,
-            rename_layout_prompt: None,
+            rename_workspace_prompt: None,
             config_io_prompt: None,
             confirm: None,
             font_picker: None,
@@ -4957,27 +4970,61 @@ impl TerminalApp {
         app
     }
 
-    /// The current window layout as session text.
-    fn session_text(&self) -> String {
+    /// Persist this window's session and, for the primary window, the active
+    /// named workspace's latest live state.
+    fn save_session(&mut self) {
         let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
-        session::encode(&nodes)
+        let text = session::encode_with_bounds_and_workspace(
+            &nodes,
+            self.window_geometry.as_ref(),
+            self.active_workspace.as_deref(),
+        );
+        if self.last_session.as_deref() != Some(text.as_str())
+            || self.last_geometry != self.window_geometry
+        {
+            match session::save_with_bounds_and_workspace(
+                &self.session_path,
+                &nodes,
+                self.window_geometry.as_ref(),
+                self.active_workspace.as_deref(),
+            ) {
+                Ok(()) => {
+                    self.last_session = Some(text);
+                    self.last_geometry = self.window_geometry;
+                }
+                Err(err) => eprintln!("aspi-k: could not save session: {err}"),
+            }
+        }
+        if self.persist_session {
+            self.save_active_workspace(&nodes);
+        }
     }
 
-    /// Persist this window's session immediately (window close, poll task).
-    fn save_session(&mut self) {
-        let text = self.session_text();
-        if self.last_session.as_deref() == Some(text.as_str())
-            && self.last_geometry == self.window_geometry
+    /// Write the active named workspace entry, preserving all other workspaces.
+    fn save_active_workspace(&mut self, nodes: &[session::SessionNode]) {
+        let Some(name) = self.active_workspace.clone() else {
+            return;
+        };
+        let encoded = session::encode(nodes);
+        if self
+            .last_workspace
+            .as_ref()
+            .is_some_and(|(saved_name, saved)| saved_name == &name && saved == &encoded)
         {
             return;
         }
-        let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
-        match session::save_with_bounds(&self.session_path, &nodes, self.window_geometry.as_ref()) {
-            Ok(()) => {
-                self.last_session = Some(text);
-                self.last_geometry = self.window_geometry;
-            }
-            Err(err) => eprintln!("aspi-k: could not save session: {err}"),
+        let mut workspaces = session::load_workspace_store();
+        if let Some(entry) = workspaces
+            .iter_mut()
+            .find(|(existing, _)| existing == &name)
+        {
+            entry.1 = nodes.to_vec();
+        } else {
+            workspaces.push((name.clone(), nodes.to_vec()));
+        }
+        match session::save_workspace_store(&workspaces) {
+            Ok(()) => self.last_workspace = Some((name, encoded)),
+            Err(err) => eprintln!("aspi-k: could not save workspace {name:?}: {err}"),
         }
     }
 
@@ -5088,12 +5135,12 @@ impl TerminalApp {
         };
         if applied {
             if stats_enabled() {
-                eprintln!("aspi-k layout preset: {}", preset.label());
+                eprintln!("aspi-k pane arrangement: {}", preset.label());
             }
-            self.notice = Some(format!("Applied layout: {}", preset.label()));
+            self.notice = Some(format!("Applied pane arrangement: {}", preset.label()));
         } else {
             self.notice = Some(format!(
-                "Layout {} needs at least two panes",
+                "Pane arrangement {} needs at least two panes",
                 preset.label()
             ));
         }
@@ -5409,8 +5456,8 @@ impl TerminalApp {
                     eprintln!("aspi-k config: reset to defaults");
                 }
             }
-            ConfirmAction::OverwriteLayout(name) => {
-                self.save_layout_named(&name, cx);
+            ConfirmAction::OverwriteWorkspace(name) => {
+                self.save_workspace_named(&name, cx);
             }
             ConfirmAction::Paste(text) => {
                 self.paste_text_now(&text, cx);
@@ -5490,23 +5537,23 @@ impl TerminalApp {
                     }
                 }
             }
-            ConfigIoKind::LayoutsExport => {
-                let mut layouts = session::load_layouts(&session::layouts_path());
-                if layouts.is_empty() {
-                    prompt.error = Some("no saved layouts to export".to_string());
+            ConfigIoKind::WorkspacesExport => {
+                let mut workspaces = session::load_workspace_store();
+                if workspaces.is_empty() {
+                    prompt.error = Some("no saved workspaces to export".to_string());
                     self.config_io_prompt = Some(prompt);
                     cx.notify();
                     return;
                 }
-                // Exported layouts are portable snapshots: never leak local
+                // Exported workspaces are portable snapshots: never leak local
                 // pane ids or conda/venv environment state.
-                session::strip_layouts_runtime_state(&mut layouts);
-                match session::save_layouts(&path, &layouts) {
+                session::strip_workspaces_runtime_state(&mut workspaces);
+                match session::save_workspaces(&path, &workspaces) {
                     Ok(()) => {
                         if stats_enabled() {
                             eprintln!(
-                                "aspi-k layouts: exported {} to {}",
-                                layouts.len(),
+                                "aspi-k workspaces: exported {} to {}",
+                                workspaces.len(),
                                 path.display()
                             );
                         }
@@ -5519,29 +5566,28 @@ impl TerminalApp {
                     }
                 }
             }
-            ConfigIoKind::LayoutsImport => {
+            ConfigIoKind::WorkspacesImport => {
                 if !path.is_file() {
                     prompt.error = Some(format!("file not found: {raw}"));
                     self.config_io_prompt = Some(prompt);
                     cx.notify();
                     return;
                 }
-                let mut imported = session::load_layouts(&path);
+                let mut imported = session::load_workspaces(&path);
                 if imported.is_empty() {
-                    prompt.error = Some("no layouts found in file".to_string());
+                    prompt.error = Some("no workspaces found in file".to_string());
                     self.config_io_prompt = Some(prompt);
                     cx.notify();
                     return;
                 }
-                session::strip_layouts_runtime_state(&mut imported);
-                let target = session::layouts_path();
-                let existing = session::load_layouts(&target);
-                let merged = session::merge_layouts(&existing, &imported);
-                match session::save_layouts(&target, &merged) {
+                session::strip_workspaces_runtime_state(&mut imported);
+                let existing = session::load_workspace_store();
+                let merged = session::merge_workspaces(&existing, &imported);
+                match session::save_workspace_store(&merged) {
                     Ok(()) => {
                         if stats_enabled() {
                             eprintln!(
-                                "aspi-k layouts: imported {} from {}",
+                                "aspi-k workspaces: imported {} from {}",
                                 imported.len(),
                                 path.display()
                             );
@@ -6184,29 +6230,34 @@ impl TerminalApp {
                 "Save profile from this tab…".to_string(),
                 Command::SaveProfile,
             ),
-            ("Save layout as…".to_string(), Command::SaveLayout),
+            ("Save workspace as…".to_string(), Command::SaveWorkspace),
         ]);
-        for (name, tabs) in session::load_layouts(&session::layouts_path()) {
+        for (name, tabs) in session::load_workspace_store() {
+            let active = if self.active_workspace.as_deref() == Some(name.as_str()) {
+                " · active"
+            } else {
+                ""
+            };
             items.push((
-                format!("Layout: {name} ({} tabs)", tabs.len()),
-                Command::LoadLayout(name.clone()),
+                format!("Switch workspace: {name} ({} tabs){active}", tabs.len()),
+                Command::LoadWorkspace(name.clone()),
             ));
             items.push((
-                format!("Set default layout: {name}"),
-                Command::DefaultLayout(Some(name.clone())),
+                format!("Set default workspace: {name}"),
+                Command::DefaultWorkspace(Some(name.clone())),
             ));
             items.push((
-                format!("Rename layout: {name}…"),
-                Command::RenameLayout(name.clone()),
+                format!("Rename workspace: {name}…"),
+                Command::RenameWorkspace(name.clone()),
             ));
             items.push((
-                format!("Delete layout: {name}"),
-                Command::DeleteLayout(name.clone()),
+                format!("Delete workspace: {name}"),
+                Command::DeleteWorkspace(name.clone()),
             ));
         }
         items.push((
-            "Set default layout: last session".to_string(),
-            Command::DefaultLayout(None),
+            "Set default workspace: last session".to_string(),
+            Command::DefaultWorkspace(None),
         ));
         for (index, tab) in self.tabs.iter().enumerate() {
             items.push((
@@ -6268,17 +6319,20 @@ impl TerminalApp {
         items.push(("Clear scrollback".to_string(), Command::ClearScrollback));
         items.push(("Export configuration…".to_string(), Command::ExportConfig));
         items.push(("Import configuration…".to_string(), Command::ImportConfig));
-        items.push(("Export layouts…".to_string(), Command::ExportLayouts));
-        items.push(("Import layouts…".to_string(), Command::ImportLayouts));
+        items.push(("Export workspaces…".to_string(), Command::ExportWorkspaces));
+        items.push(("Import workspaces…".to_string(), Command::ImportWorkspaces));
         items.push(("Export profiles…".to_string(), Command::ExportProfiles));
         items.push(("Import profiles…".to_string(), Command::ImportProfiles));
         items.push(("Open config folder".to_string(), Command::OpenConfigFolder));
         items.push(("Copy config path".to_string(), Command::CopyConfigPath));
         items.push((
-            "Open layouts folder".to_string(),
-            Command::OpenLayoutsFolder,
+            "Open workspaces folder".to_string(),
+            Command::OpenWorkspacesFolder,
         ));
-        items.push(("Copy layouts path".to_string(), Command::CopyLayoutsPath));
+        items.push((
+            "Copy workspaces path".to_string(),
+            Command::CopyWorkspacesPath,
+        ));
         items.push((
             "Open session folder".to_string(),
             Command::OpenSessionFolder,
@@ -6359,7 +6413,7 @@ impl TerminalApp {
         ));
         for preset in split::LayoutPreset::all() {
             items.push((
-                format!("Tiling layout: {}", preset.label()),
+                format!("Arrange panes: {}", preset.label()),
                 Command::ApplyLayoutPreset(preset),
             ));
         }
@@ -6391,9 +6445,9 @@ impl TerminalApp {
         items.push(("Open settings".to_string(), Command::Settings));
         for (page, label) in [
             (SettingsPage::General, "General"),
-            (SettingsPage::Profiles, "Profiles"),
+            (SettingsPage::Workspaces, "Workspaces"),
             (SettingsPage::Appearance, "Appearance"),
-            (SettingsPage::Layouts, "Layouts"),
+            (SettingsPage::Profiles, "Profiles"),
             (SettingsPage::Keys, "Keys"),
         ] {
             items.push((
@@ -6488,23 +6542,23 @@ impl TerminalApp {
                 self.profile_prompt = Some(String::new());
                 cx.notify();
             }
-            Command::SaveLayout => {
-                self.layout_prompt = Some(String::new());
+            Command::SaveWorkspace => {
+                self.workspace_prompt = Some(String::new());
                 cx.notify();
             }
-            Command::LoadLayout(name) => self.apply_layout(&name, cx),
-            Command::DefaultLayout(name) => {
-                self.config.default_layout = name;
+            Command::LoadWorkspace(name) => self.apply_workspace(&name, cx),
+            Command::DefaultWorkspace(name) => {
+                self.config.default_workspace = name;
                 self.persist_config();
                 cx.notify();
             }
-            Command::RenameLayout(name) => {
-                self.rename_layout_prompt = Some((name.clone(), name));
+            Command::RenameWorkspace(name) => {
+                self.rename_workspace_prompt = Some((name.clone(), name));
                 self.commands = None;
                 cx.notify();
             }
-            Command::DeleteLayout(name) => {
-                self.delete_layout(&name, cx);
+            Command::DeleteWorkspace(name) => {
+                self.delete_workspace(&name, cx);
             }
             Command::ReloadConfig => self.reload_config_now(cx),
             Command::OpenConfigFile => {
@@ -6527,11 +6581,11 @@ impl TerminalApp {
                 });
                 cx.notify();
             }
-            Command::ExportLayouts => {
-                self.open_config_io_prompt(ConfigIoKind::LayoutsExport, cx);
+            Command::ExportWorkspaces => {
+                self.open_config_io_prompt(ConfigIoKind::WorkspacesExport, cx);
             }
-            Command::ImportLayouts => {
-                self.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
+            Command::ImportWorkspaces => {
+                self.open_config_io_prompt(ConfigIoKind::WorkspacesImport, cx);
             }
             Command::ExportProfiles => {
                 self.open_config_io_prompt(ConfigIoKind::ProfilesExport, cx);
@@ -6551,16 +6605,16 @@ impl TerminalApp {
                 ));
                 cx.notify();
             }
-            Command::OpenLayoutsFolder => {
-                let layouts = session::layouts_path();
-                if let Some(parent) = layouts.parent() {
+            Command::OpenWorkspacesFolder => {
+                let workspaces = session::workspaces_path();
+                if let Some(parent) = workspaces.parent() {
                     open_external(&parent.display().to_string());
                 }
                 cx.notify();
             }
-            Command::CopyLayoutsPath => {
+            Command::CopyWorkspacesPath => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                    session::layouts_path().display().to_string(),
+                    session::workspaces_path().display().to_string(),
                 ));
                 cx.notify();
             }
@@ -6784,24 +6838,24 @@ impl TerminalApp {
         self.apply_live(cx);
     }
 
-    fn layout_names(&self) -> Vec<String> {
-        session::load_layouts(&session::layouts_path())
+    fn workspace_names(&self) -> Vec<String> {
+        session::load_workspace_store()
             .into_iter()
             .map(|(name, _)| name)
             .collect()
     }
 
-    fn step_layout(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let names = self.layout_names();
+    fn step_workspace(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let names = self.workspace_names();
         let count = (names.len() as isize + 1).max(1);
         let current = self
             .config
-            .default_layout
+            .default_workspace
             .as_deref()
             .and_then(|name| names.iter().position(|n| n == name))
             .map_or(0, |index| index as isize + 1);
         let next = (current + delta).rem_euclid(count);
-        self.config.default_layout = if next == 0 {
+        self.config.default_workspace = if next == 0 {
             None
         } else {
             names.get(next as usize - 1).cloned()
@@ -6810,43 +6864,63 @@ impl TerminalApp {
         cx.notify();
     }
 
-    fn save_layout_named(&mut self, name: &str, cx: &mut Context<Self>) {
-        // Persist scrollback before snapshotting the panes into the layout.
+    fn save_workspace_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        // Persist scrollback before snapshotting the panes into the workspace.
         self.save_scrollbacks();
         let nodes: Vec<session::SessionNode> = self.tabs.iter().map(Tab::session_node).collect();
-        let path = session::layouts_path();
-        let mut layouts = session::load_layouts(&path);
-        if let Some(entry) = layouts.iter_mut().find(|(existing, _)| existing == name) {
+        let encoded = session::encode(&nodes);
+        let mut workspaces = session::load_workspace_store();
+        if let Some(entry) = workspaces.iter_mut().find(|(existing, _)| existing == name) {
             entry.1 = nodes;
         } else {
-            layouts.push((name.to_string(), nodes));
+            workspaces.push((name.to_string(), nodes));
         }
-        match session::save_layouts(&path, &layouts) {
+        match session::save_workspace_store(&workspaces) {
             Ok(()) => {
+                if self.active_workspace.as_deref() == Some(name) {
+                    self.last_workspace = Some((name.to_string(), encoded));
+                }
                 if stats_enabled() {
-                    eprintln!("aspi-k layout: saved {name:?} ({} tabs)", self.tabs.len());
+                    eprintln!(
+                        "aspi-k workspace: saved {name:?} ({} tabs)",
+                        self.tabs.len()
+                    );
                 }
             }
-            Err(err) => eprintln!("aspi-k: could not save layout: {err}"),
+            Err(err) => eprintln!("aspi-k: could not save workspace: {err}"),
         }
         cx.notify();
     }
 
-    fn apply_layout(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some((_, nodes)) = session::load_layouts(&session::layouts_path())
+    fn apply_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+        let available = session::load_workspace_store()
             .into_iter()
-            .find(|(existing, _)| existing == name)
-        else {
-            eprintln!("aspi-k: layout {name:?} not found");
+            .find(|(existing, _)| existing == name);
+        let Some((_, available_nodes)) = available else {
+            eprintln!("aspi-k: workspace {name:?} not found");
             return;
         };
-        if nodes.is_empty() {
+        if available_nodes.is_empty() {
             return;
         }
         // Flush and save the outgoing panes before reusing their pane ids for
-        // the restored layout (history/scrollback/environment).
+        // the restored workspace (history/scrollback/environment). Reload the
+        // target afterwards so reloading the active workspace captures changes
+        // made since the last periodic auto-save.
+        let current_nodes: Vec<session::SessionNode> =
+            self.tabs.iter().map(Tab::session_node).collect();
+        if self.persist_session {
+            self.save_active_workspace(&current_nodes);
+        }
         self.save_scrollbacks();
         self.shutdown_all_panes();
+        let nodes = session::load_workspace_store()
+            .into_iter()
+            .find(|(existing, _)| existing == name)
+            .map(|(_, nodes)| nodes)
+            .unwrap_or(available_nodes);
+        self.active_workspace = Some(name.to_string());
+        self.last_workspace = None;
         self.tabs = nodes
             .iter()
             .map(|node| Tab::from_session(&self.palette, &self.config, node))
@@ -6855,7 +6929,10 @@ impl TerminalApp {
         self.last_session = None;
         self.save_session();
         if stats_enabled() {
-            eprintln!("aspi-k layout: applied {name:?} ({} tabs)", self.tabs.len());
+            eprintln!(
+                "aspi-k workspace: applied {name:?} ({} tabs)",
+                self.tabs.len()
+            );
         }
         cx.notify();
     }
@@ -6934,12 +7011,12 @@ impl TerminalApp {
             )
     }
 
-    fn render_layout_prompt(&self) -> impl IntoElement {
-        let query = self.layout_prompt.clone().unwrap_or_default();
+    fn render_workspace_prompt(&self) -> impl IntoElement {
+        let query = self.workspace_prompt.clone().unwrap_or_default();
         div()
-            .id("layout-prompt")
+            .id("workspace-prompt")
             .role(Role::Dialog)
-            .aria_label("Save current layout as")
+            .aria_label("Save current workspace as")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -6960,7 +7037,7 @@ impl TerminalApp {
                     .px_3()
                     .py_1()
                     .text_color(rgb(0x00a9_b9cf))
-                    .child("Save current layout as"),
+                    .child("Save current workspace as"),
             )
             .child(
                 div()
@@ -7046,8 +7123,8 @@ impl TerminalApp {
         let title = match prompt.kind {
             ConfigIoKind::Export => "Export configuration to",
             ConfigIoKind::Import => "Import configuration from",
-            ConfigIoKind::LayoutsExport => "Export layouts to",
-            ConfigIoKind::LayoutsImport => "Import layouts from",
+            ConfigIoKind::WorkspacesExport => "Export workspaces to",
+            ConfigIoKind::WorkspacesImport => "Import workspaces from",
             ConfigIoKind::ProfilesExport => "Export profiles to",
             ConfigIoKind::ProfilesImport => "Import profiles from",
             ConfigIoKind::ScrollbackExport => "Export scrollback to",
@@ -7107,16 +7184,16 @@ impl TerminalApp {
         .into_any_element()
     }
 
-    fn render_rename_layout_prompt(&self) -> impl IntoElement {
+    fn render_rename_workspace_prompt(&self) -> impl IntoElement {
         let query = self
-            .rename_layout_prompt
+            .rename_workspace_prompt
             .as_ref()
             .map(|(_, new)| new.clone())
             .unwrap_or_default();
         div()
-            .id("rename-layout-prompt")
+            .id("rename-workspace-prompt")
             .role(Role::Dialog)
-            .aria_label("Rename layout")
+            .aria_label("Rename workspace")
             .absolute()
             .top(px(56.0))
             .left(px(40.0))
@@ -7137,7 +7214,7 @@ impl TerminalApp {
                     .px_3()
                     .py_1()
                     .text_color(rgb(0x00a9_b9cf))
-                    .child("Rename layout"),
+                    .child("Rename workspace"),
             )
             .child(
                 div()
@@ -9063,23 +9140,31 @@ impl TerminalApp {
         cx.notify();
     }
 
-    fn delete_layout(&mut self, name: &str, cx: &mut Context<Self>) {
-        let path = session::layouts_path();
-        let mut layouts = session::load_layouts(&path);
-        let before = layouts.len();
-        layouts.retain(|(existing, _)| existing != name);
-        if layouts.len() != before {
-            match session::save_layouts(&path, &layouts) {
+    fn delete_workspace(&mut self, name: &str, cx: &mut Context<Self>) {
+        let mut workspaces = session::load_workspace_store();
+        let before = workspaces.len();
+        workspaces.retain(|(existing, _)| existing != name);
+        if workspaces.len() != before {
+            match session::save_workspace_store(&workspaces) {
                 Ok(()) => {
-                    if self.config.default_layout.as_deref() == Some(name) {
-                        self.config.default_layout = None;
+                    let mut config_changed = false;
+                    if self.config.default_workspace.as_deref() == Some(name) {
+                        self.config.default_workspace = None;
+                        config_changed = true;
+                    }
+                    if self.active_workspace.as_deref() == Some(name) {
+                        self.active_workspace = None;
+                        self.last_workspace = None;
+                        self.last_session = None;
+                    }
+                    if config_changed {
                         self.persist_config();
                     }
                     if stats_enabled() {
-                        eprintln!("aspi-k layout: deleted {name:?}");
+                        eprintln!("aspi-k workspace: deleted {name:?}");
                     }
                 }
-                Err(err) => eprintln!("aspi-k: could not save layouts: {err}"),
+                Err(err) => eprintln!("aspi-k: could not save workspaces: {err}"),
             }
         }
         cx.notify();
@@ -9465,6 +9550,25 @@ impl TerminalApp {
             )
             .child(
                 self.stepper_row(
+                    "Default workspace",
+                    "workspace",
+                    self.config
+                        .default_workspace
+                        .clone()
+                        .unwrap_or_else(|| "(last session)".to_string()),
+                    1,
+                    cx,
+                    Self::step_workspace,
+                ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Opened at launch; its live state auto-saves under this workspace"),
+            )
+            .child(
+                self.stepper_row(
                     "Default profile",
                     "profile",
                     self.config
@@ -9477,17 +9581,10 @@ impl TerminalApp {
                 ),
             )
             .child(
-                self.stepper_row(
-                    "Default layout",
-                    "layout",
-                    self.config
-                        .default_layout
-                        .clone()
-                        .unwrap_or_else(|| "(last session)".to_string()),
-                    1,
-                    cx,
-                    Self::step_layout,
-                ),
+                div()
+                    .px_3()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Launch template for new tabs and splits (shell/connection, cwd, env)"),
             )
             .child(
                 div()
@@ -9967,6 +10064,13 @@ impl TerminalApp {
             .flex()
             .flex_col()
             .gap_1()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Launch templates for new tabs/splits (shell or SSH/serial/TCP, initial cwd, env, startup commands)."),
+            )
             .when(profiles.is_empty(), |list| {
                 list.child(
                     div()
@@ -10499,20 +10603,22 @@ impl TerminalApp {
             )
     }
 
-    fn render_settings_layouts(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let layouts = session::load_layouts(&session::layouts_path());
-        let default_name = self.config.default_layout.clone();
-        let rows: Vec<_> = layouts
+    fn render_settings_workspaces(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspaces = session::load_workspace_store();
+        let default_name = self.config.default_workspace.clone();
+        let active_name = self.active_workspace.clone();
+        let rows: Vec<_> = workspaces
             .iter()
             .enumerate()
             .map(|(index, (name, nodes))| {
                 let is_default = default_name.as_deref() == Some(name.as_str());
+                let is_active = active_name.as_deref() == Some(name.as_str());
                 let load_name = name.clone();
                 let default_for = name.clone();
                 let rename_name = name.clone();
                 let delete_name = name.clone();
                 div()
-                    .id(SharedString::from(format!("layout-row-{index}")))
+                    .id(SharedString::from(format!("workspace-row-{index}")))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -10529,14 +10635,13 @@ impl TerminalApp {
                             .flex_col()
                             .gap_0p5()
                             .child(div().truncate().child(SharedString::from(format!(
-                                "{name}{}",
+                                "{name}{}{}",
+                                if is_active { " (active)" } else { "" },
                                 if is_default { " (default)" } else { "" }
                             ))))
-                            .child(
-                                div()
-                                    .text_color(rgb(0x0093_a4bb))
-                                    .child(SharedString::from(format!("{} tab(s)", nodes.len()))),
-                            ),
+                            .child(div().text_color(rgb(0x0093_a4bb)).child(SharedString::from(
+                                format!("{} tab(s) · live state auto-saved", nodes.len()),
+                            ))),
                     )
                     .child(
                         div()
@@ -10546,32 +10651,35 @@ impl TerminalApp {
                             .gap_1()
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("layout-load-{index}")))
+                                    .id(SharedString::from(format!("workspace-load-{index}")))
                                     .role(Role::Button)
-                                    .aria_label(format!("Load layout {name}"))
+                                    .aria_label(format!("Switch workspace {name}"))
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .rounded(px(3.0))
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
                                     .on_click(cx.listener(move |this, _e, _w, cx| {
-                                        this.apply_layout(&load_name, cx);
+                                        this.apply_workspace(&load_name, cx);
                                         this.settings_open = false;
                                         cx.notify();
                                     }))
-                                    .child("Load"),
+                                    .child(if is_active { "Reload" } else { "Switch" }),
                             )
                             .when(!is_default, |row| {
                                 row.child(
                                     div()
-                                        .id(SharedString::from(format!("layout-default-{index}")))
+                                        .id(SharedString::from(format!(
+                                            "workspace-default-{index}"
+                                        )))
                                         .role(Role::Button)
-                                        .aria_label(format!("Set {name} as default layout"))
+                                        .aria_label(format!("Set {name} as default workspace"))
                                         .cursor(CursorStyle::PointingHand)
                                         .px_1()
                                         .rounded(px(3.0))
                                         .hover(|s| s.bg(rgb(0x0031_3d4f)))
                                         .on_click(cx.listener(move |this, _e, _w, cx| {
-                                            this.config.default_layout = Some(default_for.clone());
+                                            this.config.default_workspace =
+                                                Some(default_for.clone());
                                             this.persist_config();
                                             cx.notify();
                                         }))
@@ -10580,15 +10688,15 @@ impl TerminalApp {
                             })
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("layout-rename-{index}")))
+                                    .id(SharedString::from(format!("workspace-rename-{index}")))
                                     .role(Role::Button)
-                                    .aria_label(format!("Rename layout {name}"))
+                                    .aria_label(format!("Rename workspace {name}"))
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .rounded(px(3.0))
                                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
                                     .on_click(cx.listener(move |this, _e, _w, cx| {
-                                        this.rename_layout_prompt =
+                                        this.rename_workspace_prompt =
                                             Some((rename_name.clone(), rename_name.clone()));
                                         cx.notify();
                                     }))
@@ -10596,15 +10704,15 @@ impl TerminalApp {
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("layout-delete-{index}")))
+                                    .id(SharedString::from(format!("workspace-delete-{index}")))
                                     .role(Role::Button)
-                                    .aria_label(format!("Delete layout {name}"))
+                                    .aria_label(format!("Delete workspace {name}"))
                                     .cursor(CursorStyle::PointingHand)
                                     .px_1()
                                     .rounded(px(3.0))
                                     .hover(|s| s.bg(rgb(0x004a_1f24)))
                                     .on_click(cx.listener(move |this, _e, _w, cx| {
-                                        this.delete_layout(&delete_name, cx);
+                                        this.delete_workspace(&delete_name, cx);
                                     }))
                                     .child("Delete"),
                             ),
@@ -10615,21 +10723,28 @@ impl TerminalApp {
             .flex()
             .flex_col()
             .gap_1()
-            .when(layouts.is_empty(), |list| {
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Named persistent sessions: tabs/splits, cwd, conda/venv, history and scrollback auto-save under the active workspace."),
+            )
+            .when(workspaces.is_empty(), |list| {
                 list.child(
                     div()
                         .px_3()
                         .py_1()
                         .text_color(rgb(0x0093_a4bb))
-                        .child("No saved layouts yet."),
+                        .child("No saved workspaces yet."),
                 )
             })
             .children(rows)
             .child(
                 div()
-                    .id("layout-save")
+                    .id("workspace-save")
                     .role(Role::Button)
-                    .aria_label("Save current layout as")
+                    .aria_label("Save current workspace as")
                     .flex()
                     .justify_center()
                     .px_3()
@@ -10641,10 +10756,10 @@ impl TerminalApp {
                     .hover(|s| s.bg(rgb(0x0031_3d4f)))
                     .on_click(cx.listener(|this, _e, _w, cx| {
                         this.settings_open = false;
-                        this.layout_prompt = Some(String::new());
+                        this.workspace_prompt = Some(String::new());
                         cx.notify();
                     }))
-                    .child("Save current layout as…"),
+                    .child("Save current workspace as…"),
             )
             .child(
                 div()
@@ -10654,9 +10769,9 @@ impl TerminalApp {
                     .gap_2()
                     .child(
                         div()
-                            .id("layouts-export")
+                            .id("workspaces-export")
                             .role(Role::Button)
-                            .aria_label("Export layouts")
+                            .aria_label("Export workspaces")
                             .cursor(CursorStyle::PointingHand)
                             .px_2()
                             .py_1()
@@ -10664,15 +10779,15 @@ impl TerminalApp {
                             .bg(rgb(TAB_IDLE))
                             .hover(|s| s.bg(rgb(0x0031_3d4f)))
                             .on_click(cx.listener(|this, _e, _w, cx| {
-                                this.open_config_io_prompt(ConfigIoKind::LayoutsExport, cx);
+                                this.open_config_io_prompt(ConfigIoKind::WorkspacesExport, cx);
                             }))
-                            .child("Export layouts…"),
+                            .child("Export workspaces…"),
                     )
                     .child(
                         div()
-                            .id("layouts-import")
+                            .id("workspaces-import")
                             .role(Role::Button)
-                            .aria_label("Import layouts")
+                            .aria_label("Import workspaces")
                             .cursor(CursorStyle::PointingHand)
                             .px_2()
                             .py_1()
@@ -10680,17 +10795,17 @@ impl TerminalApp {
                             .bg(rgb(TAB_IDLE))
                             .hover(|s| s.bg(rgb(0x0031_3d4f)))
                             .on_click(cx.listener(|this, _e, _w, cx| {
-                                this.open_config_io_prompt(ConfigIoKind::LayoutsImport, cx);
+                                this.open_config_io_prompt(ConfigIoKind::WorkspacesImport, cx);
                             }))
-                            .child("Import layouts…"),
+                            .child("Import workspaces…"),
                     ),
             )
             .when(default_name.is_some(), |list| {
                 list.child(
                     div()
-                        .id("layout-default-none")
+                        .id("workspace-default-none")
                         .role(Role::Button)
-                        .aria_label("Use last session at launch instead of a default layout")
+                        .aria_label("Use last session at launch instead of a default workspace")
                         .flex()
                         .justify_center()
                         .px_3()
@@ -10700,7 +10815,7 @@ impl TerminalApp {
                         .cursor(CursorStyle::PointingHand)
                         .hover(|s| s.bg(rgb(0x0031_3d4f)))
                         .on_click(cx.listener(|this, _e, _w, cx| {
-                            this.config.default_layout = None;
+                            this.config.default_workspace = None;
                             this.persist_config();
                             cx.notify();
                         }))
@@ -10847,9 +10962,9 @@ impl TerminalApp {
         let current_page = self.settings_page;
         let tabs: Vec<_> = [
             (SettingsPage::General, "General"),
-            (SettingsPage::Profiles, "Profiles"),
+            (SettingsPage::Workspaces, "Workspaces"),
             (SettingsPage::Appearance, "Appearance"),
-            (SettingsPage::Layouts, "Layouts"),
+            (SettingsPage::Profiles, "Profiles"),
             (SettingsPage::Keys, "Keys"),
         ]
         .into_iter()
@@ -10883,9 +10998,9 @@ impl TerminalApp {
         .collect();
         let content: gpui::AnyElement = match current_page {
             SettingsPage::General => self.render_settings_general(cx).into_any_element(),
-            SettingsPage::Profiles => self.render_settings_profiles(cx).into_any_element(),
+            SettingsPage::Workspaces => self.render_settings_workspaces(cx).into_any_element(),
             SettingsPage::Appearance => self.render_settings_appearance(cx).into_any_element(),
-            SettingsPage::Layouts => self.render_settings_layouts(cx).into_any_element(),
+            SettingsPage::Profiles => self.render_settings_profiles(cx).into_any_element(),
             SettingsPage::Keys => self.render_settings_keys(cx).into_any_element(),
         };
         let panel_width = (f32::from(window_size.width) - 96.0).clamp(440.0, 780.0);
@@ -11765,12 +11880,11 @@ impl TerminalApp {
         }
         if self.tabs.is_empty() {
             if self.persist_session {
-                // Last tab closed deliberately: start fresh next time.
-                let _ = session::save_with_bounds(
-                    &self.session_path,
-                    &[],
-                    self.window_geometry.as_ref(),
-                );
+                // Last tab closed deliberately: start fresh next time, and clear
+                // the active workspace's saved state too.
+                self.last_session = None;
+                self.last_workspace = None;
+                self.save_session();
                 cx.quit();
             } else {
                 // Secondary windows do not own the saved session; keep the app
@@ -12090,36 +12204,48 @@ impl TerminalApp {
             return;
         }
 
-        // The rename-layout prompt owns the keyboard while open.
-        if self.rename_layout_prompt.is_some() {
+        // The rename-workspace prompt owns the keyboard while open.
+        if self.rename_workspace_prompt.is_some() {
             let key = event.keystroke.key.as_str();
             match key {
                 "escape" => {
-                    self.rename_layout_prompt = None;
+                    self.rename_workspace_prompt = None;
                     cx.notify();
                     return;
                 }
                 "enter" => {
-                    if let Some((old, new)) = self.rename_layout_prompt.take() {
+                    if let Some((old, new)) = self.rename_workspace_prompt.take() {
                         let new = new.trim().to_string();
                         if !new.is_empty() {
-                            let path = session::layouts_path();
-                            let layouts = session::load_layouts(&path);
-                            if let Some(renamed) = session::rename_layout(&layouts, &old, &new) {
-                                match session::save_layouts(&path, &renamed) {
+                            let workspaces = session::load_workspace_store();
+                            if let Some(renamed) =
+                                session::rename_workspace(&workspaces, &old, &new)
+                            {
+                                match session::save_workspace_store(&renamed) {
                                     Ok(()) => {
-                                        if self.config.default_layout.as_deref()
+                                        let mut config_changed = false;
+                                        if self.config.default_workspace.as_deref()
                                             == Some(old.as_str())
                                         {
-                                            self.config.default_layout = Some(new.clone());
+                                            self.config.default_workspace = Some(new.clone());
+                                            config_changed = true;
+                                        }
+                                        if self.active_workspace.as_deref() == Some(old.as_str()) {
+                                            self.active_workspace = Some(new.clone());
+                                            self.last_workspace = None;
+                                            self.last_session = None;
+                                        }
+                                        if config_changed {
                                             self.persist_config();
                                         }
                                         if stats_enabled() {
-                                            eprintln!("aspi-k layout: renamed {old:?} -> {new:?}");
+                                            eprintln!(
+                                                "aspi-k workspace: renamed {old:?} -> {new:?}"
+                                            );
                                         }
                                     }
                                     Err(err) => {
-                                        eprintln!("aspi-k: could not save layouts: {err}")
+                                        eprintln!("aspi-k: could not save workspaces: {err}")
                                     }
                                 }
                             }
@@ -12129,7 +12255,7 @@ impl TerminalApp {
                     return;
                 }
                 "backspace" => {
-                    if let Some((_, new)) = &mut self.rename_layout_prompt {
+                    if let Some((_, new)) = &mut self.rename_workspace_prompt {
                         new.pop();
                     }
                     cx.notify();
@@ -12157,7 +12283,7 @@ impl TerminalApp {
                             _ => None,
                         }
                     })
-                && let Some((_, new)) = &mut self.rename_layout_prompt
+                && let Some((_, new)) = &mut self.rename_workspace_prompt
             {
                 new.push(ch);
                 cx.notify();
@@ -12269,39 +12395,39 @@ impl TerminalApp {
             return;
         }
 
-        // The layout-name prompt owns the keyboard while open.
-        if self.layout_prompt.is_some() {
+        // The workspace-name prompt owns the keyboard while open.
+        if self.workspace_prompt.is_some() {
             match event.keystroke.key.as_str() {
                 "escape" => {
-                    self.layout_prompt = None;
+                    self.workspace_prompt = None;
                     cx.notify();
                     return;
                 }
                 "enter" => {
                     let name = self
-                        .layout_prompt
+                        .workspace_prompt
                         .take()
                         .unwrap_or_default()
                         .trim()
                         .to_string();
                     if !name.is_empty() {
-                        let exists = session::load_layouts(&session::layouts_path())
+                        let exists = session::load_workspace_store()
                             .iter()
                             .any(|(existing, _)| existing == &name);
                         if exists {
                             self.confirm = Some(ConfirmPrompt {
-                                action: ConfirmAction::OverwriteLayout(name.clone()),
-                                message: format!("Overwrite saved layout \"{name}\"?"),
+                                action: ConfirmAction::OverwriteWorkspace(name.clone()),
+                                message: format!("Overwrite saved workspace \"{name}\"?"),
                             });
                         } else {
-                            self.save_layout_named(&name, cx);
+                            self.save_workspace_named(&name, cx);
                         }
                     }
                     cx.notify();
                     return;
                 }
                 "backspace" => {
-                    if let Some(query) = &mut self.layout_prompt {
+                    if let Some(query) = &mut self.workspace_prompt {
                         query.pop();
                     }
                     cx.notify();
@@ -12315,7 +12441,7 @@ impl TerminalApp {
                 .as_ref()
                 .filter(|c| c.chars().count() == 1 && !c.chars().next().unwrap().is_control())
             {
-                if let Some(query) = &mut self.layout_prompt {
+                if let Some(query) = &mut self.workspace_prompt {
                     query.push_str(ch);
                 }
                 cx.notify();
@@ -12924,7 +13050,7 @@ impl TerminalApp {
         if self.form.is_some()
             || self.key_capture.is_some()
             || self.profile_prompt.is_some()
-            || self.layout_prompt.is_some()
+            || self.workspace_prompt.is_some()
             || self.commands.is_some()
             || self.picker.is_some()
             || self.menu.is_some()
@@ -13536,14 +13662,14 @@ impl Render for TerminalApp {
             .when(self.profile_prompt.is_some(), |shell| {
                 shell.child(self.render_profile_prompt())
             })
-            .when(self.layout_prompt.is_some(), |shell| {
-                shell.child(self.render_layout_prompt())
+            .when(self.workspace_prompt.is_some(), |shell| {
+                shell.child(self.render_workspace_prompt())
             })
             .when(self.config_io_prompt.is_some(), |shell| {
                 shell.child(self.render_config_io_prompt())
             })
-            .when(self.rename_layout_prompt.is_some(), |shell| {
-                shell.child(self.render_rename_layout_prompt())
+            .when(self.rename_workspace_prompt.is_some(), |shell| {
+                shell.child(self.render_rename_workspace_prompt())
             })
             .when(self.rename_tab_prompt.is_some(), |shell| {
                 shell.child(self.render_rename_tab_prompt())
@@ -13826,7 +13952,7 @@ fn print_help() {
          Options:\n\
          \x20 -h, --help           Show this help\n\
          \x20 -V, --version        Print the version\n\
-         \x20 --config <PATH>      Use an alternate config.toml (session/layouts/windows live beside it)\n\
+         \x20 --config <PATH>      Use an alternate config.toml (session/workspaces/windows live beside it)\n\
          \x20 -d, --working-directory <DIR>  Start the initial tab in DIR\n\
          \x20 -e, --command <CMD> [ARGS...]  Run CMD instead of the shell (consumes remaining args)\n\
          \x20 --profile <NAME>     Start the initial tab with profile NAME\n\
@@ -14093,10 +14219,10 @@ fn main() {
                     .unwrap_or_default();
                 keep.extend(ids);
             }
-            // Named layouts keep their own pane state; preserve their files
-            // even when those layouts are not currently open.
-            let saved_layouts = session::load_layouts(&session::layouts_path());
-            keep.extend(session::referenced_pane_ids(&saved_layouts));
+            // Named workspaces keep their own pane state; preserve their files
+            // even when those workspaces are not currently open.
+            let saved_workspaces = session::load_workspace_store();
+            keep.extend(session::referenced_pane_ids(&saved_workspaces));
             if persist_scrollback {
                 session::cleanup_scrollbacks_in(&session::scrollback_dir(), &keep);
             }

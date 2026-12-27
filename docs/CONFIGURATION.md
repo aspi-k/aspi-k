@@ -16,8 +16,8 @@ restore_shell_env = true            # restore active conda/venv env in restored 
 separate_pane_history = true        # each pane gets its own shell up-arrow history file
 auto_update_check = true            # check GitHub Releases once every 24h on startup
 default_profile = "dev"
-default_layout = "work"             # open this named layout at launch
-                                    # (omit to restore the last session)
+default_workspace = "work"          # open this named workspace at launch using its
+                                    # latest auto-saved state (omit for last session)
 
 [font]
 family = "DejaVu Sans Mono"
@@ -121,19 +121,24 @@ double-click the titlebar to maximize/zoom.
 Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
 
 - `config.toml` — settings, profiles, keymap
-- `session` — primary window layout + geometry, rewritten automatically
+- `session` — primary window state + geometry + active workspace marker, rewritten automatically
 - `scrollback/` — per-pane saved output history with SGR colours (owner-only
   permissions, capped, controlled by `persist_scrollback`)
 - `history/` — per-pane bash/zsh history files (seeded once from the user's
   existing history, controlled by `separate_pane_history`; fish uses per-pane
   fish history sessions)
-- `windows/window-N` — saved layouts + geometry of secondary windows
-- `layouts` — named layouts (`layout "name"` followed by `tab (...)` tree lines);
-  leaves keep their pane id and shell environment so loading a layout restores
-  per-pane history/scrollback and conda/venv activation (saved layouts keep
-  their referenced history/scrollback files alive across quits; export/import
-  strips runtime state; layouts saved by older versions capture state when
-  re-saved)
+- `windows/window-N` — saved state + geometry of secondary windows
+- `workspaces` — named persistent workspaces (`workspace "name"` followed by
+  `tab (...)` tree lines). Each workspace auto-saves its latest live state
+  (tabs/splits, per-pane profile/cwd/pane id/shell env, and history/scrollback
+  links) while active, on quit, and before switching; `default_workspace` opens
+  that workspace's latest state at launch, and switching flushes the outgoing
+  workspace before restoring the incoming one. Pane ids keep per-pane history,
+  scrollback and conda/venv restoration associated across restarts and switches;
+  quit cleanup preserves state files referenced by all workspaces, while
+  export/import strips runtime state for portability. Legacy `layouts` files and
+  `default_layout` configs are migrated automatically (old layouts get stable
+  pane ids on first load; activate any env once to capture it)
 - `update-check` — Unix timestamp of the last update check (24h throttle)
 
 In-app updates from non-writable system installs use a separate user-local copy
@@ -213,7 +218,7 @@ and rc hook lines (and local setup markers).
 ## CLI flags and IPC
 
 CLI flags: `aspi-k --version`, `aspi-k --help`, `aspi-k --config <PATH>` (uses an
-alternate `config.toml`; session, layouts and per-window files live beside it),
+alternate `config.toml`; session, workspaces and per-window files live beside it),
 `aspi-k --toggle` (toggle/minimize the running window via the Unix instance socket,
 useful for a compositor-bound shortcut), `--new-tab [PROFILE]`, `--new-window`,
 `--send-text <TEXT>`, `--list-tabs`, `--focus-tab <N>`, `--close-tab [N]`,

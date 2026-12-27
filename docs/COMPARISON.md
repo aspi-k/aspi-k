@@ -27,7 +27,7 @@ are welcome.
   blocks and AI assistance; a different product category.
 - **aspi-k** — sits between the GPU minimalists and the desktop suites: native GPU
   rendering and plain `config.toml`, plus desktop features (profiles, SSH/serial,
-  tunnels, file transfers, settings panel, command palette, layouts, sessions,
+  tunnels, file transfers, settings panel, command palette, auto-saved workspaces, sessions,
   hotkey/tray, auto-update) in one binary and without a JS plugin runtime.
 
 ## Feature map
@@ -91,7 +91,7 @@ docs for exact current details.
 | Kitty keyboard, emoji/ZWJ mode 2027, OSC 66 text sizing, iTerm2 OSC 1337 | ✅ (mode 2027 opt-in; OSC 66 multi-cell editing approximate) | ❌ often minimal | ✅ kitty; ~ WezTerm/Ghostty | ❌/~ varies | ❌/~ varies |
 | **Colored scrollback persistence across restarts** | ✅ built in (`persist_scrollback`; safe SGR colors, 2 MiB/pane cap) | ❌ usually lost on close | ~ varies by app/session tools; not pane-local colored restore by default | ~ some restore sessions/output; varies | ~ plugins/session tools |
 | **Independent per-pane shell history** | ✅ each pane has its own bash/zsh file or fish session, restored with the pane | ❌ shared shell history | ~ via shell config/tmux sessions | ❌/~ shared shell history | ~ per-profile/plugin |
-| **Restore active conda/venv environment** | ✅ default-on: restored panes and named layouts re-run `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
+| **Restore active conda/venv environment** | ✅ default-on: restored panes and named workspaces re-run `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
 | **Rootless self-update for system/.deb installs** | ✅ automatic 24h check + Settings controls; updates to `~/.local/aspi-k`; system launcher re-execs newer copy without sudo | ❌ package manager only | ~ varies by install/script | ❌ package manager/Sparkle | ✅ built-in updater |
 | Scripting/automation without a plugin runtime | ✅ `config.toml`, CLI/IPC, startup commands, broadcast, triggers, `buff` | ~ config/CLI | ✅ config/Lua/kittens (plugin/runtime features) | ~ config/CLI/AppleScript/Python (iTerm2) | ✅ JS plugins |
 | No embedded browser runtime / small native binary | ✅ | ✅ | ✅ | ✅/~ | ❌ Electron/Chromium |
@@ -114,9 +114,9 @@ above:
   pane IDs and restored with the session instead of mixing into one shared
   `~/.bash_history`.
 - **Default-on conda/venv restore & stateful layouts** — shell integration
-  reports the active environment; restored panes and named layouts safely
+  reports the active environment; restored panes and named workspaces safely
   re-activate `conda activate <env>` or a venv after the prompt appears, before
-  profile startup commands, and layouts retain per-pane history/scrollback and
+  profile startup commands, and workspaces retain per-pane history/scrollback and
   shell state.
 - **Automatic checks + rootless in-app updates for `.deb`/system installs** —
   aspi-k checks GitHub Releases every 24h on startup (or on demand from
@@ -137,7 +137,7 @@ above:
   Terminal**, **Windows Terminal**, **iTerm2** or **Terminal.app**.
 - Want an extensible IDE-like terminal with JS plugins? **Tabby** or **Hyper**.
 - Want one native GPU binary that already includes profiles, SSH/serial, settings
-  UI, layouts, session restore, command palette, hotkey/tray and auto-update?
+  UI, workspaces, session restore, command palette, hotkey/tray and auto-update?
   That is the niche **aspi-k** targets.
 
 No terminal wins everywhere; aspi-k deliberately does **not** implement a

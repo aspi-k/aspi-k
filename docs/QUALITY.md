@@ -35,7 +35,7 @@ Automated robustness coverage includes:
   OSC 133 command limits
 - capped scrollback (10k lines) with snapshot, search, export and select-all
 - large bracketed paste preparation
-- malformed session/layout lines, session/window geometry round trips
+- malformed session/workspace lines, session/window geometry round trips
 - unicode ZWJ/flag/combining edge cases, combining marks/variation selectors
   preserved through snapshots/exports/shaping/accessibility, smart double/triple
   click selection spans, output trigger ANSI stripping/captures/cooldown/form
@@ -47,7 +47,7 @@ Automated robustness coverage includes:
   wrappers/remote XDG hook paths, kitty key encoding
   (keypad/media functional keys, dead-key suppression, single/multi-codepoint
   compose), OSC 22 pointer shape, synchronized output, protocol queries,
-  auto-update throttle/stamp handling, config v2 migration, stateful layout
+  auto-update throttle/stamp handling, config v2/v3 migration, stateful workspace
   runtime-state round-trips/referenced-pane cleanup/export stripping
 
 ## Real-application smoke matrix
@@ -68,7 +68,7 @@ app on a real display and verify interactively in each program:
   physical `kp_` prefix, so keypad events can arrive as regular key names)
 - clipboard: OSC 52 store/load, bracketed paste, multi-line paste confirm,
   primary selection/middle-click where applicable
-- settings panel: check every page (General/Profiles/Appearance/Layouts/Keys)
+- settings panel: check every page (General/Workspaces/Appearance/Profiles/Keys)
   at default and small window sizes — action buttons and switch values must stay
   inside the panel, full labels visible, font picker opens and option clicks apply
 - tabs/splits: focus switching, wheel/touchpad scroll over an unfocused pane
@@ -80,7 +80,7 @@ app on a real display and verify interactively in each program:
   colored scrollback history and bash up-arrow history survive; verify separate
   panes keep separate up-arrow histories; verify restored panes reactivate their
   conda/venv env (`restore_shell_env` is on by default) and saved/default
-  layouts restore pane history, scrollback and env; verify a maximized or
+  workspaces restore pane history, scrollback and env; verify a maximized or
   fullscreen window shows the text/OSC 22 pointer inside panes (not resize
   arrows)
 

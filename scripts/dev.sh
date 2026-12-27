@@ -12,7 +12,7 @@ mkdir -p "$(dirname "$CONFIG")"
 cd "$ROOT"
 export ASPI_CONFIG="$CONFIG"
 
-# Optional one-time copy of the normal user config; sessions/layouts stay separate.
+# Optional one-time copy of the normal user config; sessions/workspaces stay separate.
 if [[ ! -f "$CONFIG" && "${ASPI_DEV_COPY_CONFIG:-0}" == "1" ]]; then
   SRC="$XDG_CONFIG_HOME/aspi-k/config.toml"
   if [[ -f "$SRC" ]]; then

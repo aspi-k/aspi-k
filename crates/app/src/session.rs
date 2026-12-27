@@ -277,50 +277,92 @@ impl WindowGeometry {
     }
 }
 
-/// Encode tabs with optional window geometry as a leading `window` line.
+/// Write a session/workspace state file atomically via a sibling temp file.
+fn write_state_atomic(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("state");
+    let tmp = path.with_file_name(format!(".{file_name}.tmp"));
+    std::fs::write(&tmp, text)
+        .map_err(|err| format!("could not write {}: {err}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|err| format!("could not replace {}: {err}", path.display()))
+}
+
+/// Encode tabs with optional window geometry and active workspace name.
 #[must_use]
-pub fn encode_with_bounds(tabs: &[SessionNode], geometry: Option<&WindowGeometry>) -> String {
+pub fn encode_with_bounds_and_workspace(
+    tabs: &[SessionNode],
+    geometry: Option<&WindowGeometry>,
+    workspace: Option<&str>,
+) -> String {
     let mut out = String::new();
     if let Some(geometry) = geometry {
         out.push_str(&geometry.encode_line());
+    }
+    if let Some(name) = workspace {
+        out.push_str("workspace ");
+        encode_opt(Some(name), &mut out);
+        out.push('\n');
     }
     out.push_str(&encode(tabs));
     out
 }
 
-/// Decode tabs and optional window geometry. Old files without a `window` line
-/// return `None` geometry.
+/// Decode tabs, optional window geometry and the active workspace name.
 #[must_use]
-pub fn decode_with_bounds(text: &str) -> (Vec<SessionNode>, Option<WindowGeometry>) {
+pub fn decode_with_bounds_and_workspace(
+    text: &str,
+) -> (Vec<SessionNode>, Option<WindowGeometry>, Option<String>) {
     let geometry = text.lines().find_map(WindowGeometry::parse);
-    (decode(text), geometry)
+    let workspace = text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("workspace ")?;
+        let tokens = tokenize(rest);
+        tokens.first().and_then(|token| parse_opt(token))
+    });
+    (decode(text), geometry, workspace)
 }
 
 /// Read a session file with its optional window geometry.
 #[must_use]
 pub fn load_with_bounds(path: &Path) -> (Vec<SessionNode>, Option<WindowGeometry>) {
+    let (tabs, geometry, _) = load_with_bounds_and_workspace(path);
+    (tabs, geometry)
+}
+
+/// Read a session file with optional window geometry and active workspace.
+#[must_use]
+pub fn load_with_bounds_and_workspace(
+    path: &Path,
+) -> (Vec<SessionNode>, Option<WindowGeometry>, Option<String>) {
     match std::fs::read_to_string(path) {
-        Ok(text) => decode_with_bounds(&text),
-        Err(_) => (Vec::new(), None),
+        Ok(text) => decode_with_bounds_and_workspace(&text),
+        Err(_) => (Vec::new(), None, None),
     }
 }
 
-/// Write tabs and optional window geometry.
+/// Write tabs, optional window geometry and active workspace name.
 ///
 /// # Errors
 ///
 /// Returns a message suitable for showing to the user.
-pub fn save_with_bounds(
+pub fn save_with_bounds_and_workspace(
     path: &Path,
     tabs: &[SessionNode],
     geometry: Option<&WindowGeometry>,
+    workspace: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-    }
-    std::fs::write(path, encode_with_bounds(tabs, geometry))
-        .map_err(|err| format!("could not write {}: {err}", path.display()))
+    write_state_atomic(
+        path,
+        &encode_with_bounds_and_workspace(tabs, geometry, workspace),
+    )
 }
 
 /// Directory holding one session file per secondary window.
@@ -447,10 +489,10 @@ pub fn referenced_pane_ids(
     ids
 }
 
-/// Strip runtime state from layout trees before exporting/importing them so
-/// shared layouts stay portable (no machine-local pane ids or conda envs).
-pub fn strip_layouts_runtime_state(layouts: &mut [(String, Vec<SessionNode>)]) {
-    for (_, tabs) in layouts {
+/// Strip runtime state from workspace trees before exporting/importing them
+/// so shared workspaces stay portable (no machine-local pane ids or conda envs).
+pub fn strip_workspaces_runtime_state(workspaces: &mut [(String, Vec<SessionNode>)]) {
+    for (_, tabs) in workspaces {
         for node in tabs {
             node.strip_runtime_state();
         }
@@ -664,18 +706,25 @@ fn parse_opt(token: &str) -> Option<String> {
     }
 }
 
-/// Where named layouts are stored.
+/// Where named workspaces are stored.
 #[must_use]
-pub fn layouts_path() -> PathBuf {
+pub fn workspaces_path() -> PathBuf {
+    aspi_k_config::default_path().with_file_name("workspaces")
+}
+
+/// Legacy named-layout path, read once when migrating old installs.
+#[must_use]
+pub fn legacy_layouts_path() -> PathBuf {
     aspi_k_config::default_path().with_file_name("layouts")
 }
 
-/// Encode named layouts: a `layout "name"` header followed by its `tab` lines.
+/// Encode named workspaces: a `workspace "name"` header followed by its `tab`
+/// lines.
 #[must_use]
-pub fn encode_layouts(entries: &[(String, Vec<SessionNode>)]) -> String {
+pub fn encode_workspaces(entries: &[(String, Vec<SessionNode>)]) -> String {
     let mut out = String::new();
     for (name, tabs) in entries {
-        out.push_str("layout ");
+        out.push_str("workspace ");
         encode_opt(Some(name), &mut out);
         out.push('\n');
         out.push_str(&encode(tabs));
@@ -683,16 +732,20 @@ pub fn encode_layouts(entries: &[(String, Vec<SessionNode>)]) -> String {
     out
 }
 
-/// Parse named layouts from text. Malformed lines are skipped.
+/// Parse named workspaces from text. Accepts legacy `layout "name"` headers
+/// and skips malformed lines.
 #[must_use]
-pub fn decode_layouts(text: &str) -> Vec<(String, Vec<SessionNode>)> {
+pub fn decode_workspaces(text: &str) -> Vec<(String, Vec<SessionNode>)> {
     let mut out: Vec<(String, Vec<SessionNode>)> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("layout ") {
+        if let Some(rest) = trimmed
+            .strip_prefix("workspace ")
+            .or_else(|| trimmed.strip_prefix("layout "))
+        {
             let tokens = tokenize(rest);
             if let Some(name) = tokens.first() {
                 out.push((name.clone(), Vec::new()));
@@ -713,10 +766,11 @@ pub fn decode_layouts(text: &str) -> Vec<(String, Vec<SessionNode>)> {
     out
 }
 
-/// Merge imported layouts into existing ones by name: imported entries replace
-/// same-named existing layouts in place (preserving order), new ones append.
+/// Merge imported workspaces into existing ones by name: imported entries
+/// replace same-named existing workspaces in place (preserving order), new
+/// ones append.
 #[must_use]
-pub fn merge_layouts(
+pub fn merge_workspaces(
     existing: &[(String, Vec<SessionNode>)],
     imported: &[(String, Vec<SessionNode>)],
 ) -> Vec<(String, Vec<SessionNode>)> {
@@ -731,11 +785,11 @@ pub fn merge_layouts(
     out
 }
 
-/// Rename a saved layout, preserving order. If `new` already exists it is
-/// overwritten (same semantics as saving a layout under an existing name).
+/// Rename a saved workspace, preserving order. If `new` already exists it is
+/// overwritten (same semantics as saving a workspace under an existing name).
 /// Returns `None` when `old` does not exist.
 #[must_use]
-pub fn rename_layout(
+pub fn rename_workspace(
     entries: &[(String, Vec<SessionNode>)],
     old: &str,
     new: &str,
@@ -759,27 +813,52 @@ fn slots_contains(entries: &[(String, Vec<SessionNode>)], name: &str) -> bool {
     entries.iter().any(|(existing, _)| existing == name)
 }
 
-/// Read named layouts. Missing file or unreadable file is empty.
+/// Read named workspaces from an arbitrary path (used for import/export).
+/// Missing or unreadable files are empty.
 #[must_use]
-pub fn load_layouts(path: &Path) -> Vec<(String, Vec<SessionNode>)> {
+pub fn load_workspaces(path: &Path) -> Vec<(String, Vec<SessionNode>)> {
     match std::fs::read_to_string(path) {
-        Ok(text) => decode_layouts(&text),
+        Ok(text) => decode_workspaces(&text),
         Err(_) => Vec::new(),
     }
 }
 
-/// Write named layouts.
+/// Read a workspace store, falling back to the legacy `layouts` file only when
+/// the new store does not exist yet. An existing empty store stays empty.
+#[must_use]
+pub fn load_workspace_store_from(
+    path: &Path,
+    legacy_path: &Path,
+) -> Vec<(String, Vec<SessionNode>)> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => decode_workspaces(&text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => load_workspaces(legacy_path),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Read the active workspace store, migrating legacy `layouts` on first use.
+#[must_use]
+pub fn load_workspace_store() -> Vec<(String, Vec<SessionNode>)> {
+    load_workspace_store_from(&workspaces_path(), &legacy_layouts_path())
+}
+
+/// Write named workspaces to an arbitrary path.
 ///
 /// # Errors
 ///
 /// Returns a message suitable for showing to the user.
-pub fn save_layouts(path: &Path, entries: &[(String, Vec<SessionNode>)]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-    }
-    std::fs::write(path, encode_layouts(entries))
-        .map_err(|err| format!("could not write {}: {err}", path.display()))
+pub fn save_workspaces(path: &Path, entries: &[(String, Vec<SessionNode>)]) -> Result<(), String> {
+    write_state_atomic(path, &encode_workspaces(entries))
+}
+
+/// Write the active workspace store.
+///
+/// # Errors
+///
+/// Returns a message suitable for showing to the user.
+pub fn save_workspace_store(entries: &[(String, Vec<SessionNode>)]) -> Result<(), String> {
+    save_workspaces(&workspaces_path(), entries)
 }
 
 #[cfg(test)]
@@ -861,25 +940,49 @@ mod tests {
             height: 560.0,
             maximized: true,
         };
-        let text = encode_with_bounds(&tabs, Some(&geometry));
+        let text = encode_with_bounds_and_workspace(&tabs, Some(&geometry), None);
         assert!(text.starts_with("window "));
-        let (decoded, decoded_geometry) = decode_with_bounds(&text);
+        let (decoded, decoded_geometry, _) = decode_with_bounds_and_workspace(&text);
         assert_eq!(decoded, tabs);
         let geometry = decoded_geometry.unwrap();
         assert_eq!(geometry.width, 900.0);
         assert!(geometry.maximized);
 
         let old = encode(&tabs);
-        let (decoded, geometry) = decode_with_bounds(&old);
+        let (decoded, geometry, _) = decode_with_bounds_and_workspace(&old);
         assert_eq!(decoded, tabs);
         assert!(geometry.is_none());
 
         // Tiny or malformed geometry is clamped or ignored.
-        let tiny = decode_with_bounds("window 0 0 10 10 0\ntab (leaf - -)\n")
+        let tiny = decode_with_bounds_and_workspace("window 0 0 10 10 0\ntab (leaf - -)\n")
             .1
             .unwrap();
         assert_eq!((tiny.width, tiny.height), (320.0, 240.0));
-        assert!(decode_with_bounds("window nan 0 500 400 0\n").1.is_none());
+        assert!(
+            decode_with_bounds_and_workspace("window nan 0 500 400 0\n")
+                .1
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn session_workspace_header_round_trips_and_old_files_have_none() {
+        let tabs = vec![leaf(None, Some("/tmp"))];
+        let geometry = WindowGeometry {
+            x: 10.0,
+            y: 20.0,
+            width: 800.0,
+            height: 500.0,
+            maximized: false,
+        };
+        let text = encode_with_bounds_and_workspace(&tabs, Some(&geometry), Some("moderust"));
+        assert!(text.contains("workspace \"moderust\""), "{text}");
+        let (decoded, decoded_geometry, workspace) = decode_with_bounds_and_workspace(&text);
+        assert_eq!(decoded, tabs);
+        assert_eq!(decoded_geometry, Some(geometry));
+        assert_eq!(workspace.as_deref(), Some("moderust"));
+        let legacy = encode_with_bounds_and_workspace(&tabs, None, None);
+        assert_eq!(decode_with_bounds_and_workspace(&legacy).2, None);
     }
 
     #[test]
@@ -892,7 +995,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod layout_tests {
+mod workspace_tests {
     use super::*;
 
     fn leaf(profile: Option<&str>, cwd: Option<&str>) -> SessionNode {
@@ -905,7 +1008,7 @@ mod layout_tests {
     }
 
     #[test]
-    fn layouts_round_trip_with_multiple_tabs_and_splits() {
+    fn workspaces_round_trip_with_multiple_tabs_and_splits() {
         let entries = vec![
             (
                 "work".to_string(),
@@ -944,12 +1047,12 @@ mod layout_tests {
                 }],
             ),
         ];
-        let text = encode_layouts(&entries);
-        assert_eq!(decode_layouts(&text), entries);
+        let text = encode_workspaces(&entries);
+        assert_eq!(decode_workspaces(&text), entries);
     }
 
     #[test]
-    fn merge_layouts_replaces_matching_names_and_appends_new() {
+    fn merge_workspaces_replaces_matching_names_and_appends_new() {
         let existing = vec![
             ("a".to_string(), vec![leaf(None, None)]),
             ("b".to_string(), vec![leaf(Some("dev"), None)]),
@@ -958,41 +1061,93 @@ mod layout_tests {
             ("b".to_string(), vec![leaf(None, Some("/tmp"))]),
             ("c".to_string(), vec![leaf(None, None)]),
         ];
-        let merged = merge_layouts(&existing, &imported);
+        let merged = merge_workspaces(&existing, &imported);
         let names: Vec<&str> = merged.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["a", "b", "c"]);
         assert_eq!(merged[1].1, imported[0].1);
     }
 
     #[test]
-    fn rename_layout_preserves_order_and_overwrites_target() {
+    fn rename_workspace_preserves_order_and_overwrites_target() {
         let entries = vec![
             ("a".to_string(), vec![leaf(None, None)]),
             ("b".to_string(), vec![leaf(Some("dev"), None)]),
             ("c".to_string(), vec![leaf(None, Some("/tmp"))]),
         ];
-        let renamed = rename_layout(&entries, "b", "work").unwrap();
+        let renamed = rename_workspace(&entries, "b", "work").unwrap();
         let names: Vec<&str> = renamed.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["a", "work", "c"]);
         assert_eq!(renamed[1].1, entries[1].1);
 
         // Renaming onto an existing name replaces it, keeping the new content.
-        let overwritten = rename_layout(&entries, "c", "a").unwrap();
+        let overwritten = rename_workspace(&entries, "c", "a").unwrap();
         assert_eq!(overwritten.len(), 2);
         assert_eq!(overwritten[0].0, "a");
         assert_eq!(overwritten[0].1, entries[2].1);
 
-        assert!(rename_layout(&entries, "missing", "x").is_none());
-        assert_eq!(rename_layout(&entries, "a", "a").unwrap(), entries);
+        assert!(rename_workspace(&entries, "missing", "x").is_none());
+        assert_eq!(rename_workspace(&entries, "a", "a").unwrap(), entries);
     }
 
     #[test]
-    fn malformed_layout_lines_are_skipped() {
-        let text = "layout \"a\"\ntab (leaf - \"/\")\nlayout\ntab (leaf\n";
-        let layouts = decode_layouts(text);
-        assert_eq!(layouts.len(), 1);
+    fn workspace_store_saves_atomically_and_reads_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-session-workspaces-{}-{}",
+            std::process::id(),
+            NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("workspaces");
+        let entries = vec![(
+            "moderust".to_string(),
+            vec![SessionNode::Leaf {
+                profile: Some("home".into()),
+                cwd: Some("/tmp".into()),
+                pane_id: Some("p1-2-3".into()),
+                shell_env: Some("conda=inference;venv=".into()),
+            }],
+        )];
+        save_workspaces(&path, &entries).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("workspace \"moderust\"\n"), "{text}");
+        assert_eq!(load_workspaces(&path), entries);
+        assert!(!dir.join(".workspaces.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_store_falls_back_to_legacy_layouts_only_when_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-session-legacy-{}-{}",
+            std::process::id(),
+            NEXT_PANE_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let legacy = dir.join("layouts");
+        let store = dir.join("workspaces");
+        std::fs::write(
+            &legacy,
+            "layout \"moderust\"\ntab (leaf - \"/tmp\" \"p1-2-3\" \"conda=inference;venv=\")\n",
+        )
+        .unwrap();
+        let migrated = load_workspace_store_from(&store, &legacy);
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].0, "moderust");
+        // Once the new store exists (even empty), the legacy file is ignored.
+        std::fs::write(&store, "").unwrap();
+        assert!(load_workspace_store_from(&store, &legacy).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_workspace_lines_are_skipped() {
+        let text = "workspace \"a\"\ntab (leaf - \"/\")\nlayout \"legacy\"\ntab (leaf - \"/tmp\")\nworkspace\ntab (leaf\n";
+        let layouts = decode_workspaces(text);
+        assert_eq!(layouts.len(), 2);
         assert_eq!(layouts[0].0, "a");
         assert_eq!(layouts[0].1.len(), 1);
+        assert_eq!(layouts[1].0, "legacy");
     }
 
     #[test]
@@ -1016,16 +1171,16 @@ mod layout_tests {
                 }),
             }],
         )];
-        let text = encode_layouts(&layouts);
+        let text = encode_workspaces(&layouts);
         assert!(text.contains("p123-456-0"), "{text}");
         assert!(text.contains("conda=inference;venv="), "{text}");
-        assert_eq!(decode_layouts(&text), layouts);
+        assert_eq!(decode_workspaces(&text), layouts);
         let ids = referenced_pane_ids(&layouts);
         assert_eq!(
             ids.into_iter().collect::<Vec<_>>(),
             vec!["p123-456-0".to_string(), "p123-456-1".to_string()]
         );
-        strip_layouts_runtime_state(&mut layouts);
+        strip_workspaces_runtime_state(&mut layouts);
         assert_eq!(
             layouts[0].1,
             vec![SessionNode::Split {

@@ -10,6 +10,19 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Auto-saved named workspaces (replaces layouts)**: renamed layouts to
+  workspaces and made each named workspace a persistent live session. While a
+  workspace is active, its tab/split tree, per-pane cwd/profile/pane id/shell
+  env and history/scrollback associations auto-save on the session cadence, on
+  quit, and before switching workspaces; switching flushes the outgoing
+  workspace before restoring the target's latest state. `default_workspace`
+  now opens that workspace's latest auto-saved state at launch instead of a
+  stale snapshot, and quit cleanup preserves history/scrollback referenced by
+  all workspaces. Legacy `layouts` files and `default_layout` configs migrate
+  automatically (`config_version = 3`); profiles remain launch templates for new
+  tabs/splits. Settings pages reordered to General / Workspaces / Appearance /
+  Profiles / Keys, and workspace/export/import/prompt strings renamed with
+  clearer default workspace/profile helper text.
 - **Dependency updates**: `serial2` 0.2.41 (Apple standard-baud fallback) and
   `ashpd` 0.14.3 with the required `zbus` 6 migration (async D-Bus API port for
   taskbar progress, StatusNotifierItem tray and Wayland portal hotkey).
