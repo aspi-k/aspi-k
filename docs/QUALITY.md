@@ -68,6 +68,10 @@ app on a real display and verify interactively in each program:
   physical `kp_` prefix, so keypad events can arrive as regular key names)
 - clipboard: OSC 52 store/load, bracketed paste, multi-line paste confirm,
   primary selection/middle-click where applicable
+- Windows (`windows-latest` CI): PowerShell 7 / Windows PowerShell / cmd.exe panes,
+  ConPTY output/resize/Ctrl+C, per-pane PSReadLine history, cwd/env/conda restore,
+  config under `%APPDATA%`, and open path/URI handling; IPC/updater/packaging are
+  pending Phase 2/3.
 - settings panel: check every page (General/Workspaces/Appearance/Profiles/Keys)
   at default and small window sizes — action buttons and switch values must stay
   inside the panel, full labels visible, font picker opens and option clicks apply

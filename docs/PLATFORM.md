@@ -91,8 +91,31 @@ AppImage install desktop entries/icons; shell-installer users can run
 
 ## Windows
 
-Not implemented; Windows parity is an explicit non-goal. Unix-only IPC,
-StatusNotifierItem and desktop integration code is compiled out on Windows.
+Initial Windows support is in progress:
+
+- **Build/CI**: the workspace cross-compiles for `x86_64-pc-windows-msvc` and
+  `windows-latest` is part of the test matrix.
+- **Config paths**: `ASPI_CONFIG`/`--config` first, then
+  `%APPDATA%\aspi-k\config.toml` (session, workspaces, history and scrollback
+  live beside it); `~` expansion uses `%USERPROFILE%`; user-local update copies
+  use `%LOCALAPPDATA%\aspi-k`.
+- **PTY and shells**: `portable-pty` uses ConPTY. The default shell prefers
+  PowerShell 7 (`pwsh.exe`), then Windows PowerShell (`powershell.exe`), then
+  `%COMSPEC%`/`cmd.exe`; profiles can override the shell.
+- **PowerShell integration**: `shell/aspi-k.ps1` is injected at shell startup and
+  emits OSC 7 cwd, OSC 133 prompt/exit marks, OSC 1337 shell env, and per-pane
+  PSReadLine history via `ASPI_K_HISTORY_FILE`. Conda/venv activation is
+  shell-aware (`Activate.ps1` for PowerShell, `activate.bat` for cmd).
+  `cmd.exe` works as a basic shell fallback but has no persisted per-pane
+  history or cwd/env OSC reporting yet.
+- **Opening paths/URIs**: uses Explorer / Windows file handler for local
+  paths/URLs.
+- **Still pending for full parity**: Windows IPC/single-instance transport and
+  CLI commands (`--toggle`, `--new-tab`, `--send-text`, etc.), in-app updater
+  replacement/restart flow, tray/notifications/audible bell/taskbar progress,
+  global-hotkey enablement, Start Menu packaging/installers, and Windows-specific
+  window transparency/blur validation. Unix-only IPC, StatusNotifierItem and
+  desktop-entry code remains compiled out on Windows.
 
 ## Updates
 

@@ -3854,7 +3854,16 @@ fn decode_osc7(payload: &str) -> Option<String> {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).ok()
+    let path = String::from_utf8(out).ok()?;
+    // Windows OSC 7 URIs look like `file:///C:/Users/...`; the generic parser
+    // keeps the leading slash before the drive letter, normalize it to a native
+    // drive path (`C:/Users/...`).
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        Some(path[1..].to_string())
+    } else {
+        Some(path)
+    }
 }
 
 #[cfg(test)]
@@ -4352,6 +4361,15 @@ mod osc7_osc94_tests {
         assert_eq!(t.cwd(), Some("/tmp/a b"));
         t.feed(b"\x1b]7;file:///\x07");
         assert_eq!(t.cwd(), Some("/"));
+    }
+
+    #[test]
+    fn osc7_normalizes_windows_drive_uris() {
+        let mut t = Terminal::new(20, 3, 0);
+        t.feed(b"\x1b]7;file:///C:/Users/Me/My%20Project\x07");
+        assert_eq!(t.cwd(), Some("C:/Users/Me/My Project"));
+        t.feed(b"\x1b]7;file://host/D:/work\x07");
+        assert_eq!(t.cwd(), Some("D:/work"));
     }
 
     #[test]

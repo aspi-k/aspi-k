@@ -192,9 +192,11 @@ The current implementation covers the following with the test suite:
 - **Shell integration** — installable bash/zsh/fish scripts embedded in the
   binary (Settings → General or palette "Install shell integration scripts")
   emitting OSC 7 + OSC 133 A/B/C/D prompt marks + exit codes. They also apply
-  per-pane `HISTFILE`/fish history sessions when requested and report active
-  `CONDA_DEFAULT_ENV`/`VIRTUAL_ENV` via OSC 1337 `SetUserVar=aspi_shell_env` for
-  restored-pane activation (`restore_shell_env`, default true).
+  per-pane `HISTFILE`/fish history sessions/PSReadLine history paths when
+  requested and report active `CONDA_DEFAULT_ENV`/`VIRTUAL_ENV` via OSC 1337
+  `SetUserVar=aspi_shell_env` for restored-pane activation (`restore_shell_env`,
+  default true). PowerShell has an additional `aspi-k.ps1` integration; on
+  Windows it is auto-injected and cmd.exe remains a basic fallback.
 - **Shell & protocols** — OSC 0/2 titles, **OSC 7** cwd, **OSC 8** hyperlinks
   (underlined, Ctrl+click opens), **OSC 133** prompt marks (jump between prompts
   with `Alt+Shift+Up/Down` or palette prompt actions, select/copy last command

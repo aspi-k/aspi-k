@@ -422,6 +422,11 @@ pub fn available_shells() -> Vec<PathBuf> {
         push_shell(&mut found, PathBuf::from(shell));
     }
 
+    #[cfg(windows)]
+    for candidate in windows_shell_candidates() {
+        push_shell(&mut found, candidate);
+    }
+
     #[cfg(not(windows))]
     for candidate in [
         "/bin/bash",
@@ -437,8 +442,72 @@ pub fn available_shells() -> Vec<PathBuf> {
     found
 }
 
+#[cfg(windows)]
+fn resolve_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
+#[cfg(windows)]
+fn windows_shell_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let mut add = |path: PathBuf| {
+        let duplicate = candidates.iter().any(|existing: &PathBuf| {
+            existing == &path
+                || existing
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy())
+        });
+        if !duplicate {
+            candidates.push(path);
+        }
+    };
+    if let Some(path) = resolve_in_path("pwsh.exe") {
+        add(path);
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+        add(PathBuf::from(program_files)
+            .join("PowerShell")
+            .join("7")
+            .join("pwsh.exe"));
+    }
+    if let Some(path) = resolve_in_path("powershell.exe") {
+        add(path);
+    }
+    if let Some(system_root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
+        add(PathBuf::from(&system_root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe"));
+        add(PathBuf::from(&system_root).join("System32").join("cmd.exe"));
+    }
+    if let Some(comspec) = std::env::var_os("COMSPEC").filter(|v| !v.is_empty()) {
+        add(PathBuf::from(comspec));
+    }
+    if let Some(path) = resolve_in_path("cmd.exe") {
+        add(path);
+    }
+    if let Some(path) = resolve_in_path("bash.exe") {
+        add(path);
+    }
+    candidates
+}
+
 fn push_shell(found: &mut Vec<PathBuf>, path: PathBuf) {
-    if is_executable(&path) && !found.contains(&path) {
+    if !is_executable(&path) {
+        return;
+    }
+    let duplicate = found.iter().any(|existing| {
+        existing == &path
+            || (cfg!(windows)
+                && existing
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&path.to_string_lossy()))
+    });
+    if !duplicate {
         found.push(path);
     }
 }
@@ -460,8 +529,52 @@ pub fn shell_name(path: &Path) -> String {
 pub fn default_shell() -> PathBuf {
     #[cfg(windows)]
     {
-        if let Ok(shell) = std::env::var("COMSPEC") {
-            return PathBuf::from(shell);
+        // Prefer PowerShell (7 then Windows PowerShell) for richer shell
+        // integration, falling back to cmd.exe via COMSPEC.
+        if let Ok(shell) = std::env::var("SHELL") {
+            let path = PathBuf::from(&shell);
+            if is_executable(&path) {
+                return path;
+            }
+        }
+        if let Some(path) = resolve_in_path("pwsh.exe") {
+            return path;
+        }
+        if let Some(program_files) = std::env::var_os("ProgramFiles").filter(|v| !v.is_empty()) {
+            let path = PathBuf::from(program_files)
+                .join("PowerShell")
+                .join("7")
+                .join("pwsh.exe");
+            if is_executable(&path) {
+                return path;
+            }
+        }
+        if let Some(path) = resolve_in_path("powershell.exe") {
+            return path;
+        }
+        if let Some(system_root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
+            let path = PathBuf::from(&system_root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            if is_executable(&path) {
+                return path;
+            }
+        }
+        if let Ok(shell) = std::env::var("COMSPEC")
+            && !shell.trim().is_empty()
+        {
+            let path = PathBuf::from(shell);
+            if path.is_absolute() {
+                return path;
+            }
+        }
+        if let Some(path) = resolve_in_path("cmd.exe") {
+            return path;
+        }
+        if let Some(system_root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
+            return PathBuf::from(system_root).join("System32").join("cmd.exe");
         }
         PathBuf::from("cmd.exe")
     }
@@ -505,10 +618,12 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     /// Pump `rx` until `needle` appears in the accumulated output, or the channel
     /// closes, or `timeout` elapses.
+    #[cfg(unix)]
     fn drain_until(
         rx: Receiver<Vec<u8>>,
         timeout: Duration,
@@ -646,6 +761,17 @@ mod tests {
     fn shell_name_is_the_basename() {
         assert_eq!(shell_name(Path::new("/usr/bin/fish")), "fish");
         assert_eq!(shell_name(Path::new("/bin/bash")), "bash");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_shell_discovery_finds_cmd_and_powershell() {
+        assert!(default_shell().is_absolute());
+        let shells = available_shells();
+        assert!(shells.iter().any(|path| {
+            shell_name(path).to_ascii_lowercase().ends_with("cmd.exe")
+                || shell_name(path).to_ascii_lowercase().contains("powershell")
+        }));
     }
 
     #[test]

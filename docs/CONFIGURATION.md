@@ -1,8 +1,8 @@
 # Configuration
 
 Config lives at `$XDG_CONFIG_HOME/aspi-k/config.toml` (fallback
-`~/.config/aspi-k/config.toml`); `ASPI_CONFIG=<path>` or `--config <path>` can
-override it. Missing fields use defaults; the file is reloaded when it changes
+`~/.config/aspi-k/config.toml`) on Unix, and `%APPDATA%\aspi-k\config.toml` on
+Windows; `ASPI_CONFIG=<path>` or `--config <path>` can override it. Missing fields use defaults; the file is reloaded when it changes
 on disk:
 
 ```toml
@@ -118,7 +118,8 @@ double-click the titlebar to maximize/zoom.
 
 ## Files and diagnostics
 
-Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/`:
+Everything is plain text under `$XDG_CONFIG_HOME/aspi-k/` (`%APPDATA%\aspi-k\`
+on Windows):
 
 - `config.toml` — settings, profiles, keymap
 - `session` — primary window state + geometry + active workspace marker, rewritten automatically
@@ -176,14 +177,20 @@ icns when `sips`/`iconutil` are available, plus a `buff` symlink) inside the DMG
 
 ## Shell integration
 
-Local **bash, zsh and fish** shells are auto-injected by default: aspi-k writes
-the scripts plus launch wrappers under `$XDG_CONFIG_HOME/aspi-k/shell/` (bash
-via `--rcfile`, zsh via a `ZDOTDIR` wrapper that sources your real dotfiles with
-your real `ZDOTDIR` visible, fish via `-C source …`). Integration scripts are
-idempotent when sourced more than once. Custom `-c`/`--rcfile`/login bash
-invocations are left alone. Remote hosts get the same scripts through
-`buff ssh`/`buff setup-remote`; hooks resolve `${XDG_CONFIG_HOME:-~/.config}`
-on the remote host too.
+Local **bash, zsh, fish and PowerShell** shells are auto-injected by default:
+aspi-k writes the scripts plus launch wrappers under
+`$XDG_CONFIG_HOME/aspi-k/shell/` (`%APPDATA%\aspi-k\shell\` on Windows)
+— bash via `--rcfile`, zsh via a `ZDOTDIR` wrapper that sources your real
+dotfiles with your real `ZDOTDIR` visible, fish via `-C source …`, and
+PowerShell via `-NoLogo -NoExit -Command ". …"`. Integration scripts are
+idempotent when sourced more than once. Custom
+`-c`/`--rcfile`/login bash and PowerShell `-Command`/`-File` invocations are
+left alone. On Windows, default shell discovery prefers PowerShell 7
+(`pwsh.exe`), then Windows PowerShell (`powershell.exe`), then `cmd.exe`; the
+PowerShell script sets per-pane PSReadLine history and reports OSC 7/133/1337
+state (cmd.exe is a basic fallback without OSC integration). Remote hosts get
+the POSIX scripts through `buff ssh`/`buff setup-remote`; hooks resolve
+`${XDG_CONFIG_HOME:-~/.config}` on the remote host too.
 
 Run palette **Install shell integration scripts** or Settings → General →
 **Install shell integration** to write the scripts manually (embedded copies
@@ -203,8 +210,9 @@ source ~/.config/aspi-k/shell/aspi-k.fish
 They emit OSC 7 cwd reports and OSC 133 prompt/command marks so command capture,
 prompt jumping, and exit badges work in each shell. With
 `separate_pane_history = true` (default), each pane receives its own shell
-history file/session, so four panes in one tab have independent up-arrow
-histories that are restored with the session. They also report the active
+history file/session (bash/zsh/fish/PowerShell; cmd.exe has no persisted
+per-pane history), so four panes in one tab have independent up-arrow histories
+that are restored with the session. They also report the active
 conda/venv environment (`CONDA_DEFAULT_ENV`/`VIRTUAL_ENV`); with
 `restore_shell_env = true` (default, also in Settings) restored panes re-run
 `conda activate <env>` or `source <venv>/bin/activate` once the shell prompt is

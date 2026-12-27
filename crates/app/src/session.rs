@@ -104,7 +104,6 @@ pub fn save_scrollback_in(dir: &Path, id: &str, text: &str) -> Result<(), String
     let path = dir.join(id);
     let tmp = dir.join(format!(".{id}.tmp"));
     {
-        #[cfg(unix)]
         use std::io::Write as _;
         #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -158,7 +157,6 @@ pub fn cleanup_scrollbacks_in(dir: &Path, keep: &std::collections::BTreeSet<Stri
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    #[cfg(unix)]
     use std::io::Write as _;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -169,15 +167,8 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = options
         .open(path)
         .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    #[cfg(unix)]
     file.write_all(bytes)
         .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    #[cfg(not(unix))]
-    {
-        use std::io::Write as _;
-        file.write_all(bytes)
-            .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    }
     Ok(())
 }
 

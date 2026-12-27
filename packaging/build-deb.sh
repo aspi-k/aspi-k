@@ -37,6 +37,7 @@ install -Dm644 "$ROOT/CHANGELOG.md" "$STAGE/usr/share/doc/aspi-k/CHANGELOG.md"
 install -Dm644 "$ROOT/shell/aspi-k.bash" "$STAGE/usr/share/aspi-k/shell/aspi-k.bash"
 install -Dm644 "$ROOT/shell/aspi-k.zsh" "$STAGE/usr/share/aspi-k/shell/aspi-k.zsh"
 install -Dm644 "$ROOT/shell/aspi-k.fish" "$STAGE/usr/share/aspi-k/shell/aspi-k.fish"
+install -Dm644 "$ROOT/shell/aspi-k.ps1" "$STAGE/usr/share/aspi-k/shell/aspi-k.ps1"
 
 INSTALLED_SIZE="$(du -sk "$STAGE/usr" | cut -f1)"
 mkdir -p "$STAGE/DEBIAN"
