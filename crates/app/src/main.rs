@@ -1549,8 +1549,6 @@ fn replace_running_executable(
     current: &std::path::Path,
     binary: &std::path::Path,
 ) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let staged = current.with_file_name(format!(".aspi-k-update-{}.exe", std::process::id()));
     let _ = std::fs::remove_file(&staged);
     std::fs::copy(binary, &staged)
@@ -1564,14 +1562,7 @@ fn replace_running_executable(
         powershell_quote(&staged.to_string_lossy()),
         powershell_quote(&current.to_string_lossy())
     );
-    let mut command = std::process::Command::new("powershell.exe");
-    command
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-    command
+    windows_powershell(&script)
         .spawn()
         .map(|_| ())
         .map_err(|err| format!("could not start update helper: {err}"))
@@ -2057,6 +2048,10 @@ fn play_audible_bell() {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = windows_powershell("[console]::beep()").spawn();
     }
 }
 
@@ -2646,7 +2641,25 @@ fn send_desktop_notification(title: &str, body: &str) {
             .stderr(std::process::Stdio::null())
             .spawn();
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            r#"try {{
+  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;
+  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument;
+  $t = [System.Security.SecurityElement]::Escape({title});
+  $b = [System.Security.SecurityElement]::Escape({body});
+  $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>");
+  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml);
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('aspi-k').Show($toast);
+}} catch {{}}"#,
+            title = powershell_quote(&title),
+            body = powershell_quote(&body)
+        );
+        let _ = windows_powershell(&script).spawn();
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (title, body);
     }
@@ -2753,9 +2766,48 @@ fn install_desktop_integration() -> Result<String, String> {
             icon_root.display()
         ))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        Err("per-user desktop entry installation is Linux-only".to_string())
+        let home = home_dir().ok_or_else(|| "USERPROFILE is not set".to_string())?;
+        let appdata = std::env::var_os("APPDATA")
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "APPDATA is not set".to_string())?;
+        let programs = appdata
+            .join("Microsoft")
+            .join("Windows")
+            .join("Start Menu")
+            .join("Programs");
+        std::fs::create_dir_all(&programs)
+            .map_err(|err| format!("could not create {}: {err}", programs.display()))?;
+        let shortcut = programs.join("aspi-k.lnk");
+        let executable =
+            std::env::current_exe().map_err(|err| format!("could not locate executable: {err}"))?;
+        let script = format!(
+            "$ws = New-Object -ComObject WScript.Shell; \
+             $s = $ws.CreateShortcut({shortcut}); \
+             $s.TargetPath = {target}; \
+             $s.WorkingDirectory = {workdir}; \
+             $s.Description = 'aspi-k terminal'; \
+             $s.Save()",
+            shortcut = powershell_quote(&shortcut.to_string_lossy()),
+            target = powershell_quote(&executable.to_string_lossy()),
+            workdir = powershell_quote(&home.to_string_lossy())
+        );
+        let status = windows_powershell(&script)
+            .status()
+            .map_err(|err| format!("could not run shortcut helper: {err}"))?;
+        if !status.success() {
+            return Err(format!("shortcut helper exited with {status}"));
+        }
+        Ok(format!(
+            "Installed Start Menu shortcut {}",
+            shortcut.display()
+        ))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err("per-user desktop entry installation is not supported on this platform".to_string())
     }
 }
 
@@ -2903,7 +2955,38 @@ fn start_tray() {
     });
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "windows")]
+fn start_tray() {
+    let Ok(executable) = std::env::current_exe() else {
+        return;
+    };
+    let exe = powershell_quote(&executable.to_string_lossy());
+    let pid = std::process::id();
+    let script = format!(
+        r#"try {{
+  Add-Type -AssemblyName System.Windows.Forms;
+  Add-Type -AssemblyName System.Drawing;
+  $icon = New-Object System.Windows.Forms.NotifyIcon;
+  try {{ $icon.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon({exe}) }} catch {{}}
+  if ($null -eq $icon.Icon) {{ $icon.Icon = [System.Drawing.SystemIcons]::Application }}
+  $icon.Text = 'aspi-k';
+  $icon.Visible = $true;
+  $icon.add_Click({{ try {{ Start-Process -FilePath {exe} -ArgumentList '--toggle' -WindowStyle Hidden }} catch {{}} }});
+  while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 1000 }}
+  $icon.Visible = $false;
+  $icon.Dispose();
+}} catch {{}}"#,
+        exe = exe,
+        pid = pid
+    );
+    if let Err(err) = windows_powershell(&script).spawn()
+        && stats_enabled()
+    {
+        eprintln!("aspi-k: tray unavailable: {err}");
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn start_tray() {}
 
 /// Whether the current Linux session is Wayland (where X11 global-hotkey
@@ -3080,7 +3163,7 @@ fn start_wayland_portal_hotkey(chord: String, trigger: String) -> bool {
 
 /// Register the configured global hotkey (if any) and bridge presses to the
 /// single-instance toggle flag. The returned manager must be kept alive.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
     use global_hotkey::GlobalHotKeyEvent;
     use global_hotkey::hotkey::HotKey;
@@ -3135,7 +3218,7 @@ fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
     Some(manager)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 fn start_global_hotkey() -> Option<global_hotkey::GlobalHotKeyManager> {
     None
 }
@@ -5094,6 +5177,29 @@ fn open_external(target: &str) {
     if let Err(err) = command.spawn() {
         eprintln!("aspi-k: could not open {target}: {err}");
     }
+}
+
+/// Build a hidden, non-interactive Windows PowerShell command. Used for
+/// best-effort tray/notifications/bell/shortcut helpers without console flicker.
+#[cfg(target_os = "windows")]
+fn windows_powershell(script: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 /// Open a URI with the platform handler, detached.
@@ -14349,7 +14455,7 @@ fn print_help() {
          \x20 --focus-tab <N>      Focus tab N (1-based) in the running instance\n\
          \x20 --close-tab [N]      Close tab N (1-based, default active) in the running instance\n\
          \x20 --close-window       Close the running window\n\
-         \x20 --install-desktop    Install per-user Linux .desktop entry + hicolor icons and exit\n\
+         \x20 --install-desktop    Install per-user Linux .desktop entry/icons or Windows Start Menu shortcut and exit\n\
          \x20 --check-updates      Check GitHub Releases for a newer version and exit\n\
          \x20 buff <command>       Helper CLI (ssh remote setup, transfer); see `aspi-k buff --help`\n\
          \n\
