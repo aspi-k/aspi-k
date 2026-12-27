@@ -38,6 +38,11 @@
     <binary>buff</binary>
   </provides>
   <releases>
+    <release version="0.2.3" date="2026-12-27">
+      <description>
+        <p>Feature release: auto-saved stateful named workspaces replacing layouts, preserving per-workspace tabs/splits, cwd, conda/venv env, history and scrollback with legacy migration; settings reordered to General/Workspaces/Appearance/Profiles/Keys; dependency updates.</p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-25">
       <description>
         <p>Patch release: automatic 24h update checks with lightweight tab-strip notice and Settings update controls; stateful named layouts restoring per-pane history, scrollback and shell env; restore_shell_env enabled by default with one-time config migration; maximized-window resize cursor fix.</p>

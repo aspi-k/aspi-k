@@ -10,6 +10,8 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-27
+
 - **Auto-saved named workspaces (replaces layouts)**: renamed layouts to
   workspaces and made each named workspace a persistent live session. While a
   workspace is active, its tab/split tree, per-pane cwd/profile/pane id/shell
@@ -663,7 +665,8 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.3
 [0.2.2]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2
 [0.2.1]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1
 [0.2.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.0

@@ -1,6 +1,6 @@
 ---
 title: Native GPU terminal in Rust
-description: A GPU-accelerated terminal emulator in Rust, built on GPUI — with colored scrollback persistence, independent per-pane history, default-on conda/venv restore, stateful layouts, remote profiles and rootless updates.
+description: A GPU-accelerated terminal emulator in Rust, built on GPUI — with colored scrollback persistence, independent per-pane history, default-on conda/venv restore, auto-saved workspaces, remote profiles and rootless updates.
 template: splash
 editUrl: false
 hero:
@@ -39,7 +39,7 @@ Built in by default — rare or absent as defaults in other terminals:
 <div class="feature-grid">
   <div class="feature-card">
     <h3>State survives restarts</h3>
-    <p>Restored panes bring back <strong>colored scrollback</strong>, independent <strong>per-pane up-arrow history</strong>, cwd and profiles — plus default-on <strong>conda/venv reactivation</strong> after the new prompt. Named layouts keep per-pane history, scrollback and env too.</p>
+    <p>Restored panes bring back <strong>colored scrollback</strong>, independent <strong>per-pane up-arrow history</strong>, cwd and profiles — plus default-on <strong>conda/venv reactivation</strong> after the new prompt. Named workspaces auto-save their live state, per-pane history, scrollback and env.</p>
   </div>
   <div class="feature-card">
     <h3>Rootless system updates</h3>
