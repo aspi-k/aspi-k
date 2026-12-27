@@ -65,7 +65,7 @@ impl Default for Trigger {
 }
 
 /// Current config schema version used for one-time migrations.
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 /// Top-level configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97,9 +97,10 @@ pub struct Config {
     /// Key binding overrides: action name -> chord (`"ctrl-shift-t"`). An empty
     /// chord unbinds the action. See [`default_keys`] for the actions and defaults.
     pub keys: BTreeMap<String, String>,
-    /// Name of a saved layout to open at launch instead of the last session.
-    /// `None` restores the last session. See `session::layouts_path`.
-    pub default_layout: Option<String>,
+    /// Name of a saved workspace to open at launch instead of the last session.
+    /// `None` restores the last session. See `session::workspaces_path`.
+    #[serde(alias = "default_layout")]
+    pub default_workspace: Option<String>,
     /// Allow programs to read the system clipboard via OSC 52 (`52;c;?`).
     /// Writes (OSC 52 store) are always allowed; reads are opt-in.
     pub clipboard_read: bool,
@@ -140,7 +141,7 @@ impl Default for Config {
             profile_order: Vec::new(),
             default_profile: None,
             keys: BTreeMap::new(),
-            default_layout: None,
+            default_workspace: None,
             clipboard_read: false,
             copy_on_select: false,
             audible_bell: false,
@@ -157,10 +158,15 @@ impl Default for Config {
 impl Config {
     /// Apply one-time migrations for configs written by older versions.
     fn migrate_legacy(&mut self) {
-        if self.config_version.unwrap_or(0) < CONFIG_SCHEMA_VERSION {
+        let version = self.config_version.unwrap_or(0);
+        if version < 2 {
             // v2: shell environment restore became enabled by default. Older
             // versions serialized their old `false` default explicitly.
             self.restore_shell_env = true;
+        }
+        if version < CONFIG_SCHEMA_VERSION {
+            // v3 renames default_layout -> default_workspace (handled by the
+            // serde alias above); stamp the schema marker after migrating.
             self.config_version = Some(CONFIG_SCHEMA_VERSION);
         }
     }
@@ -293,11 +299,11 @@ impl Config {
             self.default_profile = None;
         }
         if self
-            .default_layout
+            .default_workspace
             .as_deref()
             .is_some_and(|name| name.trim().is_empty())
         {
-            self.default_layout = None;
+            self.default_workspace = None;
         }
         let mut triggers = Vec::new();
         for mut trigger in std::mem::take(&mut self.triggers) {
@@ -1291,6 +1297,40 @@ mod tests {
     }
 
     #[test]
+    fn v2_restore_shell_env_opt_out_is_respected_after_v3_migration() {
+        let cfg = parse("config_version = 2\nrestore_shell_env = false\n").unwrap();
+        // `load` applies migrations; parse alone keeps explicit v2 values.
+        assert!(!cfg.restore_shell_env);
+        let dir = std::env::temp_dir().join(format!(
+            "aspi-k-config-v3-migrate-{}-{}",
+            std::process::id(),
+            CONFIG_SCHEMA_VERSION
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "config_version = 2\nrestore_shell_env = false\ndefault_layout = \"work\"\n",
+        )
+        .unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(!loaded.restore_shell_env);
+        assert_eq!(loaded.default_workspace.as_deref(), Some("work"));
+        assert_eq!(loaded.config_version, Some(CONFIG_SCHEMA_VERSION));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn legacy_default_layout_migrates_to_default_workspace() {
+        let cfg = parse("default_layout = \"moderust\"\n").unwrap();
+        assert_eq!(cfg.default_workspace.as_deref(), Some("moderust"));
+        let serialized = toml::to_string(&cfg).unwrap();
+        assert!(serialized.contains("default_workspace = \"moderust\""));
+        assert!(!serialized.contains("default_layout"));
+    }
+
+    #[test]
     fn malformed_toml_is_an_error() {
         assert!(parse("scrollback = ").is_err());
     }
@@ -1586,7 +1626,7 @@ mod key_tests {
         config.window.opacity = 3.0;
         config.shell = Some("   ".into());
         config.default_profile = Some(" ".into());
-        config.default_layout = Some("".into());
+        config.default_workspace = Some("".into());
         config.normalize();
         assert_eq!(config.font.size, 72.0);
         assert_eq!(config.font.family, "DejaVu Sans Mono");
@@ -1595,7 +1635,7 @@ mod key_tests {
         assert_eq!(config.window.opacity, 1.0);
         assert_eq!(config.shell, None);
         assert_eq!(config.default_profile, None);
-        assert_eq!(config.default_layout, None);
+        assert_eq!(config.default_workspace, None);
         config.font.size = f32::NAN;
         config.window.opacity = f32::NAN;
         config.normalize();
