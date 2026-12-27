@@ -269,3 +269,35 @@ current `main`. No sudo/passwordless package installation available.
   zbus 6) merged after the tag and passed `main` CI.
 - macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
   configured; none were available for this run.
+
+## v0.3.0 release verification — 2026-12-27
+
+- Tag `v0.3.0` pushed; Release workflow succeeded and published
+  https://github.com/aspi-k/aspi-k/releases/tag/v0.3.0 (not draft/prerelease).
+- First release to build and publish the `x86_64-pc-windows-msvc` target;
+  `build-local-artifacts (x86_64-pc-windows-msvc)` succeeded in the release
+  workflow.
+- `Release packages` workflow dispatched for `v0.3.0`; Linux (`deb + AppImage`)
+  and macOS (`dmg`) jobs succeeded.
+- Release assets published:
+  - `aspi-k-x86_64-unknown-linux-gnu.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-apple-darwin.tar.xz`, `aspi-k-aarch64-apple-darwin.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-pc-windows-msvc.zip` + `.sha256`
+  - `aspi-k-installer.sh`, `aspi-k-installer.ps1`
+  - `aspi-k_0.3.0_amd64.deb` + `.sha256`
+  - `aspi-k-0.3.0-x86_64.AppImage` + `.sha256`
+  - `aspi-k-0.3.0-x86_64.dmg`, `aspi-k-0.3.0-arm64.dmg` + `.sha256`
+  - `sha256.sum`, `dist-manifest.json`, source tarball + `.sha256`
+- PR #153 CI passed on Ubuntu, macOS and `windows-latest`; local
+  `cargo test --workspace --locked` (304 tests), clippy, fmt and both Linux and
+  `x86_64-pc-windows-msvc` target clippy passed.
+- Direct `zbus` dependency updated to 6.9.0 for `RUSTSEC-2026-0724`; the
+  remaining affected `zbus` 5.19.0 is transitively pinned by
+  `gpui_platform_linux` dependencies and documented in `deny.toml` /
+  `.cargo/audit.toml` until upstream allows zbus 6.
+- Installed local Linux release binary reports `aspi-k 0.3.0`; live
+  `aspi-k --check-updates` reports `aspi-k 0.3.0 is up to date`.
+- Windows GUI/shell behavior still needs real-hardware manual validation; cmd.exe
+  remains a basic fallback and taskbar progress remains pending.
+- macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
+  configured; none were available for this run.
