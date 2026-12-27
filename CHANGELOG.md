@@ -10,6 +10,29 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+- **Windows support (initial)**: native `x86_64-pc-windows-msvc` support with
+  ConPTY and PowerShell-first shell discovery (`pwsh.exe` → `powershell.exe` →
+  `cmd.exe`), PowerShell shell integration (`shell/aspi-k.ps1`) emitting OSC
+  7/133/1337 plus per-pane PSReadLine history, Windows conda/venv activation and
+  OSC 7 drive-path normalization, `%APPDATA%` config and `%LOCALAPPDATA%`
+  user-local update paths, Windows default fonts, Explorer/cmd external opening,
+  and a `windows-latest` CI test job.
+- **Windows IPC, updater and packaging**: per-config loopback IPC endpoint with
+  a per-launch auth token so CLI instance commands (`--toggle`, `--new-tab`,
+  `--send-text`, `--list-tabs`, `--focus-tab`, `--close-tab`, `--close-window`)
+  work on Windows; `x86_64-pc-windows-msvc` zip update asset with SHA-256
+  verification, tar/PowerShell extraction, staged helper executable replacement
+  after process exit and startup re-exec for `%LOCALAPPDATA%` fallback installs;
+  cargo-dist Windows target plus PowerShell installer.
+- **Windows platform integrations**: global hotkey via `global-hotkey`,
+  best-effort tray `NotifyIcon`/WinRT toast notifications/audible bell helpers,
+  and Windows Start Menu shortcut creation via `--install-desktop`.
+  Known Windows limitations: `cmd.exe` remains a basic shell fallback without
+  persisted per-pane history or cwd/env OSC reporting; taskbar progress and full
+  real-hardware window/transparency/IME validation remain pending.
+
 ## [0.2.3] - 2026-12-27
 
 - **Auto-saved named workspaces (replaces layouts)**: renamed layouts to
@@ -665,7 +688,8 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.3.0
 [0.2.3]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.3
 [0.2.2]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2
 [0.2.1]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.1

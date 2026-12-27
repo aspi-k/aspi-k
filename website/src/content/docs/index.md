@@ -1,6 +1,6 @@
 ---
 title: Native GPU terminal in Rust
-description: A GPU-accelerated terminal emulator in Rust, built on GPUI — with colored scrollback persistence, independent per-pane history, default-on conda/venv restore, auto-saved workspaces, remote profiles and rootless updates.
+description: A GPU-accelerated terminal emulator in Rust, built on GPUI — with colored scrollback persistence, independent per-pane history, default-on conda/venv restore, auto-saved workspaces, initial Windows support, remote profiles and rootless updates.
 template: splash
 editUrl: false
 hero:
@@ -27,7 +27,7 @@ hero:
   <div class="stat-card"><strong>~36 MB</strong><span>installed footprint</span></div>
   <div class="stat-card"><strong>~110 MB</strong><span>idle RAM (1 pane)</span></div>
   <div class="stat-card"><strong>~0.3%</strong><span>idle CPU (1 core)</span></div>
-  <div class="stat-card"><strong>298</strong><span>workspace tests</span></div>
+  <div class="stat-card"><strong>304</strong><span>workspace tests</span></div>
 </div>
 
 <p class="stat-note">Latest measured release: Linux x86_64, GNOME Wayland, one idle shell pane (4 s warm-up + 10 s window). <a href="/performance/">Methodology &amp; benchmarks →</a></p>
@@ -94,6 +94,11 @@ sudo apt install ./aspi-k_&lt;version&gt;_amd64.deb</code></pre>
     <p>Download <code>aspi-k-*-x86_64.AppImage</code> or the macOS DMG from <a href="https://github.com/aspi-k/aspi-k/releases">Releases</a>.</p>
     <pre><code>chmod +x aspi-k-*-x86_64.AppImage
 ./aspi-k-*-x86_64.AppImage</code></pre>
+  </div>
+  <div class="install-card">
+    <h3>Windows x86_64</h3>
+    <p>Download the portable <code>.zip</code> or PowerShell installer from <a href="https://github.com/aspi-k/aspi-k/releases">Releases</a>.</p>
+    <pre><code>aspi-k-x86_64-pc-windows-msvc.zip</code></pre>
   </div>
   <div class="install-card">
     <h3>Build from source</h3>
