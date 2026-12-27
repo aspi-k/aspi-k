@@ -18,7 +18,7 @@ Tabs · splits · profiles · themes · workspaces · session persistence — wi
 
 > ## Status
 >
-> **Latest release: v0.2.2** — [website](https://aspi-k.com) ·
+> **Latest release: v0.2.3** — [website](https://aspi-k.com) ·
 > [release notes](https://github.com/aspi-k/aspi-k/releases/latest) ·
 > [changelog](https://aspi-k.com/changelog/) (Linux/macOS tarballs, `.deb`,
 > `.AppImage`, `.dmg`, shell installer). Alpha software: expect rough edges and
