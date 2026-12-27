@@ -1,0 +1,6 @@
+[advisories]
+# RUSTSEC-2026-0724 is fixed in zbus >= 6.9.0. Our direct zbus dependency is
+# updated to 6.9.0; the remaining affected zbus 5.19.0 is pulled transitively
+# by gpui_platform_linux -> accesskit_unix/ashpd 0.13/atspi, which still pin
+# zbus ^5 until upstream GPUI/accessibility dependencies allow zbus 6.
+ignore = ["RUSTSEC-2026-0724"]
