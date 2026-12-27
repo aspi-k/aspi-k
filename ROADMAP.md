@@ -3,7 +3,7 @@
 This file is the authoritative public roadmap. Dates are deliberately absent —
 sequence, not schedule.
 
-> **v0.2.3 is released** (tarballs, `.deb`, `.AppImage`, `.dmg`, shell installer).
+> **v0.3.0 is released** (Linux/macOS/Windows builds, `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer).
 > Feature scope is frozen; maintenance is bug fixes/regression tests only. Sixel/
 > Kitty graphics and the removed items below are explicitly out of scope.
 
@@ -68,6 +68,7 @@ sequence, not schedule.
 | **BC. v0.2.1 patch release** | ✅ Scrollback/colors persistence, per-pane history, opt-in conda/venv restore, pointer-targeted scrolling, settings/divider fixes, dev config isolation and user-local update fallback for non-writable `.deb` installs |
 | **BD. v0.2.2 patch release** | ✅ Automatic 24h update checks + Settings controls, stateful named layouts (history/scrollback/env), default-on conda/venv restore with migration, maximized-window resize cursor fix |
 | **BE. v0.2.3 feature release** | ✅ Auto-saved stateful named workspaces (replaces layouts), per-workspace live state/history/scrollback/env, legacy migration, settings reorder, dependency updates |
+| **BF. v0.3.0 Windows release** | ✅ Initial Windows support (ConPTY/PowerShell integration, config paths, IPC, updater, packaging, hotkey/tray/toast/bell/Start Menu shortcut), Windows CI/tests and cross-target clippy |
 
 ## Final plan — scope locked after rows O–AZ
 
@@ -128,8 +129,8 @@ Record results in PRs/release notes; do not claim unrun checks.
 - **Cosmetic extras** (background images, cursor trails, shader effects).
 - **Named script-session files** — profiles + `startup_commands` + named layouts
   + layout presets + CLI/IPC cover the workflow.
-- **Windows port** — initial support in progress (Windows build/ConPTY/shell
-  integration, IPC, updater, packaging and hotkey/tray/notification/bell
+- **Windows port** — initial support shipped in v0.3.0 (Windows build/ConPTY/
+  shell integration, IPC, updater, packaging and hotkey/tray/notification/bell
   helpers; taskbar progress and real-hardware window polish still pending).
 
 ## Explicit non-goals / removed from final scope

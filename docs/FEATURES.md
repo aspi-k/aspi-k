@@ -238,9 +238,10 @@ Serial profiles open `/dev/tty*`/COM-style devices directly.
 - Native multiplexer/remote session domains — use `tmux`/`zellij`/`screen`.
 - macOS native menu bar/tray/dock badge/Secure Keyboard Entry — documented in
   [`PLATFORM.md`](PLATFORM.md); GPUI 0.3 lacks these AppKit hooks.
-- Full Windows platform polish (tray/notifications/taskbar/global-hotkey and
-  Start Menu packaging; initial Windows build/ConPTY/shell integration/CLI IPC/
-  updater/packaging is in progress — see [`PLATFORM.md`](PLATFORM.md)).
+- Full Windows platform polish (taskbar progress and real-hardware
+  window/transparency/IME validation; initial Windows build/ConPTY/shell
+  integration/CLI IPC/updater/packaging/hotkey/tray/notifications/Start Menu
+  shipped in v0.3.0 — see [`PLATFORM.md`](PLATFORM.md)).
 - Inline graphics (Sixel/Kitty/iTerm2), plugin runtimes, cloud sync, AI/accounts.
 
 ### Known limitations

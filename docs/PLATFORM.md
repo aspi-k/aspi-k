@@ -91,7 +91,7 @@ AppImage install desktop entries/icons; shell-installer users can run
 
 ## Windows
 
-Initial Windows support is in progress:
+Initial Windows support shipped in v0.3.0:
 
 - **Build/CI**: the workspace cross-compiles for `x86_64-pc-windows-msvc` and
   `windows-latest` is part of the test matrix.

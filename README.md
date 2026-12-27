@@ -18,10 +18,10 @@ Tabs · splits · profiles · themes · workspaces · session persistence — wi
 
 > ## Status
 >
-> **Latest release: v0.2.3** — [website](https://aspi-k.com) ·
+> **Latest release: v0.3.0** — [website](https://aspi-k.com) ·
 > [release notes](https://github.com/aspi-k/aspi-k/releases/latest) ·
-> [changelog](https://aspi-k.com/changelog/) (Linux/macOS tarballs, `.deb`,
-> `.AppImage`, `.dmg`, shell installer). Alpha software: expect rough edges and
+> [changelog](https://aspi-k.com/changelog/) (Linux/macOS/Windows builds,
+> `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer). Alpha software: expect rough edges and
 > missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > or pick up a [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 > If aspi-k doesn't fit your workflow, the [comparison](https://aspi-k.com/comparison/)
@@ -75,9 +75,9 @@ These are built in by default and rare or absent as defaults in other terminals
   mode/link hints, smart selection, per-style fonts/symbol maps/minimum contrast,
   follow-system light/dark themes, session logging/export, global hotkey/tray.
 - **Focused scope** — English-only; deliberately no plugin runtime, cloud/AI,
-  or Sixel/Kitty inline graphics. Initial Windows support is in progress
-  (build, ConPTY, PowerShell integration, IPC, updater and packaging; see
-  [`docs/PLATFORM.md`](docs/PLATFORM.md)). See
+  or Sixel/Kitty inline graphics. Initial Windows support is available in
+  v0.3.0 (build, ConPTY, PowerShell integration, IPC, updater and packaging; see
+  [`docs/PLATFORM.md`](docs/PLATFORM.md) for remaining polish). See
   [Not included and known limitations](docs/FEATURES.md#not-included-and-known-limitations).
 
 ## At a glance
@@ -126,7 +126,9 @@ desktop entry/launcher re-execs the newer binary automatically.
 Users on v0.2.1 can update to the latest release in-app (v0.2.1 has the manual
 command-palette check; v0.2.2+ adds automatic 24h checks, the Settings → General
 → About button and the tab-strip notice), or install the latest `.deb` manually
-if they prefer to update the system package. Users coming from v0.2.0 must
+if they prefer to update the system package. Windows builds ship as a portable
+`.zip` and PowerShell installer; in-app updates stage the replacement binary and
+swap it in after the current process exits. Users coming from v0.2.0 must
 install v0.2.1+ manually once because 0.2.0's updater predates the fallback.
 
 ## Footprint

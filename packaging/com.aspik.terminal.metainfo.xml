@@ -38,6 +38,11 @@
     <binary>buff</binary>
   </provides>
   <releases>
+    <release version="0.3.0" date="2026-12-27">
+      <description>
+        <p>Feature release: initial Windows support (x86_64 build, ConPTY, PowerShell-first shell integration, per-pane PSReadLine history, Windows config/update paths, loopback IPC, zip updater, PowerShell installer, Start Menu shortcut, global hotkey and best-effort tray/toast/bell helpers).</p>
+      </description>
+    </release>
     <release version="0.2.3" date="2026-12-27">
       <description>
         <p>Feature release: auto-saved stateful named workspaces replacing layouts, preserving per-workspace tabs/splits, cwd, conda/venv env, history and scrollback with legacy migration; settings reordered to General/Workspaces/Appearance/Profiles/Keys; dependency updates.</p>
