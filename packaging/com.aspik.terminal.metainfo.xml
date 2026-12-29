@@ -38,6 +38,11 @@
     <binary>buff</binary>
   </provides>
   <releases>
+    <release version="0.4.0" date="2026-12-29">
+      <description>
+        <p>Feature release: Cloud Sync with one-click GitHub OAuth Device Flow login, automatic private aspi-k-settings repository creation, OS keychain token storage with rotating refresh tokens, manual Push/Pull backup/restore of config/profiles, named workspaces with pane IDs preserved and per-pane shell command history, cloud status indicators and overwrite confirmations.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-27">
       <description>
         <p>Feature release: initial Windows support (x86_64 build, ConPTY, PowerShell-first shell integration, per-pane PSReadLine history, Windows config/update paths, loopback IPC, zip updater, PowerShell installer, Start Menu shortcut, global hotkey and best-effort tray/toast/bell helpers).</p>

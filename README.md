@@ -18,10 +18,11 @@ Tabs · splits · profiles · themes · workspaces · session persistence — wi
 
 > ## Status
 >
-> **Latest release: v0.3.0** — [website](https://aspi-k.com) ·
+> **Latest release: v0.4.0** — [website](https://aspi-k.com) ·
 > [release notes](https://github.com/aspi-k/aspi-k/releases/latest) ·
 > [changelog](https://aspi-k.com/changelog/) (Linux/macOS/Windows builds,
-> `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer). Alpha software: expect rough edges and
+> `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer;
+> includes one-click GitHub Cloud Sync). Alpha software: expect rough edges and
 > missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > or pick up a [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 > If aspi-k doesn't fit your workflow, the [comparison](https://aspi-k.com/comparison/)
