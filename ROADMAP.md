@@ -69,6 +69,7 @@ sequence, not schedule.
 | **BD. v0.2.2 patch release** | ✅ Automatic 24h update checks + Settings controls, stateful named layouts (history/scrollback/env), default-on conda/venv restore with migration, maximized-window resize cursor fix |
 | **BE. v0.2.3 feature release** | ✅ Auto-saved stateful named workspaces (replaces layouts), per-workspace live state/history/scrollback/env, legacy migration, settings reorder, dependency updates |
 | **BF. v0.3.0 Windows release** | ✅ Initial Windows support (ConPTY/PowerShell integration, config paths, IPC, updater, packaging, hotkey/tray/toast/bell/Start Menu shortcut), Windows CI/tests and cross-target clippy |
+| **BG. Cloud Sync** | Manual Push/Pull backup to a private GitHub repo (fine-grained PAT in OS keychain), config/profiles + portable workspaces + per-pane shell history with pane IDs preserved, cross-shell history seeding, Check cloud status, local-changes/new-cloud-backup button badges, explicit overwrite confirmations, no auto-sync/merge |
 
 ## Final plan — scope locked after rows O–AZ
 
@@ -137,10 +138,11 @@ Record results in PRs/release notes; do not claim unrun checks.
 
 - **Sixel, Kitty graphics, iTerm2 inline images, image animation, Unicode image placeholders** — excluded deliberately after review: large complexity, low everyday developer value for aspi-k’s positioning.
 - Plugin/JS/Python/WASM runtime.
-- Cloud sync, accounts, AI assistant / cloud-first workflows.
+- Hosted aspi-k accounts/cloud service, AI assistant / cloud-first workflows
+  (manual backup/sync to a user-owned private GitHub repo is supported).
 - An Electron/Tauri/browser shell.
-- Full Windows parity (initial Windows build/support is in progress; release
-  packaging and platform integrations are still pending).
+- Full Windows parity (initial Windows support shipped in v0.3.0; taskbar
+  progress and real-hardware window/transparency/IME validation remain pending).
 - Bidi/RTL reordering (English-only target).
 - Native `russh`/SFTP browser/key vault; system `ssh` + `buff` are supported.
 - Telnet protocol negotiation (raw TCP profiles are supported instead).

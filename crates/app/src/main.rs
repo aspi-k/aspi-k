@@ -23,6 +23,7 @@
 #![forbid(unsafe_code)]
 
 mod buff;
+mod cloud_sync;
 mod session;
 mod split;
 
@@ -1072,6 +1073,24 @@ fn form_warning(form: &ConfigForm, config: &Config) -> Option<String> {
             None
         }
         FormKind::Triggers => parse_triggers_form(field(0)).err(),
+        FormKind::CloudSync => {
+            if let Err(err) = cloud_sync::parse_repo(field(0)) {
+                return Some(err);
+            }
+            let branch = if field(1).is_empty() {
+                "main"
+            } else {
+                field(1)
+            };
+            if let Err(err) = cloud_sync::validate_branch(branch) {
+                return Some(err);
+            }
+            let token = field(2);
+            if token.chars().any(char::is_whitespace) || token.chars().any(char::is_control) {
+                return Some("GitHub token cannot contain whitespace".to_string());
+            }
+            None
+        }
         FormKind::Font => {
             let family = field(0);
             if family.is_empty() {
@@ -1197,6 +1216,31 @@ enum UpdateJobKind {
 struct UpdateJob {
     kind: UpdateJobKind,
     rx: std::sync::mpsc::Receiver<UpdateOutcome>,
+}
+
+type CloudSyncInputs = (String, Vec<(String, Vec<session::SessionNode>)>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloudSyncJobKind {
+    Check,
+    Push,
+    Pull,
+}
+
+#[derive(Debug)]
+enum CloudSyncOutcome {
+    Checked {
+        local_id: Option<String>,
+        result: Result<Option<cloud_sync::RemoteMeta>, String>,
+    },
+    Pushed(Result<(String, cloud_sync::RemoteMeta), String>),
+    Pulled(Result<cloud_sync::PulledCloud, String>),
+}
+
+#[derive(Debug)]
+struct CloudSyncJob {
+    kind: CloudSyncJobKind,
+    rx: std::sync::mpsc::Receiver<CloudSyncOutcome>,
 }
 
 const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -3865,6 +3909,7 @@ impl Pane {
                     }
                 }
                 "fish" => {
+                    let _ = cloud_sync::prepare_fish_history_for_pane(&session_id);
                     let history_session = format!("aspi_k_{}", session_id.replace('-', "_"));
                     pty_config =
                         pty_config.with_env("ASPI_K_HISTORY_SESSION", history_session.clone());
@@ -4368,6 +4413,8 @@ impl Pane {
 enum ConfirmAction {
     ResetConfig,
     OverwriteWorkspace(String),
+    CloudPush,
+    CloudPull,
     Paste(String),
     CloseTab(usize),
     ClosePane { tab: usize, pane: usize },
@@ -4417,6 +4464,7 @@ struct PaletteState {
 enum SettingsPage {
     General,
     Workspaces,
+    CloudSync,
     Appearance,
     Profiles,
     Keys,
@@ -4432,6 +4480,7 @@ enum FormKind {
     Hotkey,
     TabColors,
     Triggers,
+    CloudSync,
 }
 
 #[derive(Debug, Clone)]
@@ -5008,6 +5057,14 @@ struct TerminalApp {
     config_error: Option<String>,
     /// Informational status (update check, tunnel manager) shown in settings.
     notice: Option<String>,
+    /// Local cloud sync configuration and last-known remote metadata.
+    cloud_sync_state: cloud_sync::SyncState,
+    /// Current background cloud sync job (check/push/pull).
+    cloud_sync_job: Option<CloudSyncJob>,
+    /// Content id of the local snapshot computed by the latest cloud check/pull.
+    cloud_sync_local_id: Option<String>,
+    /// Last cloud sync error shown in the Cloud Sync settings page.
+    cloud_sync_error: Option<String>,
     /// Background update check/install job.
     update_job: Option<UpdateJob>,
     /// Latest release info found by the update check, ready to install.
@@ -5411,6 +5468,10 @@ impl TerminalApp {
             settings_page: SettingsPage::General,
             config_error,
             notice: None,
+            cloud_sync_state: cloud_sync::load_state(),
+            cloud_sync_job: None,
+            cloud_sync_local_id: None,
+            cloud_sync_error: None,
             update_job: None,
             pending_update: None,
             dismissed_update_tag: None,
@@ -5730,8 +5791,10 @@ impl TerminalApp {
                     let palette = app.palette;
                     let triggers = Arc::clone(&app.compiled_triggers);
                     let audible_bell = app.config.audible_bell;
-                    let mut changed =
-                        app.poll_updates() || app.poll_transfer() || app.poll_ssh_test();
+                    let mut changed = app.poll_cloud_sync(cx)
+                        || app.poll_updates()
+                        || app.poll_transfer()
+                        || app.poll_ssh_test();
                     if app.auto_update_due.is_some_and(|due| Instant::now() >= due) {
                         app.auto_update_due = None;
                         let enabled =
@@ -5948,6 +6011,8 @@ impl TerminalApp {
             ConfirmAction::OverwriteWorkspace(name) => {
                 self.save_workspace_named(&name, cx);
             }
+            ConfirmAction::CloudPush => self.start_cloud_push(cx),
+            ConfirmAction::CloudPull => self.start_cloud_pull(cx),
             ConfirmAction::Paste(text) => {
                 self.paste_text_now(&text, cx);
             }
@@ -6935,6 +7000,7 @@ impl TerminalApp {
         for (page, label) in [
             (SettingsPage::General, "General"),
             (SettingsPage::Workspaces, "Workspaces"),
+            (SettingsPage::CloudSync, "Cloud Sync"),
             (SettingsPage::Appearance, "Appearance"),
             (SettingsPage::Profiles, "Profiles"),
             (SettingsPage::Keys, "Keys"),
@@ -6997,8 +7063,7 @@ impl TerminalApp {
             Command::ClearSelection => self.clear_selection(cx),
             Command::OpenSettingsPage(page) => {
                 self.settings_open = true;
-                self.settings_page = page;
-                cx.notify();
+                self.select_settings_page(page, cx);
             }
             Command::CopyLastCmd => {
                 if let Some(command) = self.active().term.last_command().cloned()
@@ -7188,7 +7253,7 @@ impl TerminalApp {
             Command::ToggleFollowSystemTheme => self.toggle_follow_system_theme(cx),
             Command::Settings => {
                 self.settings_open = true;
-                cx.notify();
+                self.select_settings_page(self.settings_page, cx);
             }
         }
     }
@@ -7599,7 +7664,11 @@ impl TerminalApp {
                             .bg(rgb(0x005c_2626))
                             .hover(|s| s.bg(rgb(0x007a_3030)))
                             .on_click(cx.listener(|this, _e, _w, cx| this.confirm_accept(cx)))
-                            .child("Confirm"),
+                            .child(SharedString::from(match prompt.action {
+                                ConfirmAction::CloudPush => "Overwrite cloud",
+                                ConfirmAction::CloudPull => "Overwrite local",
+                                _ => "Confirm",
+                            })),
                     ),
             )
     }
@@ -8264,6 +8333,366 @@ impl TerminalApp {
                 true
             }
         }
+    }
+
+    fn cloud_sync_local_changed(&self) -> bool {
+        let Some(id) = self.cloud_sync_local_id.as_deref() else {
+            return false;
+        };
+        if self.cloud_sync_state.last_synced_local_id.as_deref() == Some(id) {
+            return false;
+        }
+        if let Some(remote) = &self.cloud_sync_state.last_checked_remote
+            && remote.snapshot_id == id
+        {
+            return false;
+        }
+        true
+    }
+
+    fn cloud_sync_remote_changed(&self) -> bool {
+        self.cloud_sync_state.last_checked_remote.is_some()
+            && self.cloud_sync_state.last_checked_remote != self.cloud_sync_state.last_synced_remote
+    }
+
+    fn select_settings_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.settings_page = page;
+        if page == SettingsPage::CloudSync
+            && self.cloud_sync_state.configured()
+            && self.cloud_sync_job.is_none()
+        {
+            self.start_cloud_check(cx);
+        }
+        cx.notify();
+    }
+
+    fn open_cloud_sync_form(&mut self, cx: &mut Context<Self>) {
+        let state = self.cloud_sync_state.clone();
+        self.open_settings_form(
+            ConfigForm {
+                kind: FormKind::CloudSync,
+                title: "Cloud sync (private GitHub repository)".to_string(),
+                fields: vec![
+                    FormField {
+                        label: "Repository",
+                        value: state.repo.clone(),
+                    },
+                    FormField {
+                        label: "Branch",
+                        value: state.branch_or_main().to_string(),
+                    },
+                    FormField {
+                        label: "Token",
+                        value: String::new(),
+                    },
+                ],
+                active: 0,
+                error: None,
+            },
+            cx,
+        );
+    }
+
+    fn cloud_sync_inputs(&mut self) -> Result<CloudSyncInputs, String> {
+        let config_toml = aspi_k_config::serialize(&self.config)?;
+        self.persist_config();
+        self.save_session();
+        let workspaces = session::load_workspace_store();
+        Ok((config_toml, workspaces))
+    }
+
+    fn start_cloud_check(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_sync_job.is_some() {
+            return;
+        }
+        let state = self.cloud_sync_state.clone();
+        if !state.configured() {
+            return;
+        }
+        let (config_toml, workspaces) = match self.cloud_sync_inputs() {
+            Ok(inputs) => inputs,
+            Err(err) => {
+                self.cloud_sync_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let repo = state.repo.clone();
+        let branch = state.branch_or_main().to_string();
+        let history_dir = session::history_dir();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let local_id = Some(cloud_sync::local_snapshot_id(
+                &config_toml,
+                &workspaces,
+                &history_dir,
+            ));
+            let result = (|| -> Result<Option<cloud_sync::RemoteMeta>, String> {
+                let token = cloud_sync::load_token()?.ok_or_else(|| {
+                    "No GitHub token configured. Use Configure… to add one.".to_string()
+                })?;
+                let (owner, repo) = cloud_sync::parse_repo(&repo)?;
+                let check = cloud_sync::check_cloud(&owner, &repo, &branch, &token)?;
+                Ok(check.remote)
+            })();
+            let _ = tx.send(CloudSyncOutcome::Checked { local_id, result });
+            POLL_WAKE.notify();
+        });
+        self.cloud_sync_job = Some(CloudSyncJob {
+            kind: CloudSyncJobKind::Check,
+            rx,
+        });
+        self.cloud_sync_error = None;
+        cx.notify();
+    }
+
+    fn start_cloud_push(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_sync_job.is_some() {
+            self.notice = Some("Cloud sync job already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let state = self.cloud_sync_state.clone();
+        if !state.configured() {
+            self.cloud_sync_error = Some("Configure cloud sync first".to_string());
+            self.open_cloud_sync_form(cx);
+            return;
+        }
+        let (config_toml, workspaces) = match self.cloud_sync_inputs() {
+            Ok(inputs) => inputs,
+            Err(err) => {
+                self.cloud_sync_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let repo = state.repo.clone();
+        let branch = state.branch_or_main().to_string();
+        let history_dir = session::history_dir();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(String, cloud_sync::RemoteMeta), String> {
+                let token = cloud_sync::load_token()?.ok_or_else(|| {
+                    "No GitHub token configured. Use Configure… to add one.".to_string()
+                })?;
+                let (owner, repo) = cloud_sync::parse_repo(&repo)?;
+                let now = cloud_sync::unix_now_secs();
+                let device = cloud_sync::device_name();
+                let snapshot = cloud_sync::build_local_snapshot(
+                    &config_toml,
+                    &workspaces,
+                    &history_dir,
+                    now,
+                    &device,
+                );
+                let local_id = snapshot.content_id();
+                let meta = cloud_sync::push_cloud(&owner, &repo, &branch, &token, &snapshot)?;
+                Ok((local_id, meta))
+            })();
+            let _ = tx.send(CloudSyncOutcome::Pushed(result));
+            POLL_WAKE.notify();
+        });
+        self.cloud_sync_job = Some(CloudSyncJob {
+            kind: CloudSyncJobKind::Push,
+            rx,
+        });
+        self.cloud_sync_error = None;
+        self.notice = Some("Pushing settings to cloud…".to_string());
+        cx.notify();
+    }
+
+    fn start_cloud_pull(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_sync_job.is_some() {
+            self.notice = Some("Cloud sync job already in progress…".to_string());
+            cx.notify();
+            return;
+        }
+        let state = self.cloud_sync_state.clone();
+        if !state.configured() {
+            self.cloud_sync_error = Some("Configure cloud sync first".to_string());
+            self.open_cloud_sync_form(cx);
+            return;
+        }
+        let repo = state.repo.clone();
+        let branch = state.branch_or_main().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<cloud_sync::PulledCloud, String> {
+                let token = cloud_sync::load_token()?.ok_or_else(|| {
+                    "No GitHub token configured. Use Configure… to add one.".to_string()
+                })?;
+                let (owner, repo) = cloud_sync::parse_repo(&repo)?;
+                cloud_sync::pull_cloud(&owner, &repo, &branch, &token)?.ok_or_else(|| {
+                    "No cloud backup found yet. Push from a device first.".to_string()
+                })
+            })();
+            let _ = tx.send(CloudSyncOutcome::Pulled(result));
+            POLL_WAKE.notify();
+        });
+        self.cloud_sync_job = Some(CloudSyncJob {
+            kind: CloudSyncJobKind::Pull,
+            rx,
+        });
+        self.cloud_sync_error = None;
+        self.notice = Some("Pulling settings from cloud…".to_string());
+        cx.notify();
+    }
+
+    fn poll_cloud_sync(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(job) = self.cloud_sync_job.as_ref() else {
+            return false;
+        };
+        let kind = job.kind;
+        let received = match job.rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.cloud_sync_job = None;
+                self.cloud_sync_error = Some("Cloud sync job ended unexpectedly".to_string());
+                cx.notify();
+                return true;
+            }
+        };
+        self.cloud_sync_job = None;
+        let now = cloud_sync::unix_now_secs();
+        match (kind, received) {
+            (CloudSyncJobKind::Check, CloudSyncOutcome::Checked { local_id, result }) => {
+                self.cloud_sync_local_id = local_id;
+                match result {
+                    Ok(remote) => {
+                        let save_error = {
+                            let mut state = self.cloud_sync_state.clone();
+                            state.last_checked_at = Some(now);
+                            state.last_checked_remote = remote.clone();
+                            let err = cloud_sync::save_state(&state).err();
+                            self.cloud_sync_state = state;
+                            err
+                        };
+                        self.cloud_sync_error =
+                            save_error.map(|err| format!("Could not save sync state: {err}"));
+                        match self.cloud_sync_state.last_checked_remote.as_ref() {
+                            Some(remote) => {
+                                self.notice = Some(format!(
+                                    "Cloud backup found: pushed from {} at {}",
+                                    remote.device,
+                                    cloud_sync::format_time(remote.pushed_at)
+                                ))
+                            }
+                            None => {
+                                self.notice = Some("No cloud backup found yet".to_string());
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        self.cloud_sync_error = Some(err);
+                        self.notice = None;
+                    }
+                }
+            }
+            (CloudSyncJobKind::Push, CloudSyncOutcome::Pushed(result)) => match result {
+                Ok((local_id, meta)) => {
+                    let save_error = {
+                        let mut state = self.cloud_sync_state.clone();
+                        state.last_synced_local_id = Some(local_id.clone());
+                        state.last_synced_remote = Some(meta.clone());
+                        state.last_checked_remote = Some(meta.clone());
+                        state.last_checked_at = Some(now);
+                        state.last_push_at = Some(now);
+                        let err = cloud_sync::save_state(&state).err();
+                        self.cloud_sync_state = state;
+                        err
+                    };
+                    self.cloud_sync_local_id = Some(local_id);
+                    self.cloud_sync_error =
+                        save_error.map(|err| format!("Could not save sync state: {err}"));
+                    self.notice = Some(format!(
+                        "Pushed to cloud · {} · {}",
+                        self.cloud_sync_state.repo,
+                        cloud_sync::format_time(meta.pushed_at)
+                    ));
+                }
+                Err(err) => {
+                    self.cloud_sync_error = Some(format!("Push failed: {err}"));
+                    self.notice = None;
+                }
+            },
+            (CloudSyncJobKind::Pull, CloudSyncOutcome::Pulled(result)) => match result {
+                Ok(pulled) => {
+                    let config = match aspi_k_config::decode(&pulled.snapshot.config) {
+                        Ok(config) => config,
+                        Err(err) => {
+                            self.cloud_sync_error = Some(err);
+                            self.notice = None;
+                            cx.notify();
+                            return true;
+                        }
+                    };
+                    let new_workspaces = cloud_sync::pull_workspaces(&pulled.snapshot);
+                    let old_workspaces = session::load_workspace_store();
+                    if let Err(err) =
+                        cloud_sync::stage_pulled_history(&new_workspaces, &pulled.snapshot.history)
+                    {
+                        self.cloud_sync_error =
+                            Some(format!("Could not restore pane history: {err}"));
+                        self.notice = None;
+                        cx.notify();
+                        return true;
+                    }
+                    if let Err(err) = session::save_workspace_store(&new_workspaces) {
+                        self.cloud_sync_error = Some(format!("Could not save workspaces: {err}"));
+                        self.notice = None;
+                        cx.notify();
+                        return true;
+                    }
+                    cloud_sync::cleanup_replaced_history(
+                        &old_workspaces,
+                        &new_workspaces,
+                        &pulled.snapshot.history,
+                    );
+                    self.apply_config(config, cx);
+                    self.persist_config();
+                    if self.active_workspace.is_some() {
+                        // Do not let the periodic auto-save overwrite the freshly
+                        // pulled workspace definition with the still-open tabs.
+                        self.active_workspace = None;
+                        self.last_workspace = None;
+                        self.last_session = None;
+                    }
+                    let config_toml = aspi_k_config::serialize(&self.config)
+                        .unwrap_or_else(|_| pulled.snapshot.config.clone());
+                    let local_id = cloud_sync::local_snapshot_id(
+                        &config_toml,
+                        &new_workspaces,
+                        &session::history_dir(),
+                    );
+                    let save_error = {
+                        let mut state = self.cloud_sync_state.clone();
+                        state.last_synced_local_id = Some(local_id.clone());
+                        state.last_synced_remote = Some(pulled.meta.clone());
+                        state.last_checked_remote = Some(pulled.meta.clone());
+                        state.last_checked_at = Some(now);
+                        state.last_pull_at = Some(now);
+                        let err = cloud_sync::save_state(&state).err();
+                        self.cloud_sync_state = state;
+                        err
+                    };
+                    self.cloud_sync_local_id = Some(local_id);
+                    self.cloud_sync_error =
+                        save_error.map(|err| format!("Could not save sync state: {err}"));
+                    self.notice = Some(format!(
+                        "Pulled cloud backup from {} · settings, workspaces and per-pane history replaced",
+                        pulled.meta.device
+                    ));
+                }
+                Err(err) => {
+                    self.cloud_sync_error = Some(format!("Pull failed: {err}"));
+                    self.notice = None;
+                }
+            },
+            _ => {}
+        }
+        cx.notify();
+        true
     }
 
     fn cycle_tab_position(&mut self, cx: &mut Context<Self>) {
@@ -9334,6 +9763,7 @@ impl TerminalApp {
         let Some(form) = self.form.take() else {
             return;
         };
+        let cloud_sync_form = matches!(form.kind, FormKind::CloudSync);
         let values: Vec<String> = form
             .fields
             .iter()
@@ -9484,6 +9914,44 @@ impl TerminalApp {
                 self.rebuild_triggers();
                 Ok(None)
             }
+            FormKind::CloudSync => {
+                let (owner, repo) = cloud_sync::parse_repo(&value(0))?;
+                let branch = if value(1).is_empty() {
+                    "main".to_string()
+                } else {
+                    value(1)
+                };
+                cloud_sync::validate_branch(&branch)?;
+                let slug = format!("{owner}/{repo}");
+                let token = value(2);
+                if token.is_empty() {
+                    if cloud_sync::load_token()?.is_none() {
+                        return Err(
+                            "GitHub token is required (fine-grained PAT with Contents read/write)"
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    cloud_sync::save_token(&token)?;
+                }
+                let mut state = cloud_sync::load_state();
+                let changed_target =
+                    state.repo != slug || state.branch_or_main() != branch.as_str();
+                state.repo = slug;
+                state.branch = branch;
+                if changed_target {
+                    state.last_synced_local_id = None;
+                    state.last_synced_remote = None;
+                    state.last_checked_remote = None;
+                    state.last_checked_at = None;
+                }
+                cloud_sync::save_state(&state)?;
+                self.cloud_sync_state = state;
+                self.cloud_sync_local_id = None;
+                self.cloud_sync_error = None;
+                self.notice = Some("Cloud sync settings saved".to_string());
+                Ok(None)
+            }
             FormKind::Hotkey => {
                 let chord = value(0);
                 if !chord.is_empty() && chord.parse::<global_hotkey::hotkey::HotKey>().is_err() {
@@ -9586,6 +10054,9 @@ impl TerminalApp {
                             pane.refresh_full(&palette, min_contrast);
                         }
                     }
+                }
+                if cloud_sync_form {
+                    self.start_cloud_check(cx);
                 }
                 cx.notify();
             }
@@ -10677,6 +11148,375 @@ impl TerminalApp {
             .into_any_element()
     }
 
+    fn render_settings_cloud_sync(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.cloud_sync_state.clone();
+        let configured = state.configured();
+        let local_changed = self.cloud_sync_local_changed();
+        let remote_changed = self.cloud_sync_remote_changed();
+        let checked_no_cloud =
+            state.last_checked_at.is_some() && state.last_checked_remote.is_none();
+        let job_busy = self.cloud_sync_job.is_some();
+        let checking = self
+            .cloud_sync_job
+            .as_ref()
+            .is_some_and(|job| job.kind == CloudSyncJobKind::Check);
+        let pushing = self
+            .cloud_sync_job
+            .as_ref()
+            .is_some_and(|job| job.kind == CloudSyncJobKind::Push);
+        let pulling = self
+            .cloud_sync_job
+            .as_ref()
+            .is_some_and(|job| job.kind == CloudSyncJobKind::Pull);
+
+        let status_text = if checking {
+            "Checking cloud…".to_string()
+        } else if pushing {
+            "Pushing to cloud…".to_string()
+        } else if pulling {
+            "Pulling from cloud…".to_string()
+        } else if !configured {
+            "Not configured".to_string()
+        } else if checked_no_cloud {
+            "No cloud backup yet".to_string()
+        } else if let Some(remote) = &state.last_checked_remote {
+            format!(
+                "Cloud copy: pushed from {} at {}",
+                remote.device,
+                cloud_sync::format_time(remote.pushed_at)
+            )
+        } else {
+            "Not checked yet".to_string()
+        };
+        let change_text = if local_changed && remote_changed {
+            "Local changes not pushed · New cloud backup available"
+        } else if local_changed {
+            "Local changes not pushed"
+        } else if remote_changed {
+            "New cloud backup available"
+        } else if state.last_synced_local_id.is_some() {
+            "In sync"
+        } else {
+            "No sync yet on this device"
+        };
+        let has_changes = local_changed || remote_changed;
+        let last_sync_text = match (state.last_push_at, state.last_pull_at) {
+            (Some(push), Some(pull)) => format!(
+                "Last push: {} · Last pull: {}",
+                cloud_sync::format_time(push),
+                cloud_sync::format_time(pull)
+            ),
+            (Some(push), None) => {
+                format!("Last push: {}", cloud_sync::format_time(push))
+            }
+            (None, Some(pull)) => {
+                format!("Last pull: {}", cloud_sync::format_time(pull))
+            }
+            (None, None) => String::new(),
+        };
+
+        let push_label = if local_changed {
+            "Push to cloud · Local changes"
+        } else {
+            "Push to cloud"
+        };
+        let pull_label = if checked_no_cloud {
+            "Pull from cloud · No cloud backup"
+        } else if remote_changed {
+            "Pull from cloud · New cloud backup"
+        } else {
+            "Pull from cloud"
+        };
+        let push_bg = if local_changed { 0x004a_3a10 } else { TAB_IDLE };
+        let pull_bg = if remote_changed {
+            0x001f_3548
+        } else {
+            TAB_IDLE
+        };
+        let status_color = if has_changes {
+            0x00fb_bf24
+        } else {
+            0x0093_a4bb
+        };
+        let token_label = if configured {
+            "Token: managed by OS keychain"
+        } else {
+            "Token: not configured"
+        };
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child("Backup settings, profiles, workspaces and per-pane command history to a private GitHub repository. Snapshot may contain sensitive profile env/startup commands and shell history; use a private repo only. Push overwrites cloud; Pull overwrites this device. No automatic sync or merge."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_col()
+                            .gap_0p5()
+                            .child("GitHub repository")
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(rgb(0x0093_a4bb))
+                                    .child(SharedString::from(if configured {
+                                        format!("{} · branch {}", state.repo, state.branch_or_main())
+                                    } else {
+                                        "Not configured".to_string()
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(0x0078_879c))
+                                    .child(SharedString::from(token_label)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("cloud-configure")
+                            .role(Role::Button)
+                            .aria_label("Configure cloud sync")
+                            .flex_none()
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.open_cloud_sync_form(cx);
+                            }))
+                            .child("Configure…"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex_col()
+                            .gap_0p5()
+                            .child(SharedString::from(status_text))
+                            .child(
+                                div()
+                                    .text_color(rgb(status_color))
+                                    .child(SharedString::from(change_text)),
+                            )
+                            .when_some(state.last_checked_remote.as_ref(), |col, remote| {
+                                let snapshot_short: String =
+                                    remote.snapshot_id.chars().take(12).collect();
+                                let revision_short: String = if remote.revision.is_empty() {
+                                    "unknown".to_string()
+                                } else {
+                                    remote.revision.chars().take(12).collect()
+                                };
+                                col.child(
+                                    div()
+                                        .text_color(rgb(0x0078_879c))
+                                        .child(SharedString::from(format!(
+                                            "Snapshot {} · revision {}",
+                                            snapshot_short, revision_short
+                                        ))),
+                                )
+                            })
+                            .when(!last_sync_text.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_color(rgb(0x0078_879c))
+                                        .child(SharedString::from(last_sync_text.clone())),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("cloud-check")
+                            .role(Role::Button)
+                            .aria_label("Check cloud")
+                            .flex_none()
+                            .cursor(CursorStyle::PointingHand)
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .when(!configured || job_busy, |button| {
+                                button.text_color(rgb(DIM))
+                            })
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                if this.cloud_sync_state.configured()
+                                    && this.cloud_sync_job.is_none()
+                                {
+                                    this.start_cloud_check(cx);
+                                }
+                            }))
+                            .child(if checking { "Checking…" } else { "Check cloud" }),
+                    ),
+            );
+        if let Some(err) = &self.cloud_sync_error {
+            body = body.child(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x004a_1f24))
+                    .text_color(rgb(0x00ff_b4b4))
+                    .child(SharedString::from(format!("⚠ {err}"))),
+            );
+        }
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .border_t_1()
+                .border_color(rgb(0x0020_2b38))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_0p5()
+                        .child("Push to cloud")
+                        .child(div().text_color(rgb(0x0093_a4bb)).child(
+                            "Overwrites the cloud copy with this device's settings, workspaces and per-pane command history.",
+                        )),
+                )
+                .child(
+                    div()
+                        .id("cloud-push")
+                        .role(Role::Button)
+                        .aria_label("Push to cloud")
+                        .flex_none()
+                        .cursor(CursorStyle::PointingHand)
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .bg(rgb(push_bg))
+                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                        .when(job_busy, |button| button.text_color(rgb(DIM)))
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            if this.cloud_sync_job.is_some() {
+                                return;
+                            }
+                            if !this.cloud_sync_state.configured() {
+                                this.open_cloud_sync_form(cx);
+                                return;
+                            }
+                            let local_changed = this.cloud_sync_local_changed();
+                            let remote_changed = this.cloud_sync_remote_changed();
+                            let message = cloud_sync::push_confirm_message(
+                                &this.cloud_sync_state,
+                                local_changed,
+                                remote_changed,
+                            );
+                            this.confirm = Some(ConfirmPrompt {
+                                action: ConfirmAction::CloudPush,
+                                message,
+                            });
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(push_label)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex_col()
+                        .gap_0p5()
+                        .child("Pull from cloud")
+                        .child(div().text_color(rgb(0x0093_a4bb)).child(
+                            "Overwrites this device's settings, workspaces and per-pane command history with the cloud copy.",
+                        )),
+                )
+                .child(
+                    div()
+                        .id("cloud-pull")
+                        .role(Role::Button)
+                        .aria_label("Pull from cloud")
+                        .flex_none()
+                        .cursor(CursorStyle::PointingHand)
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .bg(rgb(pull_bg))
+                        .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                        .when(job_busy || checked_no_cloud, |button| {
+                            button.text_color(rgb(DIM))
+                        })
+                        .on_click(cx.listener(|this, _e, _w, cx| {
+                            if this.cloud_sync_job.is_some() {
+                                return;
+                            }
+                            if !this.cloud_sync_state.configured() {
+                                this.open_cloud_sync_form(cx);
+                                return;
+                            }
+                            if this.cloud_sync_state.last_checked_at.is_some()
+                                && this.cloud_sync_state.last_checked_remote.is_none()
+                            {
+                                this.notice =
+                                    Some("No cloud backup yet. Push from a device first.".to_string());
+                                cx.notify();
+                                return;
+                            }
+                            let local_changed = this.cloud_sync_local_changed();
+                            let remote_changed = this.cloud_sync_remote_changed();
+                            let message = cloud_sync::pull_confirm_message(
+                                &this.cloud_sync_state,
+                                local_changed,
+                                remote_changed,
+                            );
+                            this.confirm = Some(ConfirmPrompt {
+                                action: ConfirmAction::CloudPull,
+                                message,
+                            });
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(pull_label)),
+                ),
+        )
+    }
+
     fn render_settings_appearance(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let mut swatches = vec![
@@ -11453,6 +12293,7 @@ impl TerminalApp {
         let tabs: Vec<_> = [
             (SettingsPage::General, "General"),
             (SettingsPage::Workspaces, "Workspaces"),
+            (SettingsPage::CloudSync, "Cloud Sync"),
             (SettingsPage::Appearance, "Appearance"),
             (SettingsPage::Profiles, "Profiles"),
             (SettingsPage::Keys, "Keys"),
@@ -11480,8 +12321,7 @@ impl TerminalApp {
                 }))
                 .hover(|s| s.bg(rgb(0x0026_3345)))
                 .on_click(cx.listener(move |this, _e, _w, cx| {
-                    this.settings_page = page;
-                    cx.notify();
+                    this.select_settings_page(page, cx);
                 }))
                 .child(label)
         })
@@ -11489,6 +12329,7 @@ impl TerminalApp {
         let content: gpui::AnyElement = match current_page {
             SettingsPage::General => self.render_settings_general(cx).into_any_element(),
             SettingsPage::Workspaces => self.render_settings_workspaces(cx).into_any_element(),
+            SettingsPage::CloudSync => self.render_settings_cloud_sync(cx).into_any_element(),
             SettingsPage::Appearance => self.render_settings_appearance(cx).into_any_element(),
             SettingsPage::Profiles => self.render_settings_profiles(cx).into_any_element(),
             SettingsPage::Keys => self.render_settings_keys(cx).into_any_element(),
@@ -11686,11 +12527,19 @@ impl TerminalApp {
             .enumerate()
             .map(|(index, field)| {
                 let active = form.active == index;
+                let display = if matches!(form.kind, FormKind::CloudSync)
+                    && index == 2
+                    && !field.value.is_empty()
+                {
+                    "•".repeat(field.value.chars().count())
+                } else {
+                    field.value.clone()
+                };
                 div()
                     .id(SharedString::from(format!("form-field-{index}")))
                     .role(Role::TextInput)
                     .aria_label(field.label)
-                    .aria_value(field.value.clone())
+                    .aria_value(display.clone())
                     .flex()
                     .items_center()
                     .gap_2()
@@ -11720,7 +12569,7 @@ impl TerminalApp {
                             .text_color(rgb(0x00e8_eff8))
                             .child(SharedString::from(format!(
                                 "{}{}",
-                                field.value,
+                                display,
                                 if active { "▏" } else { "" }
                             ))),
                     )
@@ -11747,6 +12596,9 @@ impl TerminalApp {
             }
             FormKind::Font => {
                 "Tab/↑↓ switch field · Enter saves · Esc cancels · Fallbacks comma-separated · Features: +ss01, -calt, smpl=2 · Bold/italic families · Minimum contrast 1.0–21.0 · Symbol map: U+E0A0-U+E0A3=Family; ..."
+            }
+            FormKind::CloudSync => {
+                "Repository: owner/repo or https://github.com/owner/repo · Branch defaults to main · Token: fine-grained PAT with Contents read/write (leave blank to keep saved token · stored in OS keychain) · Enter saves · Esc cancels"
             }
         };
         let mut body = div()
@@ -14076,8 +14928,16 @@ impl Render for TerminalApp {
                                                 s.bg(rgb(0x0031_3d4f)).text_color(rgb(0x00ff_ffff))
                                             })
                                             .on_click(cx.listener(|this, _event, _window, cx| {
-                                                this.settings_open = !this.settings_open;
-                                                cx.notify();
+                                                let opening = !this.settings_open;
+                                                this.settings_open = opening;
+                                                if opening {
+                                                    this.select_settings_page(
+                                                        this.settings_page,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    cx.notify();
+                                                }
                                             }))
                                             .child("⚙"),
                                     )
@@ -14718,6 +15578,7 @@ fn main() {
             }
             if separate_history {
                 session::cleanup_history_in(&session::history_dir(), &keep);
+                cloud_sync::cleanup_fish_history(&keep);
             }
             async {}
         })
@@ -16335,6 +17196,7 @@ mod shell_env_tests {
             assert!(script.contains("aspi_shell_env"));
         }
         assert!(ps.contains("Set-PSReadLineOption"));
+        assert!(ps.contains("SaveIncrementally"));
         assert!(ps.contains("ASPI_K_HISTORY_FILE"));
         assert!(ps.contains("]133;A"));
         assert!(ps.contains("]7;"));
@@ -16343,6 +17205,7 @@ mod shell_env_tests {
             assert!(script.contains("ASPI_K_HISTORY_FILE"));
             assert!(script.contains("HISTFILE=\"$ASPI_K_HISTORY_FILE\""));
         }
+        assert!(zsh.contains("INC_APPEND_HISTORY"));
         assert!(fish.contains("ASPI_K_HISTORY_SESSION"));
         assert!(fish.contains("fish_history"));
     }

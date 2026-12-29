@@ -13,12 +13,7 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-  # RUSTSEC-2026-0724 is fixed in zbus >= 6.9.0. Our direct zbus dependency is
-  # 6.9.0; remaining zbus 5.19.0 is transitive through gpui_platform_linux ->
-  # accesskit_unix/ashpd 0.13/atspi, which still pin zbus ^5.
-  "RUSTSEC-2026-0724",
-]
+ignore = []
 # Raise `unmaintained` findings to errors only once the dependency tree is settled.
 unmaintained = "workspace"
 

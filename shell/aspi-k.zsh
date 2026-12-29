@@ -11,6 +11,8 @@ if [[ -o interactive ]]; then
     # Per-pane history requested by the app (overrides any ~/.zshrc HISTFILE).
     if [[ -n "${ASPI_K_HISTORY_FILE:-}" ]]; then
         HISTFILE="$ASPI_K_HISTORY_FILE"
+        # Flush each command promptly so Push to cloud captures the latest one.
+        setopt INC_APPEND_HISTORY
     fi
 
     autoload -Uz add-zsh-hook

@@ -76,7 +76,7 @@ The current implementation covers the following with the test suite:
   tab (palette, persisted in session/workspaces), profile picker for new tabs.
 - **Command palette** (`Ctrl+Shift+Space`) — fuzzy launcher for tabs, profiles,
   splits, close pane, themes, settings (including direct General/Workspaces/
-  Appearance/Profiles/Keys pages), clear selection, workspaces (switch/set default/rename/delete),
+  Cloud Sync/Appearance/Profiles/Keys pages), clear selection, workspaces (switch/set default/rename/delete),
   reload config / open config, workspaces or session folders / copy config, workspaces or session paths / export / import config, workspaces and profiles, copy visible screen or current line
   screen, reset terminal, font
   picker, window minimize/maximize/fullscreen actions.
@@ -88,8 +88,8 @@ The current implementation covers the following with the test suite:
   target + optional remote command, or **serial** device/baud, plus args with
   shell-style quoting, cwd, env, forwarding specs and groups),
   "save current shell as profile" (captures shell, SSH target or serial device).
-- **Settings panel** — tabbed editor (General / Workspaces / Appearance / Profiles /
-  Keys): theme/font size/family/fallbacks, follow-system theme toggle, theme
+- **Settings panel** — tabbed editor (General / Workspaces / Cloud Sync / Appearance /
+  Profiles / Keys): theme/font size/family/fallbacks, follow-system theme toggle, theme
   import and colour overrides with validation, palette preview swatches,
   monospace font family picker, minimum contrast, symbol maps, OpenType
   features, per-style bold/italic families, output triggers editor, profile CRUD
@@ -99,7 +99,8 @@ The current implementation covers the following with the test suite:
   Reload / Default / Rename / Delete / Save-as / Export / Import, keybinding
   rebind/unbind/reset with conflict warnings, scrollback, default
   profile/workspace, auto-update-check toggle + Check for updates / Install update
-  buttons, clipboard-read / ligatures / copy-on-select / audible-bell /
+  buttons, Cloud Sync configuration/status/Push/Pull controls, clipboard-read /
+  ligatures / copy-on-select / audible-bell /
   persist-scrollback / restore-shell-env / separate-pane-history /
   window-opacity / window-blur controls, live form validation warnings, open
   config file/folder, export/import config, reset to defaults, copy-on-select /
@@ -116,13 +117,32 @@ The current implementation covers the following with the test suite:
   true` (default), bash/zsh panes get independent `<config>/history/<pane-id>.*_history`
   files (seeded once from `~/.bash_history`/`~/.zsh_history`, owner-only) and
   fish gets per-pane history sessions; restored panes reuse their stable IDs.
-  Local shells get a graceful `exit` on close and bash flushes history each
-  prompt via `history -a`. Both toggles are in Settings → General. Named
+  Local shells get a graceful `exit` on close; bash/zsh flush history on each
+  prompt (`history -a` / `INC_APPEND_HISTORY`) and PowerShell uses PSReadLine
+  `SaveIncrementally` where available so Cloud Sync pushes include the latest
+  command. Both toggles are in Settings → General. Named
   workspaces auto-save each leaf's pane id, cwd, shell env and tab/split tree, so
   switching to a workspace (or restoring it as `default_workspace`) brings back
   its per-pane history, scrollback and conda/venv state; workspace-referenced
   state files are preserved across quit cleanup (export/import strips runtime
   state for portability).
+- **Cloud Sync (private GitHub repo)** — Settings → Cloud Sync backs up
+  `config.toml` (settings/profiles), named workspaces with pane IDs preserved
+  and per-pane shell command history to a single `aspi-k-sync.toml` snapshot in
+  a user-owned **private** GitHub repository (fine-grained PAT with Contents
+  read/write stored in the OS keychain; public repos rejected; GitHub API used
+  via `curl`, no Git installation needed). **Push to cloud** overwrites the
+  cloud snapshot; **Pull from cloud** overwrites local config, workspaces and
+  per-pane history, then seeds each workspace pane's shell history when it next
+  spawns so Up-arrow works per pane in its tab (bash/zsh/PowerShell/fish formats
+  are converted from the portable command list). **Check cloud** shows snapshot
+  device/time/revision and buttons gain `Local changes` / `New cloud backup`
+  badges; Push stays allowed when cloud is newer but its confirmation prompt
+  warns and offers **Overwrite cloud** vs **Overwrite local** for Pull. No
+  automatic sync or merge; backend settings and last-sync state live locally in
+  `cloud_sync.toml`, credentials in the OS keychain, and active session/window
+  geometry, runtime conda/venv state, scrollback output and shell RC files stay
+  local-only.
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
   writes raw pane output to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log` (tab
   shows a `REC` badge); **Export scrollback to file…** writes the full
@@ -242,7 +262,9 @@ Serial profiles open `/dev/tty*`/COM-style devices directly.
   window/transparency/IME validation; initial Windows build/ConPTY/shell
   integration/CLI IPC/updater/packaging/hotkey/tray/notifications/Start Menu
   shipped in v0.3.0 — see [`PLATFORM.md`](PLATFORM.md)).
-- Inline graphics (Sixel/Kitty/iTerm2), plugin runtimes, cloud sync, AI/accounts.
+- Inline graphics (Sixel/Kitty/iTerm2), plugin runtimes, hosted aspi-k
+  accounts/cloud sync, AI services. (Optional manual backup/sync to a user-owned
+  private GitHub repository is supported via Settings → Cloud Sync.)
 
 ### Known limitations
 

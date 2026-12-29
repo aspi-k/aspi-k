@@ -69,6 +69,11 @@ pub fn history_dir() -> PathBuf {
     aspi_k_config::default_path().with_file_name("history")
 }
 
+/// File extension used for portable per-pane command history restored from
+/// cloud sync. It stores a JSON array of command strings and is materialized
+/// into the target shell's history file when that pane next spawns.
+pub const SYNCED_HISTORY_EXTENSION: &str = "synced_history";
+
 /// Directory holding persisted pane scrollback files (next to config/session).
 #[must_use]
 pub fn scrollback_dir() -> PathBuf {
@@ -172,8 +177,115 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Return the canonical path for a pane's portable synced history seed.
+#[must_use]
+pub fn synced_history_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.{SYNCED_HISTORY_EXTENSION}"))
+}
+
+/// Persist a pane's portable command list (JSON array) for cloud sync/restore.
+///
+/// # Errors
+///
+/// Returns a message when the pane id is invalid or writing fails.
+pub fn save_synced_history_in(dir: &Path, id: &str, commands: &[String]) -> Result<(), String> {
+    if !valid_pane_id(id) {
+        return Err(format!("invalid history id {id:?}"));
+    }
+    prepare_private_dir(dir)?;
+    let bytes = serde_json::to_vec(commands)
+        .map_err(|err| format!("could not serialize history for {id}: {err}"))?;
+    let path = synced_history_path(dir, id);
+    let tmp = dir.join(format!(".{id}.synced.tmp"));
+    write_private_file(&tmp, &bytes)?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|err| format!("could not replace {}: {err}", path.display()))
+}
+
+/// Load a pane's portable command list saved by cloud sync.
+#[must_use]
+pub fn load_synced_history_in(dir: &Path, id: &str) -> Option<Vec<String>> {
+    if !valid_pane_id(id) {
+        return None;
+    }
+    let path = synced_history_path(dir, id);
+    let metadata = std::fs::metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<Vec<String>>(&text).ok()
+}
+
+/// Remove the portable synced history seed for `id` (after materializing it).
+pub fn remove_synced_history_in(dir: &Path, id: &str) {
+    if !valid_pane_id(id) {
+        return;
+    }
+    let _ = std::fs::remove_file(synced_history_path(dir, id));
+}
+
+/// Remove shell-specific history files for `id`, keeping the portable synced
+/// seed (if present).
+pub fn remove_pane_shell_history_files_in(dir: &Path, id: &str) {
+    if !valid_pane_id(id) {
+        return;
+    }
+    let prefix = format!("{id}.");
+    let synced = format!("{id}.{SYNCED_HISTORY_EXTENSION}");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name.starts_with(&prefix) && name != synced {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Remove every per-pane history artifact for `id` (shell history files and the
+/// portable synced seed), used when a cloud pull replaces local history.
+pub fn remove_pane_history_files_in(dir: &Path, id: &str) {
+    if !valid_pane_id(id) {
+        return;
+    }
+    remove_pane_shell_history_files_in(dir, id);
+    remove_synced_history_in(dir, id);
+}
+
+fn format_plain_history(extension: &str, commands: &[String]) -> Vec<u8> {
+    let mut out = String::new();
+    for command in commands {
+        let line = command.replace('\r', "");
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if extension == "zsh_history" && line.contains('\n') {
+            let mut parts = line.lines();
+            if let Some(first) = parts.next() {
+                out.push_str(first);
+                for part in parts {
+                    out.push_str("\\\n");
+                    out.push_str(part);
+                }
+                out.push('\n');
+            }
+        } else {
+            out.push_str(&line.replace('\n', " "));
+            out.push('\n');
+        }
+    }
+    out.into_bytes()
+}
+
 /// Prepare a private per-pane shell history file. New files are seeded once
-/// from `seed` (the user's existing shell history) when present.
+/// from a cloud-restored portable command list, otherwise from `seed` (the
+/// user's existing shell history) when present.
 ///
 /// # Errors
 ///
@@ -189,7 +301,18 @@ pub fn prepare_history_file_in(
     }
     prepare_private_dir(dir)?;
     let path = dir.join(format!("{id}.{extension}"));
-    if !path.exists() {
+    let synced = if extension == SYNCED_HISTORY_EXTENSION {
+        None
+    } else {
+        load_synced_history_in(dir, id).filter(|commands| !commands.is_empty())
+    };
+    if let Some(commands) = synced {
+        // A cloud pull writes the seed before the pane spawns. Always replace
+        // any stale local shell file with it, then consume the seed so future
+        // launches keep the shell's newly written history.
+        write_private_file(&path, &format_plain_history(extension, &commands))?;
+        remove_synced_history_in(dir, id);
+    } else if !path.exists() {
         let seed_bytes = seed.and_then(|seed| std::fs::read(seed).ok());
         write_private_file(&path, seed_bytes.as_deref().unwrap_or(&[]))?;
     }
@@ -447,6 +570,19 @@ impl SessionNode {
         }
     }
 
+    /// Clear only detected shell environment state, preserving pane ids for
+    /// cloud sync and per-pane history continuity.
+    pub fn strip_shell_env_state(&mut self) {
+        match self {
+            SessionNode::Leaf { shell_env, .. } => *shell_env = None,
+            SessionNode::Titled { node, .. } => node.strip_shell_env_state(),
+            SessionNode::Split { first, second, .. } => {
+                first.strip_shell_env_state();
+                second.strip_shell_env_state();
+            }
+        }
+    }
+
     fn collect_pane_ids(&self, out: &mut std::collections::BTreeSet<String>) {
         match self {
             SessionNode::Leaf { pane_id, .. } => {
@@ -486,6 +622,16 @@ pub fn strip_workspaces_runtime_state(workspaces: &mut [(String, Vec<SessionNode
     for (_, tabs) in workspaces {
         for node in tabs {
             node.strip_runtime_state();
+        }
+    }
+}
+
+/// Strip detected conda/venv shell state for cloud sync while preserving pane
+/// ids so restored workspaces keep their per-pane command history mapping.
+pub fn strip_workspaces_shell_env(workspaces: &mut [(String, Vec<SessionNode>)]) {
+    for (_, tabs) in workspaces {
+        for node in tabs {
+            node.strip_shell_env_state();
         }
     }
 }
@@ -1237,6 +1383,42 @@ mod scrollback_store_tests {
         cleanup_history_in(&hist_dir, &keep);
         assert!(path.exists());
         assert!(!empty.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn synced_history_seeds_new_pane_before_global_seed_and_cleans_up() {
+        let dir = temp_dir("synced-history");
+        let hist_dir = dir.join("hist");
+        let seed = dir.join("seed");
+        std::fs::write(&seed, "global command\n").unwrap();
+        save_synced_history_in(
+            &hist_dir,
+            "pane-sync",
+            &["cargo test".to_string(), "git status".to_string()],
+        )
+        .unwrap();
+        let path =
+            prepare_history_file_in(&hist_dir, "pane-sync", "bash_history", Some(&seed)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "cargo test\ngit status\n"
+        );
+        // The seed is consumed once materialized into the pane's shell file.
+        assert!(load_synced_history_in(&hist_dir, "pane-sync").is_none());
+        // Once the shell file exists it is not overwritten by a later seed/seed file.
+        std::fs::write(&path, "new command\n").unwrap();
+        let again =
+            prepare_history_file_in(&hist_dir, "pane-sync", "bash_history", Some(&seed)).unwrap();
+        assert_eq!(std::fs::read_to_string(&again).unwrap(), "new command\n");
+        // A fresh cloud seed replaces a stale shell file.
+        save_synced_history_in(&hist_dir, "pane-sync", &["cloud cmd".to_string()]).unwrap();
+        let replaced =
+            prepare_history_file_in(&hist_dir, "pane-sync", "bash_history", Some(&seed)).unwrap();
+        assert_eq!(std::fs::read_to_string(&replaced).unwrap(), "cloud cmd\n");
+        remove_pane_history_files_in(&hist_dir, "pane-sync");
+        assert!(!path.exists());
+        assert!(load_synced_history_in(&hist_dir, "pane-sync").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
