@@ -86,12 +86,13 @@ pushed tag:
 ```bash
 # 1. Make sure main is green and the workspace version is the release version.
 # 2. Tag and push.
-git tag v0.3.0
-git push origin v0.3.0
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
-The `Release` workflow builds Linux x86_64 and macOS arm64/x86_64 tarballs, the
-shell installer, checksums, and the GitHub Release. `dist-workspace.toml` is the
+The `Release` workflow builds Linux x86_64, macOS arm64/x86_64 and Windows
+x86_64 builds, installers, checksums, and the GitHub Release; the `Release
+packages` workflow adds `.deb`, `.AppImage` and `.dmg` assets. `dist-workspace.toml` is the
 source of truth for the workflow — after editing it run:
 
 ```bash

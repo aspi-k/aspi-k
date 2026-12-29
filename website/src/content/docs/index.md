@@ -1,6 +1,6 @@
 ---
 title: Native GPU terminal in Rust
-description: A GPU-accelerated terminal emulator in Rust, built on GPUI — with colored scrollback persistence, independent per-pane history, default-on conda/venv restore, auto-saved workspaces, initial Windows support, remote profiles and rootless updates.
+description: A GPU-accelerated terminal emulator in Rust, built on GPUI — with colored scrollback persistence, independent per-pane history, default-on conda/venv restore, auto-saved workspaces, one-click GitHub Cloud Sync, initial Windows support, remote profiles and rootless updates.
 template: splash
 editUrl: false
 hero:
@@ -27,7 +27,7 @@ hero:
   <div class="stat-card"><strong>~36 MB</strong><span>installed footprint</span></div>
   <div class="stat-card"><strong>~110 MB</strong><span>idle RAM (1 pane)</span></div>
   <div class="stat-card"><strong>~0.3%</strong><span>idle CPU (1 core)</span></div>
-  <div class="stat-card"><strong>304</strong><span>workspace tests</span></div>
+  <div class="stat-card"><strong>316</strong><span>workspace tests</span></div>
 </div>
 
 <p class="stat-note">Latest measured release: Linux x86_64, GNOME Wayland, one idle shell pane (4 s warm-up + 10 s window). <a href="/performance/">Methodology &amp; benchmarks →</a></p>
@@ -40,6 +40,10 @@ Built in by default — rare or absent as defaults in other terminals:
   <div class="feature-card">
     <h3>State survives restarts</h3>
     <p>Restored panes bring back <strong>colored scrollback</strong>, independent <strong>per-pane up-arrow history</strong>, cwd and profiles — plus default-on <strong>conda/venv reactivation</strong> after the new prompt. Named workspaces auto-save their live state, per-pane history, scrollback and env.</p>
+  </div>
+  <div class="feature-card">
+    <h3>Cloud Sync across devices</h3>
+    <p>Sign in with GitHub once to auto-create a private backup repo. Push/Pull config, profiles, workspaces and <strong>per-pane shell history</strong> with cloud-status badges and explicit overwrite prompts.</p>
   </div>
   <div class="feature-card">
     <h3>Rootless system updates</h3>

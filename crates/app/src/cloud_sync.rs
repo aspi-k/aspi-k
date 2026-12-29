@@ -1980,7 +1980,7 @@ mod tests {
         let snapshot = SyncSnapshot {
             format: FORMAT_VERSION,
             schema_version: aspi_k_config::CONFIG_SCHEMA_VERSION,
-            app_version: "0.3.0".to_string(),
+            app_version: "0.4.0".to_string(),
             pushed_at: 1_700_000_000,
             device: "laptop".to_string(),
             config: aspi_k_config::serialize(&aspi_k_config::Config::default()).unwrap(),
@@ -2169,7 +2169,7 @@ mod tests {
         let mut snapshot = SyncSnapshot {
             format: FORMAT_VERSION,
             schema_version: aspi_k_config::CONFIG_SCHEMA_VERSION,
-            app_version: "0.3.0".to_string(),
+            app_version: "0.4.0".to_string(),
             pushed_at: 0,
             device: "laptop".to_string(),
             config: aspi_k_config::serialize(&aspi_k_config::Config::default()).unwrap(),

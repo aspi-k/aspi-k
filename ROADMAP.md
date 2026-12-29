@@ -3,8 +3,8 @@
 This file is the authoritative public roadmap. Dates are deliberately absent —
 sequence, not schedule.
 
-> **v0.3.0 is released** (Linux/macOS/Windows builds, `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer).
-> Feature scope is frozen; maintenance is bug fixes/regression tests only. Sixel/
+> **v0.4.0 is released** (Linux/macOS/Windows builds, `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer).
+> Feature scope is frozen after v0.4.0 (Cloud Sync); maintenance is bug fixes/regression tests only. Sixel/
 > Kitty graphics and the removed items below are explicitly out of scope.
 
 ## Done
@@ -71,6 +71,7 @@ sequence, not schedule.
 | **BF. v0.3.0 Windows release** | ✅ Initial Windows support (ConPTY/PowerShell integration, config paths, IPC, updater, packaging, hotkey/tray/toast/bell/Start Menu shortcut), Windows CI/tests and cross-target clippy |
 | **BG. Cloud Sync** | Manual Push/Pull backup to a private GitHub repo (fine-grained PAT in OS keychain), config/profiles + portable workspaces + per-pane shell history with pane IDs preserved, cross-shell history seeding, Check cloud status, local-changes/new-cloud-backup button badges, explicit overwrite confirmations, no auto-sync/merge |
 | **BH. One-click GitHub login** | GitHub OAuth Device Flow (public client ID, no backend), OS keychain access + rotating refresh tokens with auto-refresh, automatic private `aspi-k-settings` repo creation/reuse and default-branch detection, auto initial Push/empty cloud and fresh-install Pull, Sign out, Advanced custom repo/PAT fallback |
+| **BI. v0.4.0 Cloud Sync release** | ✅ Manual private-GitHub-repo Push/Pull Cloud Sync (config/profiles + portable workspaces preserving pane IDs + per-pane shell history with cross-shell seeding, status badges, overwrite prompts) plus one-click GitHub OAuth login, auto repo provisioning/refresh tokens, Sign out and Advanced PAT fallback |
 
 ## Final plan — scope locked after rows O–AZ
 

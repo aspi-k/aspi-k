@@ -10,6 +10,8 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 - **Cloud Sync one-click GitHub login**: added **Sign in with GitHub** via
   GitHub OAuth Device Flow (public OAuth App client ID embedded, no client
   secret/backend) with automatic private `aspi-k-settings` repository creation
@@ -720,7 +722,8 @@ via `git-cliff` and hand-curated before release.
 
 ### Security
 
-[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/aspi-k/aspi-k/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aspi-k/aspi-k/releases/tag/v0.3.0
 [0.2.3]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.3
 [0.2.2]: https://github.com/aspi-k/aspi-k/releases/tag/v0.2.2
