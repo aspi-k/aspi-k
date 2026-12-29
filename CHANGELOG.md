@@ -10,6 +10,17 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Cloud Sync one-click GitHub login**: added **Sign in with GitHub** via
+  GitHub OAuth Device Flow (public OAuth App client ID embedded, no client
+  secret/backend) with automatic private `aspi-k-settings` repository creation
+  (or reuse) and default-branch detection. OAuth access tokens are stored in the
+  OS keychain with rotating refresh tokens and auto-refresh; expiring token
+  responses are handled. After login, an empty cloud repo gets an automatic
+  initial Push, a fresh install with an existing cloud snapshot gets an
+  automatic Pull, and an existing local config shows the cloud-backup indicator
+  instead of overwriting silently. Added **Sign out** (removes keychain
+  credential and local Cloud Sync config; remote repo/local data untouched) and
+  kept custom repo/PAT setup behind **Advanced…**.
 - **Cloud Sync (manual GitHub backup/restore)**: added Settings → Cloud Sync
   with a private-GitHub-repository backend (fine-grained PAT stored in the OS
   keychain, public repositories rejected, snapshot stored as

@@ -129,9 +129,17 @@ The current implementation covers the following with the test suite:
 - **Cloud Sync (private GitHub repo)** — Settings → Cloud Sync backs up
   `config.toml` (settings/profiles), named workspaces with pane IDs preserved
   and per-pane shell command history to a single `aspi-k-sync.toml` snapshot in
-  a user-owned **private** GitHub repository (fine-grained PAT with Contents
-  read/write stored in the OS keychain; public repos rejected; GitHub API used
-  via `curl`, no Git installation needed). **Push to cloud** overwrites the
+  a user-owned **private** GitHub repository (GitHub API via `curl`, no Git
+  installation needed). Primary setup is one-click **Sign in with GitHub**
+  (GitHub OAuth Device Flow with the public aspi-k OAuth App client ID; no
+  client secret/backend): the app stores access + rotating refresh tokens in
+  the OS keychain, auto-refreshes them, provisions/reuses a private
+  `aspi-k-settings` repo with its default branch, and auto-pushes on an empty
+  cloud or auto-pulls on a fresh install; existing local settings show the
+  cloud-backup indicator instead of being overwritten silently. **Sign out**
+  removes the keychain credential and local sync config while leaving local
+  data and the remote repo untouched. **Advanced…** keeps custom repo/branch +
+  fine-grained PAT setup (public repos rejected). **Push to cloud** overwrites the
   cloud snapshot; **Pull from cloud** overwrites local config, workspaces and
   per-pane history, then seeds each workspace pane's shell history when it next
   spawns so Up-arrow works per pane in its tab (bash/zsh/PowerShell/fish formats

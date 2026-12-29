@@ -230,11 +230,30 @@ and rc hook lines (and local setup markers).
 ## Cloud Sync
 
 Settings → **Cloud Sync** uses a user-owned **private GitHub repository**
-(GitHub API via `curl`, so Git does not need to be installed). Configure the
-repository as `owner/repo` or a `https://github.com/owner/repo` URL, a branch
-(default `main`) and a fine-grained PAT with **Contents: Read and write** for
-that repository only; the token is stored in the OS keychain and never written
-into config or the cloud snapshot. Public repositories are rejected.
+(GitHub API via `curl`, so Git does not need to be installed).
+
+### One-click setup
+
+Click **Sign in with GitHub** once per device:
+
+1. aspi-k starts GitHub OAuth Device Flow and shows an 8-character code plus
+   **Open GitHub** / **Copy code** buttons.
+2. Authorize the aspi-k OAuth App at `https://github.com/login/device`.
+3. aspi-k stores the access token, rotating refresh token and expiry in the
+   **OS keychain** (tokens refresh automatically; no PAT or repo setup needed).
+4. aspi-k finds or creates a **private** repository named `aspi-k-settings`
+   under the signed-in account, detects its default branch, saves repo/branch
+   in local `cloud_sync.toml`, and checks the cloud snapshot.
+5. If the cloud is empty, aspi-k automatically pushes the initial backup. On a
+   fresh install with an existing cloud snapshot it automatically pulls and
+   restores; if local settings already exist, it shows the `New cloud backup`
+   indicator instead of overwriting silently.
+
+**Sign out** removes the GitHub credential from the OS keychain and clears
+Cloud Sync configuration on this device (local settings and the remote repo are
+not deleted). **Advanced…** remains available for a custom repo/branch or a
+fine-grained PAT with **Contents: Read and write**; public repositories are
+rejected.
 
 The repo stores a single snapshot file `aspi-k-sync.toml` containing:
 

@@ -50,6 +50,8 @@ Automated robustness coverage includes:
   auto-update throttle/stamp handling, config v2/v3 migration, stateful workspace
   runtime-state round-trips/referenced-pane cleanup/export stripping, Cloud Sync
   snapshot TOML/content-hash round-trips, GitHub repo-reference parsing,
+  OAuth Device Flow device-code/token parsing, rotating refresh-token response
+  parsing, OAuth error mapping, auto-repo private/default-branch parsing,
   shell-history parsing/formatting (bash/zsh/PowerShell/fish), per-pane history
   preservation/replacement and synced-seed materialization
 
@@ -85,11 +87,12 @@ app on a real display and verify interactively in each program:
   save/apply, session restore across multiple windows; drag each divider of a
   4-pane nested layout while output is streaming and verify the panes resize
   in place (no duplicated/frozen pane or ghost frame) and the PTY grid updates
-- cloud sync: configure a private GitHub repo + fine-grained token, push from
-  one device/instance, check cloud shows device/timestamp, pull on a fresh
-  config directory, open a saved multi-pane/multi-tab workspace and verify each
-  pane's Up-arrow history matches its own prior commands; verify Push warns and
-  overwrites a newer cloud snapshot and Pull warns before overwriting local data
+- cloud sync: sign in with GitHub Device Flow once, verify private
+  `aspi-k-settings` repo auto-creation/branch detection and automatic initial
+  Push on empty cloud; on a fresh config directory verify automatic Pull and
+  per-pane Up-arrow history in saved workspaces; verify advanced custom
+  repo/PAT setup, Check cloud status/badges, Sign out and Push/Pull overwrite
+  warnings; verify token refresh works after expiry/restart where testable
 - persistence: run commands in shells, close the window, reopen and verify both
   colored scrollback history and bash up-arrow history survive; verify separate
   panes keep separate up-arrow histories; verify restored panes reactivate their
