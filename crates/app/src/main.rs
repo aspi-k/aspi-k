@@ -1243,6 +1243,25 @@ struct CloudSyncJob {
     rx: std::sync::mpsc::Receiver<CloudSyncOutcome>,
 }
 
+#[derive(Debug)]
+enum CloudLoginOutcome {
+    CodeReady(cloud_sync::DeviceCode),
+    Completed(Result<cloud_sync::LoginSetup, String>),
+}
+
+#[derive(Debug)]
+struct CloudLoginJob {
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<CloudLoginOutcome>,
+}
+
+#[derive(Debug, Clone)]
+struct CloudLoginUi {
+    user_code: String,
+    verification_uri: String,
+    expires_at: u64,
+}
+
 const UPDATE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const AUTO_UPDATE_START_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -4415,6 +4434,7 @@ enum ConfirmAction {
     OverwriteWorkspace(String),
     CloudPush,
     CloudPull,
+    CloudSignOut,
     Paste(String),
     CloseTab(usize),
     ClosePane { tab: usize, pane: usize },
@@ -5065,6 +5085,10 @@ struct TerminalApp {
     cloud_sync_local_id: Option<String>,
     /// Last cloud sync error shown in the Cloud Sync settings page.
     cloud_sync_error: Option<String>,
+    /// In-progress GitHub OAuth Device Flow job.
+    cloud_sync_login_job: Option<CloudLoginJob>,
+    /// Device code modal state while waiting for GitHub authorization.
+    cloud_sync_login_modal: Option<CloudLoginUi>,
     /// Background update check/install job.
     update_job: Option<UpdateJob>,
     /// Latest release info found by the update check, ready to install.
@@ -5472,6 +5496,8 @@ impl TerminalApp {
             cloud_sync_job: None,
             cloud_sync_local_id: None,
             cloud_sync_error: None,
+            cloud_sync_login_job: None,
+            cloud_sync_login_modal: None,
             update_job: None,
             pending_update: None,
             dismissed_update_tag: None,
@@ -5791,10 +5817,11 @@ impl TerminalApp {
                     let palette = app.palette;
                     let triggers = Arc::clone(&app.compiled_triggers);
                     let audible_bell = app.config.audible_bell;
-                    let mut changed = app.poll_cloud_sync(cx)
-                        || app.poll_updates()
-                        || app.poll_transfer()
-                        || app.poll_ssh_test();
+                    let mut changed = app.poll_cloud_login(cx);
+                    changed |= app.poll_cloud_sync(cx);
+                    changed |= app.poll_updates();
+                    changed |= app.poll_transfer();
+                    changed |= app.poll_ssh_test();
                     if app.auto_update_due.is_some_and(|due| Instant::now() >= due) {
                         app.auto_update_due = None;
                         let enabled =
@@ -6013,6 +6040,7 @@ impl TerminalApp {
             }
             ConfirmAction::CloudPush => self.start_cloud_push(cx),
             ConfirmAction::CloudPull => self.start_cloud_pull(cx),
+            ConfirmAction::CloudSignOut => self.sign_out_github(cx),
             ConfirmAction::Paste(text) => {
                 self.paste_text_now(&text, cx);
             }
@@ -7667,10 +7695,127 @@ impl TerminalApp {
                             .child(SharedString::from(match prompt.action {
                                 ConfirmAction::CloudPush => "Overwrite cloud",
                                 ConfirmAction::CloudPull => "Overwrite local",
+                                ConfirmAction::CloudSignOut => "Sign out",
                                 _ => "Confirm",
                             })),
                     ),
             )
+    }
+
+    fn render_cloud_login_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(login) = self.cloud_sync_login_modal.clone() else {
+            return div().into_any_element();
+        };
+        let code = login.user_code.clone();
+        let uri = login.verification_uri.clone();
+        div()
+            .id("cloud-login-modal")
+            .role(Role::Dialog)
+            .aria_label("Sign in with GitHub")
+            .occlude()
+            .absolute()
+            .top(px(120.0))
+            .left(px(160.0))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .w(px(520.0))
+            .rounded(px(8.0))
+            .bg(rgb(0x001a_2432))
+            .border_1()
+            .border_color(rgb(0x0040_5068))
+            .font_family(FONT)
+            .text_sm()
+            .text_color(rgb(0x00e8_eff8))
+            .child(
+                div()
+                    .text_color(rgb(0x00a9_b9cf))
+                    .child("Sign in with GitHub"),
+            )
+            .child(
+                div()
+                    .child("Enter this code at github.com/login/device to authorize aspi-k. aspi-k will create or use a private repository named aspi-k-settings and store the token in your OS keychain."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.0))
+                    .bg(rgb(TAB_IDLE))
+                    .child(
+                        div()
+                            .text_size(px(28.0))
+                            .text_color(rgb(0x00ff_ffff))
+                            .child(SharedString::from(code.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(rgb(0x0093_a4bb))
+                    .child(SharedString::from(format!(
+                        "Waiting for GitHub authorization… · code expires {}",
+                        cloud_sync::format_time(login.expires_at)
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("cloud-login-copy")
+                            .role(Role::Button)
+                            .aria_label("Copy GitHub sign-in code")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(move |_this, _e, _w, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                            }))
+                            .child("Copy code"),
+                    )
+                    .child(
+                        div()
+                            .id("cloud-login-open")
+                            .role(Role::Button)
+                            .aria_label("Open GitHub device login page")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                            .on_click(cx.listener(move |_this, _e, _w, _cx| {
+                                open_external(&uri);
+                            }))
+                            .child("Open GitHub"),
+                    )
+                    .child(
+                        div()
+                            .id("cloud-login-cancel")
+                            .role(Role::Button)
+                            .aria_label("Cancel GitHub sign-in")
+                            .cursor(CursorStyle::PointingHand)
+                            .px_3()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(TAB_IDLE))
+                            .hover(|s| s.bg(rgb(0x004a_1f24)))
+                            .on_click(cx.listener(|this, _e, _w, cx| {
+                                this.cancel_github_login(cx);
+                            }))
+                            .child("Cancel"),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_config_io_prompt(&self) -> impl IntoElement {
@@ -8535,6 +8680,260 @@ impl TerminalApp {
         });
         self.cloud_sync_error = None;
         self.notice = Some("Pulling settings from cloud…".to_string());
+        cx.notify();
+    }
+
+    fn start_github_login(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_sync_login_job.is_some() || self.cloud_sync_login_modal.is_some() {
+            return;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_thread = Arc::clone(&cancel);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let device = match cloud_sync::start_device_flow() {
+                Ok(device) => {
+                    let _ = tx.send(CloudLoginOutcome::CodeReady(device.clone()));
+                    device
+                }
+                Err(err) => {
+                    let _ = tx.send(CloudLoginOutcome::Completed(Err(err)));
+                    return;
+                }
+            };
+            let mut interval = device.interval.max(5);
+            let deadline = cloud_sync::unix_now_secs().saturating_add(device.expires_in);
+            loop {
+                if cancel_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
+                if cloud_sync::unix_now_secs() >= deadline {
+                    let _ = tx.send(CloudLoginOutcome::Completed(Err(
+                        "GitHub sign-in code expired. Click Sign in with GitHub again.".to_string(),
+                    )));
+                    return;
+                }
+                let sleep_until = Instant::now() + Duration::from_secs(interval);
+                loop {
+                    if cancel_thread.load(std::sync::atomic::Ordering::SeqCst) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    if now >= sleep_until {
+                        break;
+                    }
+                    let step = sleep_until
+                        .saturating_duration_since(now)
+                        .min(Duration::from_millis(250));
+                    std::thread::sleep(step);
+                    if cloud_sync::unix_now_secs() >= deadline {
+                        break;
+                    }
+                }
+                if cloud_sync::unix_now_secs() >= deadline {
+                    let _ = tx.send(CloudLoginOutcome::Completed(Err(
+                        "GitHub sign-in code expired. Click Sign in with GitHub again.".to_string(),
+                    )));
+                    return;
+                }
+                match cloud_sync::poll_device_flow(&device.device_code) {
+                    Ok(cloud_sync::DevicePoll::Pending) => {}
+                    Ok(cloud_sync::DevicePoll::SlowDown(new_interval)) => {
+                        interval = if new_interval > 0 {
+                            interval.max(new_interval)
+                        } else {
+                            interval.saturating_add(5)
+                        };
+                    }
+                    Ok(cloud_sync::DevicePoll::Authorized(credential)) => {
+                        let outcome = cloud_sync::complete_oauth_login(credential);
+                        let _ = tx.send(CloudLoginOutcome::Completed(outcome));
+                        return;
+                    }
+                    Ok(cloud_sync::DevicePoll::Denied) => {
+                        let _ = tx.send(CloudLoginOutcome::Completed(Err(
+                            "GitHub authorization was cancelled.".to_string(),
+                        )));
+                        return;
+                    }
+                    Ok(cloud_sync::DevicePoll::Expired) => {
+                        let _ = tx.send(CloudLoginOutcome::Completed(Err(
+                            "GitHub sign-in code expired. Click Sign in with GitHub again."
+                                .to_string(),
+                        )));
+                        return;
+                    }
+                    Err(err) => {
+                        let _ = tx.send(CloudLoginOutcome::Completed(Err(err)));
+                        return;
+                    }
+                }
+            }
+        });
+        self.cloud_sync_login_job = Some(CloudLoginJob { cancel, rx });
+        self.cloud_sync_login_modal = None;
+        self.cloud_sync_error = None;
+        self.notice = Some("Starting GitHub sign-in…".to_string());
+        cx.notify();
+    }
+
+    fn cancel_github_login(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = self.cloud_sync_login_job.take() {
+            job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.cloud_sync_login_modal = None;
+        self.cloud_sync_error = None;
+        self.notice = Some("GitHub sign-in cancelled".to_string());
+        cx.notify();
+    }
+
+    fn poll_cloud_login(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(job) = self.cloud_sync_login_job.as_ref() else {
+            return false;
+        };
+        let received = match job.rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.cloud_sync_login_job = None;
+                self.cloud_sync_login_modal = None;
+                self.cloud_sync_error = Some("GitHub sign-in ended unexpectedly".to_string());
+                self.notice = None;
+                cx.notify();
+                return true;
+            }
+        };
+        match received {
+            CloudLoginOutcome::CodeReady(device) => {
+                self.cloud_sync_login_modal = Some(CloudLoginUi {
+                    user_code: device.user_code,
+                    verification_uri: device.verification_uri,
+                    expires_at: cloud_sync::unix_now_secs().saturating_add(device.expires_in),
+                });
+                self.notice = Some("Waiting for GitHub authorization…".to_string());
+                cx.notify();
+                true
+            }
+            CloudLoginOutcome::Completed(result) => {
+                self.cloud_sync_login_job = None;
+                self.cloud_sync_login_modal = None;
+                match result {
+                    Ok(setup) => self.finish_github_login(setup, cx),
+                    Err(err) => {
+                        self.cloud_sync_error = Some(err);
+                        self.notice = None;
+                        cx.notify();
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    fn finish_github_login(&mut self, setup: cloud_sync::LoginSetup, cx: &mut Context<Self>) {
+        let fresh = !self.config_path.exists() && session::load_workspace_store().is_empty();
+        let now = cloud_sync::unix_now_secs();
+        let changed_target = self.cloud_sync_state.repo != setup.repo
+            || self.cloud_sync_state.branch_or_main() != setup.branch.as_str();
+        let mut state = self.cloud_sync_state.clone();
+        state.repo = setup.repo.clone();
+        state.branch = setup.branch.clone();
+        state.github_login = Some(setup.login.clone());
+        if changed_target {
+            state.last_synced_local_id = None;
+            state.last_synced_remote = None;
+            state.last_checked_remote = None;
+            state.last_checked_at = None;
+            state.last_push_at = None;
+            state.last_pull_at = None;
+        }
+        state.last_checked_at = Some(now);
+        state.last_checked_remote = setup.remote.clone();
+        let save_error = cloud_sync::save_state(&state).err();
+        self.cloud_sync_state = state;
+        self.cloud_sync_error = setup
+            .check_error
+            .clone()
+            .or_else(|| save_error.map(|err| format!("Could not save sync state: {err}")));
+        self.cloud_sync_local_id = match self.cloud_sync_inputs() {
+            Ok((config_toml, workspaces)) => Some(cloud_sync::local_snapshot_id(
+                &config_toml,
+                &workspaces,
+                &session::history_dir(),
+            )),
+            Err(err) => {
+                if self.cloud_sync_error.is_none() {
+                    self.cloud_sync_error = Some(err);
+                }
+                None
+            }
+        };
+        if self.cloud_sync_error.is_some() {
+            self.notice = Some(format!(
+                "Signed in as @{} · repository {}",
+                setup.login, setup.repo
+            ));
+            cx.notify();
+            return;
+        }
+        match setup.remote {
+            None => {
+                self.notice = Some(format!(
+                    "Signed in as @{} · created/using {} · pushing initial backup…",
+                    setup.login, setup.repo
+                ));
+                self.start_cloud_push(cx);
+            }
+            Some(remote) if fresh => {
+                self.notice = Some(format!(
+                    "Signed in as @{} · restoring cloud backup from {}…",
+                    setup.login, remote.device
+                ));
+                self.start_cloud_pull(cx);
+            }
+            Some(remote) => {
+                self.notice = Some(format!(
+                    "Signed in as @{} · cloud backup from {} at {} is available (Pull to restore or Push to overwrite)",
+                    setup.login,
+                    remote.device,
+                    cloud_sync::format_time(remote.pushed_at)
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    fn sign_out_github(&mut self, cx: &mut Context<Self>) {
+        if self.cloud_sync_job.is_some() {
+            self.notice =
+                Some("Cloud sync job in progress; try again when it finishes".to_string());
+            cx.notify();
+            return;
+        }
+        if let Err(err) = cloud_sync::clear_credential() {
+            self.cloud_sync_error = Some(err);
+            cx.notify();
+            return;
+        }
+        if let Some(job) = self.cloud_sync_login_job.take() {
+            job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.cloud_sync_login_modal = None;
+        let mut state = self.cloud_sync_state.clone();
+        state.repo.clear();
+        state.branch = "main".to_string();
+        state.github_login = None;
+        state.last_synced_local_id = None;
+        state.last_synced_remote = None;
+        state.last_checked_remote = None;
+        state.last_checked_at = None;
+        state.last_push_at = None;
+        state.last_pull_at = None;
+        let save_error = cloud_sync::save_state(&state).err();
+        self.cloud_sync_state = state;
+        self.cloud_sync_local_id = None;
+        self.cloud_sync_error = save_error.map(|err| format!("Could not save sync state: {err}"));
+        self.notice = Some("Signed out of GitHub".to_string());
         cx.notify();
     }
 
@@ -9925,7 +10324,7 @@ impl TerminalApp {
                 let slug = format!("{owner}/{repo}");
                 let token = value(2);
                 if token.is_empty() {
-                    if cloud_sync::load_token()?.is_none() {
+                    if !cloud_sync::has_credential()? {
                         return Err(
                             "GitHub token is required (fine-grained PAT with Contents read/write)"
                                 .to_string(),
@@ -9939,6 +10338,10 @@ impl TerminalApp {
                     state.repo != slug || state.branch_or_main() != branch.as_str();
                 state.repo = slug;
                 state.branch = branch;
+                if !token.is_empty() {
+                    // Saving a PAT replaces any OAuth login with the manual token.
+                    state.github_login = None;
+                }
                 if changed_target {
                     state.last_synced_local_id = None;
                     state.last_synced_remote = None;
@@ -11238,11 +11641,100 @@ impl TerminalApp {
         } else {
             0x0093_a4bb
         };
-        let token_label = if configured {
+        let signed_in = state.github_login.clone();
+        let login_busy =
+            self.cloud_sync_login_job.is_some() || self.cloud_sync_login_modal.is_some();
+        let token_label = if signed_in.is_some() {
+            "OAuth token in OS keychain · refreshes automatically"
+        } else if configured {
             "Token: managed by OS keychain"
         } else {
-            "Token: not configured"
+            "Not signed in"
         };
+        let account_title = match &signed_in {
+            Some(login) => format!("Signed in as @{login}"),
+            None => "GitHub account".to_string(),
+        };
+        let account_subtitle = if configured {
+            format!(
+                "Private repository: {} · branch {}",
+                state.repo,
+                state.branch_or_main()
+            )
+        } else if signed_in.is_some() {
+            "Setting up private repository…".to_string()
+        } else {
+            "Sign in once to create/use your private aspi-k-settings repo".to_string()
+        };
+        let mut account_actions = div().flex().flex_none().items_center().gap_1();
+        if signed_in.is_some() {
+            account_actions = account_actions.child(
+                div()
+                    .id("cloud-signout")
+                    .role(Role::Button)
+                    .aria_label("Sign out of GitHub")
+                    .flex_none()
+                    .cursor(CursorStyle::PointingHand)
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(TAB_IDLE))
+                    .hover(|s| s.bg(rgb(0x004a_1f24)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        this.confirm = Some(ConfirmPrompt {
+                            action: ConfirmAction::CloudSignOut,
+                            message: "Sign out of GitHub? This removes the GitHub credential from your OS keychain and clears Cloud Sync configuration on this device. Local settings and the remote repository are unchanged.".to_string(),
+                        });
+                        cx.notify();
+                    }))
+                    .child("Sign out"),
+            );
+        } else {
+            account_actions = account_actions.child(
+                div()
+                    .id("cloud-signin")
+                    .role(Role::Button)
+                    .aria_label("Sign in with GitHub")
+                    .flex_none()
+                    .cursor(CursorStyle::PointingHand)
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(rgb(0x001f_3548))
+                    .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                    .when(login_busy || job_busy, |button| button.text_color(rgb(DIM)))
+                    .on_click(cx.listener(|this, _e, _w, cx| {
+                        if this.cloud_sync_job.is_none()
+                            && this.cloud_sync_login_job.is_none()
+                            && this.cloud_sync_login_modal.is_none()
+                        {
+                            this.start_github_login(cx);
+                        }
+                    }))
+                    .child(if login_busy {
+                        "Signing in…"
+                    } else {
+                        "Sign in with GitHub"
+                    }),
+            );
+        }
+        account_actions = account_actions.child(
+            div()
+                .id("cloud-configure")
+                .role(Role::Button)
+                .aria_label("Advanced cloud sync configuration")
+                .flex_none()
+                .cursor(CursorStyle::PointingHand)
+                .px_2()
+                .py_1()
+                .rounded(px(4.0))
+                .bg(rgb(TAB_IDLE))
+                .hover(|s| s.bg(rgb(0x0031_3d4f)))
+                .on_click(cx.listener(|this, _e, _w, cx| {
+                    this.open_cloud_sync_form(cx);
+                }))
+                .child("Advanced…"),
+        );
 
         let mut body = div()
             .flex()
@@ -11253,7 +11745,7 @@ impl TerminalApp {
                     .px_3()
                     .py_1()
                     .text_color(rgb(0x0093_a4bb))
-                    .child("Backup settings, profiles, workspaces and per-pane command history to a private GitHub repository. Snapshot may contain sensitive profile env/startup commands and shell history; use a private repo only. Push overwrites cloud; Pull overwrites this device. No automatic sync or merge."),
+                    .child("Sign in with GitHub once to create/use a private aspi-k-settings repository automatically. Snapshot may contain sensitive profile env/startup commands and shell history; use a private repo only. Push overwrites cloud; Pull overwrites this device. No automatic sync or merge."),
             )
             .child(
                 div()
@@ -11270,16 +11762,12 @@ impl TerminalApp {
                             .min_w(px(0.0))
                             .flex_col()
                             .gap_0p5()
-                            .child("GitHub repository")
+                            .child(SharedString::from(account_title))
                             .child(
                                 div()
                                     .truncate()
                                     .text_color(rgb(0x0093_a4bb))
-                                    .child(SharedString::from(if configured {
-                                        format!("{} · branch {}", state.repo, state.branch_or_main())
-                                    } else {
-                                        "Not configured".to_string()
-                                    })),
+                                    .child(SharedString::from(account_subtitle)),
                             )
                             .child(
                                 div()
@@ -11287,23 +11775,7 @@ impl TerminalApp {
                                     .child(SharedString::from(token_label)),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("cloud-configure")
-                            .role(Role::Button)
-                            .aria_label("Configure cloud sync")
-                            .flex_none()
-                            .cursor(CursorStyle::PointingHand)
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(TAB_IDLE))
-                            .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                            .on_click(cx.listener(|this, _e, _w, cx| {
-                                this.open_cloud_sync_form(cx);
-                            }))
-                            .child("Configure…"),
-                    ),
+                    .child(account_actions),
             )
             .child(
                 div()
@@ -11363,14 +11835,20 @@ impl TerminalApp {
                             .rounded(px(4.0))
                             .bg(rgb(TAB_IDLE))
                             .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                            .when(!configured || job_busy, |button| {
+                            .when(!configured || job_busy || login_busy, |button| {
                                 button.text_color(rgb(DIM))
                             })
                             .on_click(cx.listener(|this, _e, _w, cx| {
-                                if this.cloud_sync_state.configured()
-                                    && this.cloud_sync_job.is_none()
+                                if this.cloud_sync_job.is_some()
+                                    || this.cloud_sync_login_job.is_some()
+                                    || this.cloud_sync_login_modal.is_some()
                                 {
+                                    return;
+                                }
+                                if this.cloud_sync_state.configured() {
                                     this.start_cloud_check(cx);
+                                } else {
+                                    this.start_github_login(cx);
                                 }
                             }))
                             .child(if checking { "Checking…" } else { "Check cloud" }),
@@ -11423,13 +11901,16 @@ impl TerminalApp {
                         .rounded(px(4.0))
                         .bg(rgb(push_bg))
                         .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                        .when(job_busy, |button| button.text_color(rgb(DIM)))
+                        .when(job_busy || login_busy, |button| button.text_color(rgb(DIM)))
                         .on_click(cx.listener(|this, _e, _w, cx| {
-                            if this.cloud_sync_job.is_some() {
+                            if this.cloud_sync_job.is_some()
+                                || this.cloud_sync_login_job.is_some()
+                                || this.cloud_sync_login_modal.is_some()
+                            {
                                 return;
                             }
                             if !this.cloud_sync_state.configured() {
-                                this.open_cloud_sync_form(cx);
+                                this.start_github_login(cx);
                                 return;
                             }
                             let local_changed = this.cloud_sync_local_changed();
@@ -11480,15 +11961,18 @@ impl TerminalApp {
                         .rounded(px(4.0))
                         .bg(rgb(pull_bg))
                         .hover(|s| s.bg(rgb(0x0031_3d4f)))
-                        .when(job_busy || checked_no_cloud, |button| {
+                        .when(job_busy || checked_no_cloud || login_busy, |button| {
                             button.text_color(rgb(DIM))
                         })
                         .on_click(cx.listener(|this, _e, _w, cx| {
-                            if this.cloud_sync_job.is_some() {
+                            if this.cloud_sync_job.is_some()
+                                || this.cloud_sync_login_job.is_some()
+                                || this.cloud_sync_login_modal.is_some()
+                            {
                                 return;
                             }
                             if !this.cloud_sync_state.configured() {
-                                this.open_cloud_sync_form(cx);
+                                this.start_github_login(cx);
                                 return;
                             }
                             if this.cloud_sync_state.last_checked_at.is_some()
@@ -13352,6 +13836,14 @@ impl TerminalApp {
             return;
         }
 
+        // GitHub sign-in modal owns Escape while waiting for authorization.
+        if self.cloud_sync_login_job.is_some() || self.cloud_sync_login_modal.is_some() {
+            if event.keystroke.key.as_str() == "escape" {
+                self.cancel_github_login(cx);
+            }
+            return;
+        }
+
         // Keyboard copy/selection mode captures movement/copy keys.
         if self.copy_mode.is_some() {
             let keystroke = event.keystroke.clone();
@@ -15017,6 +15509,9 @@ impl Render for TerminalApp {
             })
             .when(self.config_io_prompt.is_some(), |shell| {
                 shell.child(self.render_config_io_prompt())
+            })
+            .when(self.cloud_sync_login_modal.is_some(), |shell| {
+                shell.child(self.render_cloud_login_modal(cx))
             })
             .when(self.rename_workspace_prompt.is_some(), |shell| {
                 shell.child(self.render_rename_workspace_prompt())

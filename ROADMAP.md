@@ -70,6 +70,7 @@ sequence, not schedule.
 | **BE. v0.2.3 feature release** | ✅ Auto-saved stateful named workspaces (replaces layouts), per-workspace live state/history/scrollback/env, legacy migration, settings reorder, dependency updates |
 | **BF. v0.3.0 Windows release** | ✅ Initial Windows support (ConPTY/PowerShell integration, config paths, IPC, updater, packaging, hotkey/tray/toast/bell/Start Menu shortcut), Windows CI/tests and cross-target clippy |
 | **BG. Cloud Sync** | Manual Push/Pull backup to a private GitHub repo (fine-grained PAT in OS keychain), config/profiles + portable workspaces + per-pane shell history with pane IDs preserved, cross-shell history seeding, Check cloud status, local-changes/new-cloud-backup button badges, explicit overwrite confirmations, no auto-sync/merge |
+| **BH. One-click GitHub login** | GitHub OAuth Device Flow (public client ID, no backend), OS keychain access + rotating refresh tokens with auto-refresh, automatic private `aspi-k-settings` repo creation/reuse and default-branch detection, auto initial Push/empty cloud and fresh-install Pull, Sign out, Advanced custom repo/PAT fallback |
 
 ## Final plan — scope locked after rows O–AZ
 

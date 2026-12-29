@@ -29,6 +29,12 @@ const MAX_HISTORY_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 const KEYRING_SERVICE: &str = "aspi-k-cloud-sync";
 const KEYRING_USER: &str = "github-token";
+/// Public GitHub OAuth App client ID for aspi-k Device Flow. Not a secret.
+pub const OAUTH_CLIENT_ID: &str = "Ov23liSF5X1yjpbbNQTv";
+const OAUTH_SCOPE: &str = "repo offline_access";
+/// Default private repository provisioned by one-click GitHub sign-in.
+pub const AUTO_REPO_NAME: &str = "aspi-k-settings";
+const TOKEN_REFRESH_SKEW_SECS: u64 = 120;
 
 /// Local-only cloud sync configuration and last-known remote state. This file
 /// is never included in snapshots; the GitHub token lives in the OS keychain.
@@ -37,6 +43,8 @@ const KEYRING_USER: &str = "github-token";
 pub struct SyncState {
     pub repo: String,
     pub branch: String,
+    /// GitHub login from one-click OAuth Device Flow setup (None for PAT/custom).
+    pub github_login: Option<String>,
     /// Content id of the local snapshot last pushed or pulled on this device.
     pub last_synced_local_id: Option<String>,
     /// Remote snapshot metadata last pushed or pulled on this device.
@@ -254,40 +262,170 @@ fn keyring_entry() -> Result<keyring::Entry, String> {
         .map_err(|err| format!("OS keychain unavailable: {err}"))
 }
 
-/// Read the GitHub token from the OS keychain. `Ok(None)` means not configured.
+/// Stored GitHub credential. OAuth credentials include rotating refresh-token
+/// metadata; manually configured fine-grained PATs use `auth = "pat"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubCredential {
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub refresh_expires_at: Option<u64>,
+    #[serde(default)]
+    pub login: Option<String>,
+    #[serde(default = "default_auth_kind")]
+    pub auth: String,
+}
+
+fn default_auth_kind() -> String {
+    "pat".to_string()
+}
+
+impl GithubCredential {
+    fn pat(token: &str) -> Self {
+        Self {
+            access_token: token.to_string(),
+            refresh_token: None,
+            expires_at: None,
+            refresh_expires_at: None,
+            login: None,
+            auth: "pat".to_string(),
+        }
+    }
+}
+
+fn validate_token_chars(token: &str) -> Result<(), String> {
+    if token.is_empty()
+        || token
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"' || ch == '\\')
+    {
+        return Err("GitHub token contains invalid characters".to_string());
+    }
+    Ok(())
+}
+
+/// Load the credential from the OS keychain, migrating legacy plaintext PAT
+/// entries transparently.
 ///
 /// # Errors
 ///
-/// Returns a message when the keychain cannot be accessed.
-pub fn load_token() -> Result<Option<String>, String> {
-    match keyring_entry()?.get_password() {
-        Ok(password) => {
-            let token = password.trim().to_string();
-            Ok((!token.is_empty()).then_some(token))
+/// Returns a message when the keychain cannot be accessed or stored JSON is malformed.
+pub fn load_credential() -> Result<Option<GithubCredential>, String> {
+    let raw = match keyring_entry()?.get_password() {
+        Ok(password) => password.trim().to_string(),
+        Err(keyring::Error::NoEntry) => return Ok(None),
+        Err(err) => {
+            return Err(format!(
+                "could not read GitHub credential from OS keychain: {err}"
+            ));
         }
-        Err(keyring::Error::NoEntry) => Ok(None),
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(mut credential) = serde_json::from_str::<GithubCredential>(&raw) {
+        if credential.access_token.trim().is_empty() {
+            return Err("stored GitHub credential has an empty access token".to_string());
+        }
+        validate_token_chars(&credential.access_token)?;
+        if credential.auth.trim().is_empty() {
+            credential.auth = default_auth_kind();
+        }
+        return Ok(Some(credential));
+    }
+    if raw.starts_with('{') {
+        return Err("stored GitHub credential is invalid".to_string());
+    }
+    // Legacy plaintext PAT format written by earlier Cloud Sync versions.
+    validate_token_chars(&raw)?;
+    Ok(Some(GithubCredential::pat(&raw)))
+}
+
+/// Persist a GitHub credential in the OS keychain.
+///
+/// # Errors
+///
+/// Returns a message when the credential is malformed or the keychain write fails.
+pub fn save_credential(credential: &GithubCredential) -> Result<(), String> {
+    validate_token_chars(&credential.access_token)?;
+    if let Some(refresh) = &credential.refresh_token {
+        validate_token_chars(refresh)?;
+    }
+    let raw = serde_json::to_string(credential)
+        .map_err(|err| format!("could not serialize GitHub credential: {err}"))?;
+    keyring_entry()?
+        .set_password(&raw)
+        .map_err(|err| format!("could not save GitHub credential in OS keychain: {err}"))
+}
+
+/// Delete the stored GitHub credential from the OS keychain.
+///
+/// # Errors
+///
+/// Returns a message when the keychain cannot be accessed or deleted.
+pub fn clear_credential() -> Result<(), String> {
+    match keyring_entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(err) => Err(format!(
-            "could not read GitHub token from OS keychain: {err}"
+            "could not remove GitHub credential from OS keychain: {err}"
         )),
     }
 }
 
-/// Save a GitHub token in the OS keychain.
+/// True when some GitHub credential (OAuth or PAT) is stored.
+///
+/// # Errors
+///
+/// Returns a message when the keychain cannot be accessed.
+pub fn has_credential() -> Result<bool, String> {
+    Ok(load_credential()?.is_some())
+}
+
+/// Return a valid access token, refreshing an expiring OAuth token
+/// automatically and persisting the rotated refresh token.
+///
+/// # Errors
+///
+/// Returns a message when the keychain or token refresh fails.
+pub fn load_token() -> Result<Option<String>, String> {
+    let Some(mut credential) = load_credential()? else {
+        return Ok(None);
+    };
+    ensure_credential_valid(&mut credential)?;
+    Ok(Some(credential.access_token))
+}
+
+fn ensure_credential_valid(credential: &mut GithubCredential) -> Result<(), String> {
+    let now = unix_now_secs();
+    let needs_refresh = credential.auth == "oauth"
+        && credential
+            .expires_at
+            .is_some_and(|expires| expires <= now.saturating_add(TOKEN_REFRESH_SKEW_SECS));
+    if needs_refresh {
+        refresh_oauth_credential(credential)?;
+        save_credential(credential)?;
+    }
+    if credential.auth == "oauth" && credential.expires_at.is_some_and(|expires| expires <= now) {
+        return Err(
+            "GitHub access token expired. Sign out and click Sign in with GitHub again."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Save a manually supplied PAT in the OS keychain.
 ///
 /// # Errors
 ///
 /// Returns a message when the token is malformed or the keychain write fails.
 pub fn save_token(token: &str) -> Result<(), String> {
     let token = token.trim();
-    if token.is_empty() {
-        return Err("GitHub token cannot be empty".to_string());
-    }
-    if token.chars().any(char::is_whitespace) || token.chars().any(char::is_control) {
-        return Err("GitHub token cannot contain whitespace or control characters".to_string());
-    }
-    keyring_entry()?
-        .set_password(token)
-        .map_err(|err| format!("could not save GitHub token in OS keychain: {err}"))
+    validate_token_chars(token)?;
+    save_credential(&GithubCredential::pat(token))
 }
 
 /// Parse `owner/repo` or a github.com HTTPS/SSH URL.
@@ -962,6 +1100,17 @@ fn curl_request(
     accept: Option<&str>,
     body: Option<&[u8]>,
 ) -> Result<HttpResponse, String> {
+    curl_request_with_content_type(method, url, token, accept, body, None)
+}
+
+fn curl_request_with_content_type(
+    method: &str,
+    url: &str,
+    token: Option<&str>,
+    accept: Option<&str>,
+    body: Option<&[u8]>,
+    content_type: Option<&str>,
+) -> Result<HttpResponse, String> {
     if let Some(token) = token {
         validate_token(token)?;
     }
@@ -999,7 +1148,8 @@ fn curl_request(
         config.push_str(&format!("header = \"Accept: {accept}\"\n"));
         config.push_str("header = \"X-GitHub-Api-Version: 2022-11-28\"\n");
         if body.is_some() {
-            config.push_str("header = \"Content-Type: application/json\"\n");
+            let content_type = content_type.unwrap_or("application/json");
+            config.push_str(&format!("header = \"Content-Type: {content_type}\"\n"));
         }
         if let Some(mut stdin) = child.stdin.take()
             && let Err(err) = stdin.write_all(config.as_bytes())
@@ -1066,6 +1216,388 @@ fn github_error(status: u16, body: &[u8]) -> String {
         422 => format!("GitHub rejected the request (422){suffix}"),
         other => format!("GitHub API returned HTTP {other}{suffix}"),
     }
+}
+
+fn form_body(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                percent_encode_query(key),
+                percent_encode_query(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn curl_form_post(url: &str, body: &str) -> Result<HttpResponse, String> {
+    curl_request_with_content_type(
+        "POST",
+        url,
+        None,
+        Some("application/json"),
+        Some(body.as_bytes()),
+        Some("application/x-www-form-urlencoded"),
+    )
+}
+
+fn oauth_error_description(value: &serde_json::Value, fallback: &str) -> String {
+    let code = value
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(fallback);
+    let detail = value
+        .get("error_description")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+        .unwrap_or("")
+        .trim();
+    match code {
+        "authorization_pending" => "Authorization is still pending".to_string(),
+        "slow_down" => "GitHub asked to slow down polling".to_string(),
+        "expired_token" => "GitHub sign-in code expired".to_string(),
+        "access_denied" => "GitHub authorization was denied".to_string(),
+        "device_flow_disabled" => {
+            "Device Flow is disabled for the aspi-k GitHub OAuth App".to_string()
+        }
+        "incorrect_client_credentials" => "Invalid GitHub OAuth client ID".to_string(),
+        "bad_refresh_token" => {
+            "GitHub sign-in expired. Sign out and click Sign in with GitHub again.".to_string()
+        }
+        "unsupported_grant_type" => "Unsupported GitHub OAuth grant type".to_string(),
+        other if !detail.is_empty() => format!("{other}: {detail}"),
+        other if !other.is_empty() => other.to_string(),
+        _ => detail.to_string(),
+    }
+}
+
+fn oauth_http_error(context: &str, response: &HttpResponse) -> String {
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&response.body) {
+        let detail = oauth_error_description(&value, "");
+        if !detail.is_empty() {
+            return format!("{context}: {detail}");
+        }
+    }
+    format!("{context} failed (HTTP {})", response.status)
+}
+
+/// Device-code response returned by GitHub's Device Flow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+fn parse_device_code(value: &serde_json::Value) -> Result<DeviceCode, String> {
+    let string_field = |name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
+    };
+    let device_code =
+        string_field("device_code").ok_or_else(|| "GitHub device code missing".to_string())?;
+    let user_code =
+        string_field("user_code").ok_or_else(|| "GitHub user code missing".to_string())?;
+    let verification_uri = string_field("verification_uri")
+        .unwrap_or_else(|| "https://github.com/login/device".to_string());
+    let expires_in = value
+        .get("expires_in")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(900);
+    let interval = value
+        .get("interval")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(5)
+        .max(5);
+    Ok(DeviceCode {
+        device_code,
+        user_code,
+        verification_uri,
+        expires_in,
+        interval,
+    })
+}
+
+fn credential_from_token_json(value: &serde_json::Value, now: u64) -> Option<GithubCredential> {
+    let access_token = value
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())?
+        .to_string();
+    let refresh_token = value
+        .get("refresh_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string);
+    let expires_at = value
+        .get("expires_in")
+        .and_then(serde_json::Value::as_u64)
+        .map(|seconds| now.saturating_add(seconds));
+    let refresh_expires_at = value
+        .get("refresh_token_expires_in")
+        .and_then(serde_json::Value::as_u64)
+        .map(|seconds| now.saturating_add(seconds));
+    Some(GithubCredential {
+        access_token,
+        refresh_token,
+        expires_at,
+        refresh_expires_at,
+        login: None,
+        auth: "oauth".to_string(),
+    })
+}
+
+/// Result of one Device Flow token poll.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevicePoll {
+    Pending,
+    SlowDown(u64),
+    Authorized(GithubCredential),
+    Denied,
+    Expired,
+}
+
+/// Start GitHub OAuth Device Flow and return the code/URL to show the user.
+///
+/// # Errors
+///
+/// Returns a message for network/API failures.
+pub fn start_device_flow() -> Result<DeviceCode, String> {
+    let body = form_body(&[("client_id", OAUTH_CLIENT_ID), ("scope", OAUTH_SCOPE)]);
+    let response = curl_form_post("https://github.com/login/device/code", &body)?;
+    if response.status != 200 {
+        return Err(oauth_http_error("GitHub device login", &response));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|err| format!("invalid GitHub device login response: {err}"))?;
+    parse_device_code(&value)
+}
+
+/// Poll once for GitHub OAuth Device Flow authorization.
+///
+/// # Errors
+///
+/// Returns a message for network/API failures.
+pub fn poll_device_flow(device_code: &str) -> Result<DevicePoll, String> {
+    let body = form_body(&[
+        ("client_id", OAUTH_CLIENT_ID),
+        ("device_code", device_code),
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+    ]);
+    let response = curl_form_post("https://github.com/login/oauth/access_token", &body)?;
+    if response.status != 200 {
+        return Err(oauth_http_error("GitHub login", &response));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|err| format!("invalid GitHub login response: {err}"))?;
+    let now = unix_now_secs();
+    if let Some(credential) = credential_from_token_json(&value, now) {
+        return Ok(DevicePoll::Authorized(credential));
+    }
+    let error = value
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    match error {
+        "authorization_pending" => Ok(DevicePoll::Pending),
+        "slow_down" => Ok(DevicePoll::SlowDown(
+            value
+                .get("interval")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+        )),
+        "expired_token" => Ok(DevicePoll::Expired),
+        "access_denied" => Ok(DevicePoll::Denied),
+        "" => Err("GitHub login response had no access token or error".to_string()),
+        other => Err(format!(
+            "GitHub login failed: {}",
+            oauth_error_description(&value, other)
+        )),
+    }
+}
+
+fn refresh_oauth_credential(credential: &mut GithubCredential) -> Result<(), String> {
+    let Some(refresh_token) = credential.refresh_token.clone() else {
+        return Err(
+            "GitHub access token expired. Sign out and click Sign in with GitHub again."
+                .to_string(),
+        );
+    };
+    let now = unix_now_secs();
+    if credential
+        .refresh_expires_at
+        .is_some_and(|expires| expires <= now)
+    {
+        return Err(
+            "GitHub sign-in expired. Sign out and click Sign in with GitHub again.".to_string(),
+        );
+    }
+    let body = form_body(&[
+        ("client_id", OAUTH_CLIENT_ID),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &refresh_token),
+    ]);
+    let response = curl_form_post("https://github.com/login/oauth/access_token", &body)?;
+    if response.status != 200 {
+        return Err(oauth_http_error("GitHub token refresh", &response));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|err| format!("invalid GitHub token refresh response: {err}"))?;
+    if let Some(mut refreshed) = credential_from_token_json(&value, now) {
+        refreshed.login = credential.login.clone();
+        *credential = refreshed;
+        return Ok(());
+    }
+    let error = value
+        .get("error")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let description = oauth_error_description(&value, error);
+    if error == "bad_refresh_token" {
+        Err(description)
+    } else {
+        Err(format!("GitHub token refresh failed: {description}"))
+    }
+}
+
+fn fetch_github_login(token: &str) -> Result<String, String> {
+    let response = curl_request(
+        "GET",
+        "https://api.github.com/user",
+        Some(token),
+        None,
+        None,
+    )?;
+    if response.status != 200 {
+        return Err(github_error(response.status, &response.body));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&response.body)
+        .map_err(|err| format!("invalid GitHub user response: {err}"))?;
+    value
+        .get("login")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|login| !login.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "GitHub user response had no login".to_string())
+}
+
+fn repo_info_from_json(
+    value: &serde_json::Value,
+    fallback_owner: &str,
+    fallback_repo: &str,
+) -> Result<(String, String), String> {
+    let full_name = value
+        .get("full_name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{fallback_owner}/{fallback_repo}"));
+    if value.get("private").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(format!(
+            "{full_name} is public. aspi-k Cloud Sync requires a private repository; rename/delete it or use Advanced configuration."
+        ));
+    }
+    let default_branch = value
+        .get("default_branch")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())
+        .unwrap_or("main")
+        .to_string();
+    Ok((full_name, default_branch))
+}
+
+fn ensure_auto_repo(owner: &str, token: &str) -> Result<(String, String), String> {
+    let url = repo_api_url(owner, AUTO_REPO_NAME);
+    let response = curl_request("GET", &url, Some(token), None, None)?;
+    match response.status {
+        200 => {
+            let value: serde_json::Value = serde_json::from_slice(&response.body)
+                .map_err(|err| format!("invalid GitHub repository response: {err}"))?;
+            repo_info_from_json(&value, owner, AUTO_REPO_NAME)
+        }
+        404 => {
+            let payload = serde_json::json!({
+                "name": AUTO_REPO_NAME,
+                "private": true,
+                "description": "aspi-k settings backup",
+                "auto_init": true,
+            });
+            let body = serde_json::to_vec(&payload)
+                .map_err(|err| format!("could not serialise repository request: {err}"))?;
+            let response = curl_request(
+                "POST",
+                "https://api.github.com/user/repos",
+                Some(token),
+                None,
+                Some(&body),
+            )?;
+            if response.status == 200 || response.status == 201 {
+                let value: serde_json::Value = serde_json::from_slice(&response.body)
+                    .map_err(|err| format!("invalid GitHub repository response: {err}"))?;
+                return repo_info_from_json(&value, owner, AUTO_REPO_NAME);
+            }
+            if response.status == 422 {
+                // Repository may have been created concurrently; fetch it once.
+                let again = curl_request("GET", &url, Some(token), None, None)?;
+                if again.status == 200 {
+                    let value: serde_json::Value = serde_json::from_slice(&again.body)
+                        .map_err(|err| format!("invalid GitHub repository response: {err}"))?;
+                    return repo_info_from_json(&value, owner, AUTO_REPO_NAME);
+                }
+            }
+            Err(github_error(response.status, &response.body))
+        }
+        _ => Err(github_error(response.status, &response.body)),
+    }
+}
+
+/// Result of one-click GitHub login and automatic private repo setup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginSetup {
+    pub login: String,
+    pub repo: String,
+    pub branch: String,
+    pub remote: Option<RemoteMeta>,
+    pub check_error: Option<String>,
+}
+
+/// Fetch the authenticated user, prove/create the private `aspi-k-settings`
+/// repo, store the OAuth credential in the OS keychain and check the cloud copy.
+///
+/// # Errors
+///
+/// Returns a message when user lookup, repo provisioning or keychain storage fails.
+pub fn complete_oauth_login(mut credential: GithubCredential) -> Result<LoginSetup, String> {
+    validate_token_chars(&credential.access_token)?;
+    let login = fetch_github_login(&credential.access_token)?;
+    let (repo, branch) = ensure_auto_repo(&login, &credential.access_token)?;
+    credential.login = Some(login.clone());
+    credential.auth = "oauth".to_string();
+    save_credential(&credential)?;
+    let (owner, repo_name) = parse_repo(&repo)?;
+    let (remote, check_error) =
+        match check_cloud(&owner, &repo_name, &branch, &credential.access_token) {
+            Ok(check) => (check.remote, None),
+            Err(err) => (None, Some(err)),
+        };
+    Ok(LoginSetup {
+        login,
+        repo,
+        branch,
+        remote,
+        check_error,
+    })
 }
 
 fn repo_api_url(owner: &str, repo: &str) -> String {
@@ -1650,6 +2182,72 @@ mod tests {
         snapshot.format = FORMAT_VERSION;
         snapshot.schema_version = aspi_k_config::CONFIG_SCHEMA_VERSION + 1;
         assert!(snapshot.validate().unwrap_err().contains("schema"));
+    }
+
+    #[test]
+    fn parses_device_flow_and_token_responses() {
+        let device = parse_device_code(&serde_json::json!({
+            "device_code": "device-123",
+            "user_code": "ABCD-1234",
+            "verification_uri": "https://github.com/login/device",
+            "expires_in": 900,
+            "interval": 5
+        }))
+        .unwrap();
+        assert_eq!(device.user_code, "ABCD-1234");
+        assert_eq!(device.interval, 5);
+        assert_eq!(device.expires_in, 900);
+        assert!(parse_device_code(&serde_json::json!({"user_code": "X"})).is_err());
+
+        let credential = credential_from_token_json(
+            &serde_json::json!({
+                "access_token": "gho_access",
+                "refresh_token": "ghr_refresh",
+                "expires_in": 28800,
+                "refresh_token_expires_in": 15897600
+            }),
+            1000,
+        )
+        .unwrap();
+        assert_eq!(credential.access_token, "gho_access");
+        assert_eq!(credential.refresh_token.as_deref(), Some("ghr_refresh"));
+        assert_eq!(credential.expires_at, Some(29800));
+        assert_eq!(credential.refresh_expires_at, Some(15_898_600));
+        assert_eq!(credential.auth, "oauth");
+        assert!(
+            credential_from_token_json(&serde_json::json!({"error": "authorization_pending"}), 0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn maps_oauth_errors_and_auto_repo_info() {
+        assert!(
+            oauth_error_description(&serde_json::json!({"error": "access_denied"}), "")
+                .contains("denied")
+        );
+        assert!(
+            oauth_error_description(&serde_json::json!({"error": "bad_refresh_token"}), "")
+                .contains("Sign out")
+        );
+        let (full_name, branch) = repo_info_from_json(
+            &serde_json::json!({
+                "full_name": "alice/aspi-k-settings",
+                "private": true,
+                "default_branch": "master"
+            }),
+            "alice",
+            AUTO_REPO_NAME,
+        )
+        .unwrap();
+        assert_eq!(full_name, "alice/aspi-k-settings");
+        assert_eq!(branch, "master");
+        let public = repo_info_from_json(
+            &serde_json::json!({"full_name": "alice/aspi-k-settings", "private": false}),
+            "alice",
+            AUTO_REPO_NAME,
+        );
+        assert!(public.unwrap_err().contains("public"));
     }
 
     #[test]
