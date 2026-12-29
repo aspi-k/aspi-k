@@ -25,6 +25,8 @@ ashpd = { version = "0.14", default-features = false, features = ["async-io", "g
 futures-lite = "2"
 toml = "1.2"
 portable-pty = "0.9"
+base64 = "0.22"
+keyring = "4"
 
 # UI. GPUI was extracted from the Zed monorepo into its own published crate in 2026;
 # we take it from crates.io and let Cargo.lock pin the exact build (rule R4).

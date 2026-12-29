@@ -43,8 +43,9 @@ browser runtime.
 - **Batteries included.** Settings UI, command palette, themes/importers, font
   controls, output triggers, workspaces and session restore — without a JavaScript/
   WASM plugin runtime.
-- **Yours.** No account, no telemetry, no cloud dependency; plain `config.toml`
-  plus a settings panel for discoverability.
+- **Yours.** No aspi-k account, no telemetry, no hosted cloud dependency; plain
+  `config.toml` plus a settings panel for discoverability, and optional manual
+  backup/sync through your own private GitHub repository.
 
 ## What makes aspi-k different
 
@@ -56,7 +57,10 @@ These are built in by default and rare or absent as defaults in other terminals
   and the **active conda/venv environment** (enabled by default; `conda activate`/venv
   activation runs safely after the new prompt, before startup commands). Named
   **workspaces** auto-save their live state (tabs/splits, cwd, env, per-pane
-  history and scrollback) and reopen with it via `default_workspace`.
+  history and scrollback) and reopen with it via `default_workspace`. Optional
+  **Cloud Sync** pushes/pulls settings, workspaces and per-pane command history
+  to a private GitHub repo with explicit overwrite prompts and new-backup
+  indicators.
 - **Pointer-targeted panes & solid splits** — wheel/touchpad scrolling affects
   the pane under the cursor (not the focused one); nested split dividers drag
   with correct full-allocation math; pane arrangement presets and auto-saved workspaces included.
@@ -74,8 +78,8 @@ These are built in by default and rare or absent as defaults in other terminals
 - **Desktop niceties without Electron** — notifications/triggers/badges, copy
   mode/link hints, smart selection, per-style fonts/symbol maps/minimum contrast,
   follow-system light/dark themes, session logging/export, global hotkey/tray.
-- **Focused scope** — English-only; deliberately no plugin runtime, cloud/AI,
-  or Sixel/Kitty inline graphics. Initial Windows support is available in
+- **Focused scope** — English-only; deliberately no plugin runtime, hosted
+  account/AI services, or Sixel/Kitty inline graphics. Initial Windows support is available in
   v0.3.0 (build, ConPTY, PowerShell integration, IPC, updater and packaging; see
   [`docs/PLATFORM.md`](docs/PLATFORM.md) for remaining polish). See
   [Not included and known limitations](docs/FEATURES.md#not-included-and-known-limitations).
@@ -88,6 +92,7 @@ These are built in by default and rare or absent as defaults in other terminals
 | Copy output without fighting the mouse | Drag selection, smart double-click/triple-click, keyboard copy mode, link/path hints, PRIMARY selection and middle-click paste |
 | Organize lots of work | Tabs, splits, draggable dividers, pane arrangement presets, auto-saved named workspaces, session/window restore, tab colours/positions |
 | Keep state across restarts | Workspace/session restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and default-on **conda/venv reactivation** in restored panes |
+| Sync settings between machines | Manual **Push/Pull Cloud Sync** to your own private GitHub repo, including per-pane workspace command history, with newer-backup indicators and overwrite confirmations |
 | Connect and move files remotely | System `ssh` (honours `~/.ssh/config`/agent), tunnels, recursive tar uploads/downloads, `buff` remote shell helpers |
 | Get notified when something happens | Regex output triggers → desktop notification, bell or attention; OSC notifications/badges |
 | Work with many servers at once | Broadcast input to all panes in the active tab; independent shell history per pane; startup commands per profile |

@@ -19,6 +19,10 @@ if ($env:ASPI_K_HISTORY_FILE) {
         }
         if (Get-Command Set-PSReadLineOption -ErrorAction SilentlyContinue) {
             Set-PSReadLineOption -HistorySavePath $env:ASPI_K_HISTORY_FILE -ErrorAction SilentlyContinue
+            try {
+                Set-PSReadLineOption -HistorySaveStyle SaveIncrementally -ErrorAction Stop
+            } catch {
+            }
         }
     } catch {
     }

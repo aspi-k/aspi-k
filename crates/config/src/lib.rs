@@ -880,11 +880,7 @@ pub fn home_dir() -> Option<PathBuf> {
 /// Returns a message suitable for showing to the user.
 pub fn load(path: &Path) -> Result<Config, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text).map(|mut config| {
-            config.migrate_legacy();
-            config.normalize();
-            config
-        }),
+        Ok(text) => decode(&text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let mut config = Config::default();
             config.migrate_legacy();
@@ -893,6 +889,18 @@ pub fn load(path: &Path) -> Result<Config, String> {
         }
         Err(err) => Err(format!("could not read {}: {err}", path.display())),
     }
+}
+
+/// Parse config text, apply one-time migrations and normalize values.
+///
+/// # Errors
+///
+/// Returns a message when the TOML is invalid or contains unknown fields.
+pub fn decode(text: &str) -> Result<Config, String> {
+    let mut config = parse(text)?;
+    config.migrate_legacy();
+    config.normalize();
+    Ok(config)
 }
 
 /// Write only the profiles section to `path` as a config-compatible TOML file
@@ -939,6 +947,20 @@ pub fn import_profiles(path: &Path) -> Result<BTreeMap<String, Profile>, String>
 ///
 /// Returns a message suitable for showing to the user.
 pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    let text = serialize(config)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|err| format!("could not write {}: {err}", path.display()))
+}
+
+/// Serialise `config` to the canonical TOML written by aspi-k.
+///
+/// # Errors
+///
+/// Returns a message when serialising fails.
+pub fn serialize(config: &Config) -> Result<String, String> {
     // Always stamp the schema version so legacy one-time migrations do not run
     // again after the user explicitly changes a migrated default.
     let mut stamped = config.clone();
@@ -957,11 +979,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), String> {
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-    }
-    std::fs::write(path, text).map_err(|err| format!("could not write {}: {err}", path.display()))
+    Ok(text)
 }
 
 /// Parse config text.

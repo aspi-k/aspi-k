@@ -125,9 +125,11 @@ on Windows):
 - `session` — primary window state + geometry + active workspace marker, rewritten automatically
 - `scrollback/` — per-pane saved output history with SGR colours (owner-only
   permissions, capped, controlled by `persist_scrollback`)
-- `history/` — per-pane bash/zsh history files (seeded once from the user's
-  existing history, controlled by `separate_pane_history`; fish uses per-pane
-  fish history sessions)
+- `history/` — per-pane bash/zsh/PowerShell history files (seeded once from the
+  user's existing history, controlled by `separate_pane_history`; fish uses
+  per-pane fish history sessions). Cloud Pull writes portable
+  `<pane-id>.synced_history` seeds that are materialized into the shell-specific
+  history file when that pane next spawns, then consumed.
 - `windows/window-N` — saved state + geometry of secondary windows
 - `workspaces` — named persistent workspaces (`workspace "name"` followed by
   `tab (...)` tree lines). Each workspace auto-saves its latest live state
@@ -140,6 +142,8 @@ on Windows):
   export/import strips runtime state for portability. Legacy `layouts` files and
   `default_layout` configs are migrated automatically (old layouts get stable
   pane ids on first load; activate any env once to capture it)
+- `cloud_sync.toml` — local-only Cloud Sync repo/branch and last-seen remote
+  metadata (never synced; GitHub PAT lives in the OS keychain)
 - `update-check` — Unix timestamp of the last update check (24h throttle)
 
 In-app updates from non-writable system installs use a separate user-local copy
@@ -222,6 +226,36 @@ settings the toggle back to Off afterwards keeps it off. Remote helpers:
 `buff setup-remote [opts] host` installs, `buff status-remote [opts] host`
 reports scripts/hooks, and `buff uninstall-remote [opts] host` removes the scripts
 and rc hook lines (and local setup markers).
+
+## Cloud Sync
+
+Settings → **Cloud Sync** uses a user-owned **private GitHub repository**
+(GitHub API via `curl`, so Git does not need to be installed). Configure the
+repository as `owner/repo` or a `https://github.com/owner/repo` URL, a branch
+(default `main`) and a fine-grained PAT with **Contents: Read and write** for
+that repository only; the token is stored in the OS keychain and never written
+into config or the cloud snapshot. Public repositories are rejected.
+
+The repo stores a single snapshot file `aspi-k-sync.toml` containing:
+
+- `config.toml` settings and profiles
+- named workspaces with pane IDs preserved (detected conda/venv state stripped)
+- per-pane shell command history keyed by pane ID (bash/zsh/PowerShell/fish)
+
+`Push to cloud` overwrites the cloud snapshot with this device's data.
+`Pull from cloud` overwrites local config, workspaces and workspace pane history;
+new/restarted workspace panes seed their shell history from the pulled commands
+so Up-arrow works per pane. `Check cloud` refreshes the cloud snapshot
+device/time/revision; the Push/Pull buttons show `Local changes` and
+`New cloud backup` badges when relevant. Push is still allowed when cloud has a
+newer backup, but its confirmation prompt warns that the cloud copy will be
+overwritten; Pull's prompt warns that unpushed local changes will be lost.
+There is no automatic sync and no merge/conflict resolution. Active session and
+window geometry, runtime conda/venv state, terminal scrollback output, shell RC
+files/integration installation, external theme files/fonts, and sync
+credentials/state are not synced. Snapshots can include sensitive profile
+`env`/`startup_commands` values and command history; pulled startup commands can
+execute automatically in new shells, so only use a private repository you own.
 
 ## CLI flags and IPC
 

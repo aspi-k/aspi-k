@@ -48,7 +48,10 @@ Automated robustness coverage includes:
   (keypad/media functional keys, dead-key suppression, single/multi-codepoint
   compose), OSC 22 pointer shape, synchronized output, protocol queries,
   auto-update throttle/stamp handling, config v2/v3 migration, stateful workspace
-  runtime-state round-trips/referenced-pane cleanup/export stripping
+  runtime-state round-trips/referenced-pane cleanup/export stripping, Cloud Sync
+  snapshot TOML/content-hash round-trips, GitHub repo-reference parsing,
+  shell-history parsing/formatting (bash/zsh/PowerShell/fish), per-pane history
+  preservation/replacement and synced-seed materialization
 
 ## Real-application smoke matrix
 
@@ -74,7 +77,7 @@ app on a real display and verify interactively in each program:
   extraction/replace flow, PowerShell installer packaging, Start Menu shortcut,
   hotkey/tray/notification/bell helpers; taskbar progress and real-hardware
   window/transparency/IME checks remain pending.
-- settings panel: check every page (General/Workspaces/Appearance/Profiles/Keys)
+- settings panel: check every page (General/Workspaces/Cloud Sync/Appearance/Profiles/Keys)
   at default and small window sizes — action buttons and switch values must stay
   inside the panel, full labels visible, font picker opens and option clicks apply
 - tabs/splits: focus switching, wheel/touchpad scroll over an unfocused pane
@@ -82,6 +85,11 @@ app on a real display and verify interactively in each program:
   save/apply, session restore across multiple windows; drag each divider of a
   4-pane nested layout while output is streaming and verify the panes resize
   in place (no duplicated/frozen pane or ghost frame) and the PTY grid updates
+- cloud sync: configure a private GitHub repo + fine-grained token, push from
+  one device/instance, check cloud shows device/timestamp, pull on a fresh
+  config directory, open a saved multi-pane/multi-tab workspace and verify each
+  pane's Up-arrow history matches its own prior commands; verify Push warns and
+  overwrites a newer cloud snapshot and Pull warns before overwriting local data
 - persistence: run commands in shells, close the window, reopen and verify both
   colored scrollback history and bash up-arrow history survive; verify separate
   panes keep separate up-arrow histories; verify restored panes reactivate their

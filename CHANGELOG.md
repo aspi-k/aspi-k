@@ -10,6 +10,27 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Cloud Sync (manual GitHub backup/restore)**: added Settings → Cloud Sync
+  with a private-GitHub-repository backend (fine-grained PAT stored in the OS
+  keychain, public repositories rejected, snapshot stored as
+  `aspi-k-sync.toml`). **Push to cloud** overwrites the cloud snapshot with
+  config/profiles, named workspaces with pane IDs preserved and per-pane shell
+  command history; **Pull from cloud** overwrites local settings, workspaces and
+  per-pane history, seeding each restored workspace pane so Up-arrow history
+  works per pane/tab (cross-shell conversion for bash/zsh/PowerShell/fish).
+  Added **Check cloud** status plus Push/Pull badges showing unpushed local
+  changes or a newer cloud backup (with device/timestamp), explicit
+  overwrite-confirmation prompts, and clear warnings that newer cloud backups
+  can still be overwritten by Push. Manual/overwrite-only by design: no
+  automatic sync or merge; live window geometry, active session state, runtime
+  conda/venv state, scrollback output and sync credentials remain local-only.
+  Shell integration scripts now flush zsh history immediately and PSReadLine
+  history incrementally so pushes capture the latest command.
+- **Dependencies**: added `keyring` 4 (OS keychain; pulls `secret-service` for
+  Linux Secret Service) and updated transitive `zbus` 5.19.0 → 5.19.1, fixing
+  RUSTSEC-2026-0724 and removing the temporary `deny.toml`/`.cargo/audit.toml`
+  advisory ignore.
+
 ## [0.3.0] - 2026-12-27
 
 - **Windows support (initial)**: native `x86_64-pc-windows-msvc` support with
