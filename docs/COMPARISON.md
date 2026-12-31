@@ -28,7 +28,8 @@ are welcome.
 - **aspi-k** — sits between the GPU minimalists and the desktop suites: native GPU
   rendering and plain `config.toml`, plus desktop features (profiles, SSH/serial,
   tunnels, file transfers, settings panel, command palette, auto-saved workspaces, sessions,
-  hotkey/tray, auto-update) in one binary and without a JS plugin runtime.
+  hotkey/tray, auto-update, optional private-GitHub Cloud Sync) in one binary and
+  without a JS plugin runtime.
 
 ## Feature map
 
@@ -37,9 +38,10 @@ Legend: ✅ built in · ~ partial, via plugin/external tool/config · ❌ not bu
 Footprint and size columns are deliberately **rough estimates** for one typical
 window/shell — not benchmarks. They vary widely with platform, theme/fonts,
 scrollback, number of tabs, GPU drivers, compositor, cursor blink and background
-load; use them only to compare orders of magnitude. `aspi-k`'s row uses actual
-latest-release measurements on the development host (one idle shell pane, GNOME
-Wayland, 4 s warm-up + 10 s window; see [`PERFORMANCE.md`](PERFORMANCE.md)):
+load; use them only to compare orders of magnitude. `aspi-k`'s row uses the
+latest recorded release measurements (v0.2.1 baseline) on the development host
+(one idle shell pane, GNOME Wayland, 4 s warm-up + 10 s window; see
+[`PERFORMANCE.md`](PERFORMANCE.md)):
 **~110 MB RSS / ~0.3% CPU** (percent of one core), and **~36 MB installed**
 (≈10–16 MB compressed download). Peer RAM/CPU figures are broad estimates;
 only a same-host measurement is comparable.
@@ -52,7 +54,7 @@ not an objective score.
 
 | # | Terminal | Stack | Platforms | Rendering | Idle footprint (RAM · CPU, est.) | Install size (est.) | Tabs & splits | Profiles / remote | Config & settings | Extensibility |
 |---|---|---|---|---|---|---|---|---|---|---|
-| **1** | **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS | GPU (Vulkan/Metal) | ~110 MB · ~0.3% (measured; older range ~80–150 MB / <1%) | ~36 MB installed (≈10–16 MB download) | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
+| **1** | **aspi-k** | Rust + GPUI (wgpu) | Linux, macOS, Windows (initial) | GPU (Vulkan/Metal) | ~110 MB · ~0.3% (measured; older range ~80–150 MB / <1%) | ~36 MB installed (≈10–16 MB download) | ✅ tabs + splits + layout presets | ✅ shell, SSH (jump/tunnels), serial, raw TCP; recursive ssh transfers | `config.toml` hot reload + full settings panel | ❌ no plugin runtime (CLI/IPC + startup commands + triggers + `buff` helper) |
 | **2** | WezTerm | Rust + OpenGL | Linux, macOS, Windows | GPU (OpenGL) | ~80–200 MB · <1% (est.) | ~50–120 MB | ✅ tabs + splits | SSH/domains incl. mux; serial domain | Lua config + command palette | ✅ Lua |
 | **3** | kitty | C + Python + OpenGL | Linux, macOS | GPU (OpenGL) | ~60–150 MB · <1% (est.) | ~30–70 MB | ✅ tabs + splits | profiles/sessions; SSH via `kitten ssh` | text config + themes kitten | ✅ Python kittens |
 | **4** | Ghostty | Zig + Metal/OpenGL | Linux, macOS | GPU (Metal/OpenGL) | ~50–120 MB · <1% (est.) | ~30–70 MB | ✅ tabs + splits | shell + shell integration | text config + native UI pieces | ❌ no plugin runtime |
@@ -90,6 +92,7 @@ docs for exact current details.
 | Theme/font controls: follow OS light/dark, per-style families, Nerd Font symbol maps, OpenType features, minimum contrast | ✅ all built in | ~ basic theme/font config | ✅ extensive theme/font config | ✅/~ GUI/custom config | ✅/~ GUI/config |
 | Kitty keyboard, emoji/ZWJ mode 2027, OSC 66 text sizing, iTerm2 OSC 1337 | ✅ (mode 2027 opt-in; OSC 66 multi-cell editing approximate) | ❌ often minimal | ✅ kitty; ~ WezTerm/Ghostty | ❌/~ varies | ❌/~ varies |
 | **Colored scrollback persistence across restarts** | ✅ built in (`persist_scrollback`; safe SGR colors, 2 MiB/pane cap) | ❌ usually lost on close | ~ varies by app/session tools; not pane-local colored restore by default | ~ some restore sessions/output; varies | ~ plugins/session tools |
+| **Private GitHub Cloud Sync** (one-click GitHub login; config, workspaces, per-pane history; explicit overwrite prompts) | ✅ built in (user-owned private repo, OS keychain, no aspi-k account) | ❌ manual dotfiles/git | ~ manual/git; no built-in pane-history backup | ❌/~ manual export/import | ~ plugins/dotfiles |
 | **Independent per-pane shell history** | ✅ each pane has its own bash/zsh file or fish session, restored with the pane | ❌ shared shell history | ~ via shell config/tmux sessions | ❌/~ shared shell history | ~ per-profile/plugin |
 | **Restore active conda/venv environment** | ✅ default-on: restored panes and named workspaces re-run `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
 | **Rootless self-update for system/.deb installs** | ✅ automatic 24h check + Settings controls; updates to `~/.local/aspi-k`; system launcher re-execs newer copy without sudo | ❌ package manager only | ~ varies by install/script | ❌ package manager/Sparkle | ✅ built-in updater |
@@ -118,6 +121,11 @@ above:
   re-activate `conda activate <env>` or a venv after the prompt appears, before
   profile startup commands, and workspaces retain per-pane history/scrollback and
   shell state.
+- **Optional private-GitHub Cloud Sync with one-click GitHub login** — GitHub
+  OAuth Device Flow (no client secret/backend) stores tokens in the OS keychain
+  and auto-creates a private `aspi-k-settings` repo; manual Push/Pull covers
+  config/profiles, workspaces with pane IDs preserved and per-pane shell history
+  with explicit overwrite prompts. No aspi-k account or hosted service involved.
 - **Automatic checks + rootless in-app updates for `.deb`/system installs** —
   aspi-k checks GitHub Releases every 24h on startup (or on demand from
   Settings), and a package-managed binary under `/usr/bin` can update to
@@ -137,11 +145,13 @@ above:
   Terminal**, **Windows Terminal**, **iTerm2** or **Terminal.app**.
 - Want an extensible IDE-like terminal with JS plugins? **Tabby** or **Hyper**.
 - Want one native GPU binary that already includes profiles, SSH/serial, settings
-  UI, workspaces, session restore, command palette, hotkey/tray and auto-update?
-  That is the niche **aspi-k** targets.
+  UI, workspaces, session restore, command palette, hotkey/tray, auto-update and
+  optional private-GitHub Cloud Sync? That is the niche **aspi-k** targets.
 
 No terminal wins everywhere; aspi-k deliberately does **not** implement a
-plugin/JS runtime, cloud sync, AI assistant, or sixel/kitty inline graphics
-(explicitly excluded as a non-goal), and the macOS builds are not notarised yet.
+plugin/JS runtime, hosted aspi-k accounts, an AI assistant, or sixel/kitty
+inline graphics (explicitly excluded as a non-goal); optional Cloud Sync uses
+the user's own private GitHub repository, and the macOS builds are not notarised
+yet.
 See [ROADMAP.md](../ROADMAP.md) for the current priorities.
 

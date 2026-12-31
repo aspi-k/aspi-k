@@ -32,6 +32,10 @@ hero:
 
 <p class="stat-note">Latest measured release: Linux x86_64, GNOME Wayland, one idle shell pane (4 s warm-up + 10 s window). <a href="/performance/">Methodology &amp; benchmarks →</a></p>
 
+<div class="note-card">
+  <strong>New in v0.4.0:</strong> one-click <strong>Sign in with GitHub</strong> Cloud Sync — auto-provisioned private <code>aspi-k-settings</code> repo, OS-keychain OAuth tokens, and manual Push/Pull of config, profiles, workspaces and per-pane shell history. <a href="https://github.com/aspi-k/aspi-k/releases/tag/v0.4.0">Release notes</a> · <a href="/changelog/">Changelog</a>
+</div>
+
 ## What makes aspi-k different
 
 Built in by default — rare or absent as defaults in other terminals:

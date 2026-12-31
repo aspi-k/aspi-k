@@ -59,9 +59,10 @@ These are built in by default and rare or absent as defaults in other terminals
   activation runs safely after the new prompt, before startup commands). Named
   **workspaces** auto-save their live state (tabs/splits, cwd, env, per-pane
   history and scrollback) and reopen with it via `default_workspace`. Optional
-  **Cloud Sync** pushes/pulls settings, workspaces and per-pane command history
-  to a private GitHub repo with explicit overwrite prompts and new-backup
-  indicators.
+  **Cloud Sync** with one-click **Sign in with GitHub** (OS keychain OAuth
+  tokens, auto-provisioned private `aspi-k-settings` repo) pushes/pulls
+  settings, workspaces and per-pane command history with explicit overwrite
+  prompts and new-backup indicators.
 - **Pointer-targeted panes & solid splits** — wheel/touchpad scrolling affects
   the pane under the cursor (not the focused one); nested split dividers drag
   with correct full-allocation math; pane arrangement presets and auto-saved workspaces included.
@@ -80,8 +81,8 @@ These are built in by default and rare or absent as defaults in other terminals
   mode/link hints, smart selection, per-style fonts/symbol maps/minimum contrast,
   follow-system light/dark themes, session logging/export, global hotkey/tray.
 - **Focused scope** — English-only; deliberately no plugin runtime, hosted
-  account/AI services, or Sixel/Kitty inline graphics. Initial Windows support is available in
-  v0.3.0 (build, ConPTY, PowerShell integration, IPC, updater and packaging; see
+  account/AI services, or Sixel/Kitty inline graphics. Initial Windows support is available
+  (shipped in v0.3.0: build, ConPTY, PowerShell integration, IPC, updater and packaging; see
   [`docs/PLATFORM.md`](docs/PLATFORM.md) for remaining polish). See
   [Not included and known limitations](docs/FEATURES.md#not-included-and-known-limitations).
 
