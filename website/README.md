@@ -102,8 +102,9 @@ your personal mail account unless you configure an SMTP/mail provider.
 
 ## Static assets and metadata
 
+- `public/banner.png` — wide 4:1 brand banner (README header and social assets)
 - `public/screenshot.png` — real 4-pane workspace screenshot
-- `public/og.png` — 1200×630 OpenGraph/Twitter preview
+- `public/og.png` — 1200×630 OpenGraph/Twitter preview (v0.4.0 banner + workspace)
 - `public/favicon.png`, `public/logo.png`, `src/assets/logo.png` — app icon assets
 - `public/robots.txt` — sitemap reference
 - `public/.well-known/security.txt` — security contact (matches `SECURITY.md`)
