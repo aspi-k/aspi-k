@@ -10,6 +10,10 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
+- **Dependencies**: updated `zbus` 5.19.1 → 5.19.2 and 6.9.0 → 6.10.0,
+  `zvariant` 5.15.1 → 5.15.2 (and companions), fixing RUSTSEC-2026-0740 and
+  RUSTSEC-2026-0741.
+
 ## [0.4.0] - 2026-12-29
 
 - **Cloud Sync one-click GitHub login**: added **Sign in with GitHub** via
