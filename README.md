@@ -1,6 +1,6 @@
 <div align="center">
 
-# aspi-k
+<img src="website/public/banner.png" alt="aspi-k — Native GPU Terminal · Rust + GPUI" width="100%">
 
 **A GPU-accelerated terminal emulator in Rust, built on GPUI.**
 
