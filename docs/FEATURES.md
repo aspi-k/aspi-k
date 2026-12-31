@@ -271,8 +271,9 @@ Serial profiles open `/dev/tty*`/COM-style devices directly.
   integration/CLI IPC/updater/packaging/hotkey/tray/notifications/Start Menu
   shipped in v0.3.0 — see [`PLATFORM.md`](PLATFORM.md)).
 - Inline graphics (Sixel/Kitty/iTerm2), plugin runtimes, hosted aspi-k
-  accounts/cloud sync, AI services. (Optional manual backup/sync to a user-owned
-  private GitHub repository is supported via Settings → Cloud Sync.)
+  accounts/hosted cloud service, AI services. (Optional backup/sync to a
+  user-owned private GitHub repository, including one-click GitHub login, is
+  supported via Settings → Cloud Sync.)
 
 ### Known limitations
 

@@ -312,3 +312,38 @@ current `main`. No sudo/passwordless package installation available.
   remains a basic fallback and taskbar progress remains pending.
 - macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
   configured; none were available for this run.
+
+## v0.4.0 release verification — 2026-12-29
+
+- Tag `v0.4.0` pushed; Release workflow succeeded and published
+  https://github.com/aspi-k/aspi-k/releases/tag/v0.4.0 (not draft/prerelease).
+- PR #157 CI passed on Ubuntu, macOS and `windows-latest`; local
+  `cargo test --workspace --locked` (316 tests: app 116, config 41, pty 11,
+  themes 12, view 14, vt 116, vt integration 6), `cargo fmt --all --check`,
+  `cargo clippy --workspace --all-targets --locked -- -D warnings` and
+  `packaging/smoke.sh target/release/aspi-k` passed.
+- Release workflow built and published Linux x86_64, macOS arm64/x86_64 and
+  Windows x86_64 assets, shell/PowerShell installers, source tarball, checksums
+  and `dist-manifest.json`. The first two `Release packages` runs had the macOS
+  DMG job cancelled while queued (no runner assigned); rerunning the workflow
+  assigned a runner and published both DMGs.
+- Release assets published:
+  - `aspi-k-x86_64-unknown-linux-gnu.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-apple-darwin.tar.xz`, `aspi-k-aarch64-apple-darwin.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-pc-windows-msvc.zip` + `.sha256`
+  - `aspi-k-installer.sh`, `aspi-k-installer.ps1`
+  - `aspi-k_0.4.0_amd64.deb` + `.sha256`
+  - `aspi-k-0.4.0-x86_64.AppImage` + `.sha256`
+  - `aspi-k-0.4.0-x86_64.dmg`, `aspi-k-0.4.0-arm64.dmg` + `.sha256`
+  - `sha256.sum`, `dist-manifest.json`, source tarball + `.sha256`
+- Installed local Linux release binary reports `aspi-k 0.4.0`; live
+  `aspi-k --check-updates` reports `aspi-k 0.4.0 is up to date`.
+- Local Cloud Sync tests cover snapshot TOML/content-hash round-trips,
+  GitHub repo-reference parsing, OAuth Device Flow token/error parsing,
+  rotating refresh-token responses, auto-repo private/default-branch parsing,
+  shell-history conversion and synced-seed materialization. Real-device OAuth
+  consent/private-repo creation remains part of the manual smoke matrix above.
+- Windows GUI/shell behavior still needs real-hardware manual validation; cmd.exe
+  remains a basic fallback and taskbar progress remains pending.
+- macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
+  configured; none were available for this run.
