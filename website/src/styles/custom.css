@@ -97,6 +97,17 @@
   margin-top: 0.85rem;
 }
 
+/* Starlight adds a top margin to every non-inline sibling inside markdown
+   content; reset it for card children so the first card in each grid does not
+   end up taller than its neighbours. */
+.stat-grid > *,
+.feature-grid > *,
+.doc-grid > *,
+.install-grid > * {
+  margin: 0;
+  min-width: 0;
+}
+
 .feature-card,
 .doc-card,
 .install-card,
