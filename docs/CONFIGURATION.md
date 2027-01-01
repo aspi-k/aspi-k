@@ -127,9 +127,11 @@ on Windows):
   permissions, capped, controlled by `persist_scrollback`)
 - `history/` — per-pane bash/zsh/PowerShell history files (seeded once from the
   user's existing history, controlled by `separate_pane_history`; fish uses
-  per-pane fish history sessions). Cloud Pull writes portable
-  `<pane-id>.synced_history` seeds that are materialized into the shell-specific
-  history file when that pane next spawns, then consumed.
+  per-pane fish history sessions). Cloud review/Pull writes portable
+  `<pane-id>.synced_history` seeds for restored panes that are materialized into
+  the shell-specific history file when that pane next spawns, then consumed;
+  accepted history updates for already-open panes are merged directly into their
+  shell history files.
 - `windows/window-N` — saved state + geometry of secondary windows
 - `workspaces` — named persistent workspaces (`workspace "name"` followed by
   `tab (...)` tree lines). Each workspace auto-saves its latest live state
@@ -142,8 +144,11 @@ on Windows):
   export/import strips runtime state for portability. Legacy `layouts` files and
   `default_layout` configs are migrated automatically (old layouts get stable
   pane ids on first load; activate any env once to capture it)
-- `cloud_sync.toml` — local-only Cloud Sync repo/branch and last-seen remote
-  metadata (never synced; GitHub PAT lives in the OS keychain)
+- `cloud_sync.toml` — local-only Cloud Sync repo/branch, last-seen remote and
+  reviewed snapshot metadata (never synced; GitHub PAT lives in the OS keychain)
+- `cloud_sync_base.toml` — local-only base snapshot (last reviewed/synced cloud
+  copy) used for three-way workspace/tab/pane diffs and deletion detection;
+  owner-only permissions, never synced, cleared on sign-out/repo change
 - `update-check` — Unix timestamp of the last update check (24h throttle)
 
 In-app updates from non-writable system installs use a separate user-local copy
@@ -244,16 +249,15 @@ Click **Sign in with GitHub** once per device:
 4. aspi-k finds or creates a **private** repository named `aspi-k-settings`
    under the signed-in account, detects its default branch, saves repo/branch
    in local `cloud_sync.toml`, and checks the cloud snapshot.
-5. If the cloud is empty, aspi-k automatically pushes the initial backup. On a
-   fresh install with an existing cloud snapshot it automatically pulls and
-   restores; if local settings already exist, it shows the `New cloud backup`
-   indicator instead of overwriting silently.
+5. If the cloud is empty, aspi-k pushes the initial backup. On a fresh install
+   with an existing cloud snapshot it fetches the backup and opens the review
+   popup as a full restore (accept to restore, untick and apply to skip).
 
 **Sign out** removes the GitHub credential from the OS keychain and clears
-Cloud Sync configuration on this device (local settings and the remote repo are
-not deleted). **Advanced…** remains available for a custom repo/branch or a
-fine-grained PAT with **Contents: Read and write**; public repositories are
-rejected.
+Cloud Sync configuration, last-sync metadata and the local base snapshot on this
+device (local settings and the remote repo are not deleted). **Advanced…**
+remains available for a custom repo/branch or a fine-grained PAT with
+**Contents: Read and write**; public repositories are rejected.
 
 The repo stores a single snapshot file `aspi-k-sync.toml` containing:
 
@@ -261,20 +265,58 @@ The repo stores a single snapshot file `aspi-k-sync.toml` containing:
 - named workspaces with pane IDs preserved (detected conda/venv state stripped)
 - per-pane shell command history keyed by pane ID (bash/zsh/PowerShell/fish)
 
-`Push to cloud` overwrites the cloud snapshot with this device's data.
-`Pull from cloud` overwrites local config, workspaces and workspace pane history;
-new/restarted workspace panes seed their shell history from the pulled commands
-so Up-arrow works per pane. `Check cloud` refreshes the cloud snapshot
-device/time/revision; the Push/Pull buttons show `Local changes` and
-`New cloud backup` badges when relevant. Push is still allowed when cloud has a
-newer backup, but its confirmation prompt warns that the cloud copy will be
-overwritten; Pull's prompt warns that unpushed local changes will be lost.
-There is no automatic sync and no merge/conflict resolution. Active session and
-window geometry, runtime conda/venv state, terminal scrollback output, shell RC
-files/integration installation, external theme files/fonts, and sync
-credentials/state are not synced. Snapshots can include sensitive profile
-`env`/`startup_commands` values and command history; pulled startup commands can
-execute automatically in new shells, so only use a private repository you own.
+### Review-based sync
+
+Every configured device keeps a local base snapshot (`cloud_sync_base.toml`)
+of the last cloud copy it reviewed or synced. On startup (after a short delay)
+and whenever Settings → Cloud Sync is opened or **Check cloud** is clicked,
+aspi-k checks for a newer cloud snapshot. If changes exist, a review popup opens
+showing them in a tree:
+
+- **Settings & profiles** — accept cloud config or keep local
+- **Workspace** additions/deletions/changes
+- **Tab** additions/deletions/title changes inside a workspace
+- **Pane** additions/deletions/metadata changes and command-history updates
+- **Conflicts** (both sides changed the same item) are highlighted and default
+  to keeping local; **deletions default to off** so they can be reviewed before
+  anything is removed
+- **Full restore** is offered when this device has no local base snapshot;
+  accepting replaces local config/workspaces/history with the cloud copy
+
+Click a row to toggle it, use **Accept all** / **Reject all**, then **Apply
+selected**. Nothing is applied until that action. Accepted new panes are
+inserted by splitting an existing pane in the tab; accepted panes/tabs/workspaces
+are saved to the workspace store and appear when the workspace is reopened or
+switched to (active workspace auto-save is detached when that workspace changes
+so it cannot overwrite the reviewed result). Per-pane command histories are
+merged three-way (append-only semantics with base anchoring at the 5000-command
+cap) and materialized into the shell-specific history files; startup commands in
+accepted profiles can run automatically in new shells, so only use a private
+repository you own.
+
+`Push to cloud` checks the remote snapshot first: if the cloud changed since
+this device last reviewed/synced it, the same review popup opens
+(`Overwrite cloud` is available there for an explicit force push). A concurrent
+change during the upload returns a conflict instead of silently overwriting.
+`Pull from cloud` always fetches a fresh review plan instead of overwriting
+local state directly. The Push/Pull buttons show `Local changes` and
+`New cloud backup` badges; `Check cloud` refreshes snapshot device/time/revision.
+Rejected cloud changes are remembered for that remote snapshot so startup does
+not re-prompt until the cloud changes again.
+
+Before closing the primary window, if there are unpushed structural local
+changes (workspace/tab/pane additions or deletions, settings) or a pending
+cloud review, a **Review before closing** popup lists them and offers **Push and
+close**, **Close without pushing**, **Cancel**, and **Restore deleted** when
+local deletions exist (restores from the local base snapshot, preserving local
+additions). Pure shell-history changes alone do not trigger the close popup.
+
+There is still no automatic apply, automatic push or automatic merge; sync is
+always initiated by the user (check-on-startup only shows the review popup).
+Active session and window geometry, runtime conda/venv state, terminal
+scrollback output, shell RC files/integration installation, external theme
+files/fonts, and sync credentials/state are not synced. Snapshots can include
+sensitive profile `env`/`startup_commands` values and command history.
 
 ## CLI flags and IPC
 

@@ -257,7 +257,7 @@ pub fn remove_pane_history_files_in(dir: &Path, id: &str) {
     remove_synced_history_in(dir, id);
 }
 
-fn format_plain_history(extension: &str, commands: &[String]) -> Vec<u8> {
+pub(crate) fn format_plain_history(extension: &str, commands: &[String]) -> Vec<u8> {
     let mut out = String::new();
     for command in commands {
         let line = command.replace('\r', "");

@@ -126,31 +126,38 @@ The current implementation covers the following with the test suite:
   its per-pane history, scrollback and conda/venv state; workspace-referenced
   state files are preserved across quit cleanup (export/import strips runtime
   state for portability).
-- **Cloud Sync (private GitHub repo)** — Settings → Cloud Sync backs up
-  `config.toml` (settings/profiles), named workspaces with pane IDs preserved
-  and per-pane shell command history to a single `aspi-k-sync.toml` snapshot in
-  a user-owned **private** GitHub repository (GitHub API via `curl`, no Git
-  installation needed). Primary setup is one-click **Sign in with GitHub**
-  (GitHub OAuth Device Flow with the public aspi-k OAuth App client ID; no
-  client secret/backend): the app stores access + rotating refresh tokens in
-  the OS keychain, auto-refreshes them, provisions/reuses a private
-  `aspi-k-settings` repo with its default branch, and auto-pushes on an empty
-  cloud or auto-pulls on a fresh install; existing local settings show the
-  cloud-backup indicator instead of being overwritten silently. **Sign out**
-  removes the keychain credential and local sync config while leaving local
-  data and the remote repo untouched. **Advanced…** keeps custom repo/branch +
-  fine-grained PAT setup (public repos rejected). **Push to cloud** overwrites the
-  cloud snapshot; **Pull from cloud** overwrites local config, workspaces and
-  per-pane history, then seeds each workspace pane's shell history when it next
-  spawns so Up-arrow works per pane in its tab (bash/zsh/PowerShell/fish formats
-  are converted from the portable command list). **Check cloud** shows snapshot
-  device/time/revision and buttons gain `Local changes` / `New cloud backup`
-  badges; Push stays allowed when cloud is newer but its confirmation prompt
-  warns and offers **Overwrite cloud** vs **Overwrite local** for Pull. No
-  automatic sync or merge; backend settings and last-sync state live locally in
-  `cloud_sync.toml`, credentials in the OS keychain, and active session/window
-  geometry, runtime conda/venv state, scrollback output and shell RC files stay
-  local-only.
+- **Cloud Sync (private GitHub repo, review-based)** — Settings → Cloud Sync
+  backs up `config.toml` (settings/profiles), named workspaces with pane IDs
+  preserved and per-pane shell command history to a single `aspi-k-sync.toml`
+  snapshot in a user-owned **private** GitHub repository (GitHub API via `curl`,
+  no Git installation needed). One-click **Sign in with GitHub** (OAuth Device
+  Flow with public client ID; tokens in OS keychain with rotating refresh,
+  auto-provisioned private `aspi-k-settings` repo) and **Advanced…**
+  custom repo/branch + fine-grained PAT setup (public repos rejected); **Sign
+  out** removes keychain credential and local sync config/base. Startup checks,
+  **Check cloud** and **Pull from cloud** build a review plan against a local
+  base snapshot (`cloud_sync_base.toml`) and open a single popup showing cloud
+  changes at **Settings / workspace / tab / pane** granularity: additions,
+  modifications, deletions (off by default), conflicts (keep local by default)
+  and command-history updates. Rows are ticked/unticked individually (or
+  Accept all / Reject all) and **Apply selected** applies only the chosen
+  items; new panes are inserted by splitting an existing pane, workspace/tab
+  deletions remove local items/history, and per-pane history merges append-only
+  command lists with base-anchored truncation handling. No local base means a
+  full-restore item with summary. **Push to cloud** checks for concurrent cloud
+  changes before overwriting and opens the same review on conflict (with an
+  explicit **Overwrite cloud** force path); a 409 during upload reports a
+  conflict rather than silently overwriting. Snapshot status shows
+  device/time/revision and Push/Pull badges (`Local changes`, `New cloud
+  backup`); rejected remote snapshots are remembered so startup does not
+  re-prompt until cloud changes again. Before closing, structural local
+  changes/deletions or pending cloud review trigger a **Review before closing**
+  popup with Push and close / Close without pushing / Cancel / Restore deleted
+  from base. Backend settings/base/credentials remain local-only; active
+  session/window geometry, runtime conda/venv state, scrollback output and shell
+  RC files are not synced. Still no automatic push/apply/merge; snapshots can
+  contain sensitive profile env/startup commands and history, so private repos
+  only.
 - **Session logging & scrollback export** — palette **Start/Stop session logging**
   writes raw pane output to `<config-dir>/logs/aspi-k-<timestamp>-<pid>.log` (tab
   shows a `REC` badge); **Export scrollback to file…** writes the full
