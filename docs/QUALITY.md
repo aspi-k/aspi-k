@@ -347,3 +347,42 @@ current `main`. No sudo/passwordless package installation available.
   remains a basic fallback and taskbar progress remains pending.
 - macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
   configured; none were available for this run.
+
+## v0.5.0 release verification — 2027-01-01
+
+- Tag `v0.5.0` pushed; Release workflow succeeded and published
+  https://github.com/aspi-k/aspi-k/releases/tag/v0.5.0 (not draft/prerelease).
+  The first release run had `aarch64-apple-darwin` cancelled while waiting for a
+  macOS runner; rerunning the failed job assigned a runner and completed.
+- PR #160 CI passed on Ubuntu, macOS and `windows-latest` (the first macOS test
+  job was cancelled while queued and passed on rerun); local
+  `cargo test --workspace --locked` (326 tests: app 126, config 41, pty 11,
+  themes 12, view 14, vt 116, vt integration 6),
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo fmt --all -- --check`, `cargo deny --all-features check`,
+  `cargo audit`, `npm run build --prefix website`,
+  `appstreamcli validate --no-net packaging/com.aspik.terminal.metainfo.xml` and
+  `desktop-file-validate packaging/aspi-k.desktop` passed. `cargo deny`/`audit`
+  required updating `zbus` to 5.19.3/6.12.0 and `zgvariant` to 2.1.0 for
+  RUSTSEC-2026-0751/0752.
+- `Release packages` workflow dispatched for `v0.5.0`; both `deb + AppImage`
+  and `dmg` jobs succeeded.
+- Release assets published:
+  - `aspi-k-x86_64-unknown-linux-gnu.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-apple-darwin.tar.xz`, `aspi-k-aarch64-apple-darwin.tar.xz` + `.sha256`
+  - `aspi-k-x86_64-pc-windows-msvc.zip` + `.sha256`
+  - `aspi-k-installer.sh`, `aspi-k-installer.ps1`
+  - `aspi-k_0.5.0_amd64.deb` + `.sha256`
+  - `aspi-k-0.5.0-x86_64.AppImage` + `.sha256`
+  - `aspi-k-0.5.0-x86_64.dmg`, `aspi-k-0.5.0-arm64.dmg` + `.sha256`
+  - `sha256.sum`, source tarball + `.sha256`
+- Review-based Cloud Sync tests cover base-missing full restore, selective
+  workspace/tab/pane add/delete/config/title apply, conflict defaults,
+  off-by-default deletions, shell_env preservation, seeded/live history
+  materialization, three-way/base-anchored merge including the 5000-command cap,
+  and restore-deleted-from-base. Real-device GitHub OAuth/private-repo and
+  multi-device GUI smoke remains part of the manual matrix.
+- Windows GUI/shell behavior still needs real-hardware manual validation; cmd.exe
+  remains a basic fallback and taskbar progress remains pending.
+- macOS DMGs remain unsigned unless Apple signing/notarisation credentials are
+  configured; none were available for this run.
