@@ -10,9 +10,56 @@ via `git-cliff` and hand-curated before release.
 
 ## [Unreleased]
 
-- **Dependencies**: updated `zbus` 5.19.1 → 5.19.2 and 6.9.0 → 6.10.0,
-  `zvariant` 5.15.1 → 5.15.2 (and companions), fixing RUSTSEC-2026-0740 and
-  RUSTSEC-2026-0741.
+## [0.5.0] - 2027-01-01
+
+- **Review-based Cloud Sync**: replaced overwrite-only Pull/first-open restore
+  with a single review popup built against a new local-only base snapshot
+  (`cloud_sync_base.toml`, owner-only, never synced, cleared on sign-out/repo
+  change). Startup checks (async after launch), Settings → Cloud Sync checks
+  and **Pull from cloud** now fetch the cloud copy and present changes at
+  **Settings / workspace / tab / pane** granularity. Rows show Added / Modified
+  / Deleted badges and Conflicts, can be ticked/unticked individually or with
+  **Accept all** / **Reject all**, and **Apply selected** applies only chosen
+  items: new workspaces/tabs are added, new panes are inserted by splitting an
+  existing pane (mirroring the cloud split direction/anchor when present), pane
+  metadata updates preserve local conda/venv `shell_env`, and accepted
+  workspace/tab/pane deletions remove local items and their per-pane history.
+  Deletions default off and conflicts default keep-local; rejected remote
+  snapshots are remembered so startup does not re-prompt until the cloud
+  changes. Devices without a local base get a summarized **Full cloud backup**
+  restore item. No local base migration synthesizes one when the local snapshot
+  matches the last synced id.
+- **Three-way per-pane history merge**: command history is merged against the
+  base snapshot rather than overwritten. Append-only updates keep local and
+  cloud commands, duplicate junction commands are avoided, and base anchoring
+  handles histories trimmed at the 5000-command cap. Updates for currently open
+  panes are materialized directly into their shell history files (including
+  fish) so live shells keep appending; restored/seeded panes still consume
+  `.synced_history` seeds on next spawn. Cloud-restored seeds now materialize
+  even when `separate_pane_history = false`.
+- **Safe Push and conflict handling**: **Push to cloud** checks the remote
+  snapshot before overwriting; if cloud changed since this device's last
+  reviewed/synced snapshot, the review popup opens with an explicit
+  **Overwrite cloud** force option instead of silently overwriting. A 409 during
+  the upload returns a conflict error (only explicit force pushes retry),
+  `save_base` writes atomically and errors are reported, and successful
+  Push/Pull/review-apply update local base/state metadata.
+- **Pre-close review**: closing the primary window with unpushed structural
+  local changes (settings, workspace/tab/pane additions/deletions) or a pending
+  cloud review opens **Review before closing** with **Push and close**,
+  **Close without pushing**, **Cancel**, and **Restore deleted** (restores
+  locally deleted workspaces/tabs/panes from the base snapshot while preserving
+  local additions). Pure shell-history-only changes do not trigger the close
+  prompt. Active workspace auto-save is detached only when that workspace's
+  reviewed result changed.
+- **Sign-in/check fixes**: failed sign-in cloud checks are no longer recorded as
+  a successful empty-cloud check, and status/check handling understands the
+  remembered reviewed remote snapshot.
+- **Dependencies**: updated `zbus` 5.19.2 → 5.19.3 and 6.10.0 → 6.12.0
+  (with `zbus_macros` 5.19.3/6.12.0, `zbus_utils` 6.3.0) and `zgvariant`
+  2.0.0 → 2.1.0, fixing RUSTSEC-2026-0752 and RUSTSEC-2026-0751 (after the
+  earlier zbus 5.19.2/6.10.0 and zvariant 5.15.2 updates for RUSTSEC-2026-0740
+  and RUSTSEC-2026-0741).
 
 ## [0.4.0] - 2026-12-29
 

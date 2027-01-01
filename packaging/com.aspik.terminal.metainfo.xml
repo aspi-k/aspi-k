@@ -38,6 +38,11 @@
     <binary>buff</binary>
   </provides>
   <releases>
+    <release version="0.5.0" date="2027-01-01">
+      <description>
+        <p>Feature release: review-based Cloud Sync with local base snapshot, startup and pre-close review popups, selective workspace/tab/pane additions, edits and deletions, three-way per-pane history merge, pre-push conflict review with explicit force overwrite, and full-backup restore on fresh devices.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-29">
       <description>
         <p>Feature release: Cloud Sync with one-click GitHub OAuth Device Flow login, automatic private aspi-k-settings repository creation, OS keychain token storage with rotating refresh tokens, manual Push/Pull backup/restore of config/profiles, named workspaces with pane IDs preserved and per-pane shell command history, cloud status indicators and overwrite confirmations.</p>

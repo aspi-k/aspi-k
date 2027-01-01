@@ -18,11 +18,11 @@ Tabs · splits · profiles · themes · workspaces · session persistence — wi
 
 > ## Status
 >
-> **Latest release: v0.4.0** — [website](https://aspi-k.com) ·
+> **Latest release: v0.5.0** — [website](https://aspi-k.com) ·
 > [release notes](https://github.com/aspi-k/aspi-k/releases/latest) ·
 > [changelog](https://aspi-k.com/changelog/) (Linux/macOS/Windows builds,
 > `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer;
-> includes one-click GitHub Cloud Sync). Alpha software: expect rough edges and
+> includes one-click GitHub Cloud Sync with review-based selective sync). Alpha software: expect rough edges and
 > missing advanced emulator features. Read [`ARCHITECTURE.md`](ARCHITECTURE.md)
 > or pick up a [`good first issue`](https://github.com/aspi-k/aspi-k/labels/good%20first%20issue).
 > If aspi-k doesn't fit your workflow, the [comparison](https://aspi-k.com/comparison/)
@@ -60,9 +60,10 @@ These are built in by default and rare or absent as defaults in other terminals
   **workspaces** auto-save their live state (tabs/splits, cwd, env, per-pane
   history and scrollback) and reopen with it via `default_workspace`. Optional
   **Cloud Sync** with one-click **Sign in with GitHub** (OS keychain OAuth
-  tokens, auto-provisioned private `aspi-k-settings` repo) pushes/pulls
-  settings, workspaces and per-pane command history with explicit overwrite
-  prompts and new-backup indicators.
+  tokens, auto-provisioned private `aspi-k-settings` repo) reviews cloud
+  workspace/tab/pane changes at startup and before closing, lets you
+  tick/untick additions, edits and deletions before applying, merges per-pane
+  command history, and checks for concurrent cloud changes before Push.
 - **Pointer-targeted panes & solid splits** — wheel/touchpad scrolling affects
   the pane under the cursor (not the focused one); nested split dividers drag
   with correct full-allocation math; pane arrangement presets and auto-saved workspaces included.

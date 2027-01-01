@@ -3,9 +3,12 @@
 This file is the authoritative public roadmap. Dates are deliberately absent —
 sequence, not schedule.
 
-> **v0.4.0 is released** (Linux/macOS/Windows builds, `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer).
-> Feature scope is frozen after v0.4.0 (Cloud Sync); maintenance is bug fixes/regression tests only. Sixel/
-> Kitty graphics and the removed items below are explicitly out of scope.
+> **v0.5.0 is released** (Linux/macOS/Windows builds, `.deb`, `.AppImage`, `.dmg`, Windows zip/PowerShell installer, shell installer).
+> v0.5.0 delivers review-based Cloud Sync (base snapshot, startup/pre-close
+> review popups, selective workspace/tab/pane apply, three-way history merge and
+> pre-push conflict review). Feature scope remains frozen; maintenance is bug
+> fixes/regression tests only. Sixel/Kitty graphics and the removed items below
+> are explicitly out of scope.
 
 ## Done
 
@@ -72,6 +75,7 @@ sequence, not schedule.
 | **BG. Cloud Sync** | Manual Push/Pull backup to a private GitHub repo (fine-grained PAT in OS keychain), config/profiles + portable workspaces + per-pane shell history with pane IDs preserved, cross-shell history seeding, Check cloud status, local-changes/new-cloud-backup button badges, explicit overwrite confirmations, no auto-sync/merge |
 | **BH. One-click GitHub login** | GitHub OAuth Device Flow (public client ID, no backend), OS keychain access + rotating refresh tokens with auto-refresh, automatic private `aspi-k-settings` repo creation/reuse and default-branch detection, auto initial Push/empty cloud and fresh-install Pull, Sign out, Advanced custom repo/PAT fallback |
 | **BI. v0.4.0 Cloud Sync release** | ✅ Manual private-GitHub-repo Push/Pull Cloud Sync (config/profiles + portable workspaces preserving pane IDs + per-pane shell history with cross-shell seeding, status badges, overwrite prompts) plus one-click GitHub OAuth login, auto repo provisioning/refresh tokens, Sign out and Advanced PAT fallback |
+| **BJ. v0.5.0 review-based Cloud Sync release** | ✅ Local base snapshot, startup/manual/Pull review popup with selective Settings/workspace/tab/pane items, conflicts and off-by-default deletions, tree-level apply with split-pane insertion and shell_env preservation, three-way history merge (live-pane direct materialization), pre-push conflict review + force path/409 conflict handling, pre-close review with restore-deleted, full-restore fresh-device flow |
 
 ## Final plan — scope locked after rows O–AZ
 
