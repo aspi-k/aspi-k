@@ -53,7 +53,10 @@ Automated robustness coverage includes:
   OAuth Device Flow device-code/token parsing, rotating refresh-token response
   parsing, OAuth error mapping, auto-repo private/default-branch parsing,
   shell-history parsing/formatting (bash/zsh/PowerShell/fish), per-pane history
-  preservation/replacement and synced-seed materialization
+  preservation/replacement and synced-seed materialization, local-base review
+  plans (full restore, selective config/workspace/tab/pane apply, conflicts,
+  off-by-default deletions, shell_env preservation, restore-deleted) and
+  three-way/base-anchored history merges including the 5000-command cap
 
 ## Real-application smoke matrix
 
@@ -88,11 +91,14 @@ app on a real display and verify interactively in each program:
   4-pane nested layout while output is streaming and verify the panes resize
   in place (no duplicated/frozen pane or ghost frame) and the PTY grid updates
 - cloud sync: sign in with GitHub Device Flow once, verify private
-  `aspi-k-settings` repo auto-creation/branch detection and automatic initial
-  Push on empty cloud; on a fresh config directory verify automatic Pull and
-  per-pane Up-arrow history in saved workspaces; verify advanced custom
-  repo/PAT setup, Check cloud status/badges, Sign out and Push/Pull overwrite
-  warnings; verify token refresh works after expiry/restart where testable
+  `aspi-k-settings` repo auto-creation/branch detection and initial Push on
+  empty cloud; on a fresh config directory verify the full-restore review
+  popup, selective workspace/tab/pane tick/untick and per-pane Up-arrow history
+  in saved workspaces; verify startup/manual review popups, conflicts and
+  off-by-default deletions, live-pane history merge, Push conflict review /
+  Overwrite cloud force path, pre-close push/close/restore-deleted popup,
+  advanced custom repo/PAT setup, Check cloud status/badges, Sign out, and
+  token refresh after expiry/restart where testable
 - persistence: run commands in shells, close the window, reopen and verify both
   colored scrollback history and bash up-arrow history survive; verify separate
   panes keep separate up-arrow histories; verify restored panes reactivate their
@@ -137,9 +143,9 @@ Manual package/release checks:
 
 ```bash
 # Debian package inspection
-packaging/build-deb.sh target/release/aspi-k 0.4.0 /tmp/aspi-k-pkg
-dpkg-deb -I /tmp/aspi-k-pkg/aspi-k_0.4.0_amd64.deb
-dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.4.0_amd64.deb
+packaging/build-deb.sh target/release/aspi-k 0.5.0 /tmp/aspi-k-pkg
+dpkg-deb -I /tmp/aspi-k-pkg/aspi-k_0.5.0_amd64.deb
+dpkg-deb -c /tmp/aspi-k-pkg/aspi-k_0.5.0_amd64.deb
 
 # Live update check against GitHub Releases
 target/release/aspi-k --check-updates

@@ -92,7 +92,7 @@ docs for exact current details.
 | Theme/font controls: follow OS light/dark, per-style families, Nerd Font symbol maps, OpenType features, minimum contrast | ✅ all built in | ~ basic theme/font config | ✅ extensive theme/font config | ✅/~ GUI/custom config | ✅/~ GUI/config |
 | Kitty keyboard, emoji/ZWJ mode 2027, OSC 66 text sizing, iTerm2 OSC 1337 | ✅ (mode 2027 opt-in; OSC 66 multi-cell editing approximate) | ❌ often minimal | ✅ kitty; ~ WezTerm/Ghostty | ❌/~ varies | ❌/~ varies |
 | **Colored scrollback persistence across restarts** | ✅ built in (`persist_scrollback`; safe SGR colors, 2 MiB/pane cap) | ❌ usually lost on close | ~ varies by app/session tools; not pane-local colored restore by default | ~ some restore sessions/output; varies | ~ plugins/session tools |
-| **Private GitHub Cloud Sync** (one-click GitHub login; config, workspaces, per-pane history; explicit overwrite prompts) | ✅ built in (user-owned private repo, OS keychain, no aspi-k account) | ❌ manual dotfiles/git | ~ manual/git; no built-in pane-history backup | ❌/~ manual export/import | ~ plugins/dotfiles |
+| **Private GitHub Cloud Sync** (one-click GitHub login; review-based selective workspace/tab/pane apply; config, per-pane history; pre-push conflict review) | ✅ built in (user-owned private repo, OS keychain, no aspi-k account) | ❌ manual dotfiles/git | ~ manual/git; no built-in pane-history backup | ❌/~ manual export/import | ~ plugins/dotfiles |
 | **Independent per-pane shell history** | ✅ each pane has its own bash/zsh file or fish session, restored with the pane | ❌ shared shell history | ~ via shell config/tmux sessions | ❌/~ shared shell history | ~ per-profile/plugin |
 | **Restore active conda/venv environment** | ✅ default-on: restored panes and named workspaces re-run `conda activate` / venv activation after prompt | ❌ manual shell config | ~ manual shell/tmux startup commands | ~ manual shell config | ~ manual/plugin |
 | **Rootless self-update for system/.deb installs** | ✅ automatic 24h check + Settings controls; updates to `~/.local/aspi-k`; system launcher re-execs newer copy without sudo | ❌ package manager only | ~ varies by install/script | ❌ package manager/Sparkle | ✅ built-in updater |
@@ -123,9 +123,12 @@ above:
   shell state.
 - **Optional private-GitHub Cloud Sync with one-click GitHub login** — GitHub
   OAuth Device Flow (no client secret/backend) stores tokens in the OS keychain
-  and auto-creates a private `aspi-k-settings` repo; manual Push/Pull covers
-  config/profiles, workspaces with pane IDs preserved and per-pane shell history
-  with explicit overwrite prompts. No aspi-k account or hosted service involved.
+  and auto-creates a private `aspi-k-settings` repo; startup, Pull and
+  Push-conflict review popups show selective Settings/workspace/tab/pane
+  additions, edits and off-by-default deletions, preserve local conda/venv
+  state and merge per-pane history three-way; a pre-close review covers
+  unpushed local changes/deletions. No aspi-k account or hosted service
+  involved.
 - **Automatic checks + rootless in-app updates for `.deb`/system installs** —
   aspi-k checks GitHub Releases every 24h on startup (or on demand from
   Settings), and a package-managed binary under `/usr/bin` can update to
