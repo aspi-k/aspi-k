@@ -45,8 +45,8 @@ browser runtime.
   controls, output triggers, workspaces and session restore — without a JavaScript/
   WASM plugin runtime.
 - **Yours.** No aspi-k account, no telemetry, no hosted cloud dependency; plain
-  `config.toml` plus a settings panel for discoverability, and optional manual
-  backup/sync through your own private GitHub repository.
+  `config.toml` plus a settings panel for discoverability, and optional
+  review-based sync through your own private GitHub repository.
 
 ## What makes aspi-k different
 
@@ -95,7 +95,7 @@ These are built in by default and rare or absent as defaults in other terminals
 | Copy output without fighting the mouse | Drag selection, smart double-click/triple-click, keyboard copy mode, link/path hints, PRIMARY selection and middle-click paste |
 | Organize lots of work | Tabs, splits, draggable dividers, pane arrangement presets, auto-saved named workspaces, session/window restore, tab colours/positions |
 | Keep state across restarts | Workspace/session restore with **colored per-pane scrollback**, independent **per-pane up-arrow shell history**, saved cwd, and default-on **conda/venv reactivation** in restored panes |
-| Sync settings between machines | One-click **Sign in with GitHub** auto-creates/uses a private `aspi-k-settings` repo, then manual **Push/Pull Cloud Sync** including per-pane workspace command history, with newer-backup indicators and overwrite confirmations |
+| Sync settings between machines | One-click **Sign in with GitHub** auto-creates/uses a private `aspi-k-settings` repo; startup/Pull/Push-conflict review popups let you tick/untick workspace, tab, pane and settings changes (deletions off by default), merge per-pane command history, and review before closing |
 | Connect and move files remotely | System `ssh` (honours `~/.ssh/config`/agent), tunnels, recursive tar uploads/downloads, `buff` remote shell helpers |
 | Get notified when something happens | Regex output triggers → desktop notification, bell or attention; OSC notifications/badges |
 | Work with many servers at once | Broadcast input to all panes in the active tab; independent shell history per pane; startup commands per profile |
