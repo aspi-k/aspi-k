@@ -29,3 +29,6 @@ Thumbs.db
 # private working notes (local only, never committed)
 /PLAN.md
 /docs/private/
+
+# local marketing captures (not committed)
+marketing/
